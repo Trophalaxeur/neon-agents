@@ -1,5 +1,7 @@
 # Neon minimal
 
+> La [version finale de Neon](../neon/README.md) condense ce dossier avec l'équipe JeanMichel et les besoins de Tin, puis réordonne la feuille de route. Ce dossier reste la référence des contrats, de la reprise et de la recette du POC.
+
 ## Décision proposée
 
 Construire un service qui fait vivre une tâche de développement dans une issue GitHub, du cadrage jusqu’aux preuves de vérification et à la pull request. Le service tourne sur une VM Linux dédiée. Il lance les CLI officielles Codex et Claude Code, et transfère le travail vers Claude quand Codex atteint une limite d’abonnement confirmée. L’enveloppe du service reste la même pour un correctif ponctuel et pour un lot d’US.
