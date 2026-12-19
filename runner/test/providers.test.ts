@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { runProvider } from '../src/providers/index.js';
+
+const codex = `#!/usr/bin/env node
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.GITHUB_TOKEN) process.exit(13);
+const write = event => process.stdout.write(JSON.stringify(event) + '\\n');
+let threadId = 'codex-thread';
+const turnId = 'codex-turn';
+const scenario = fs.readFileSync('codex-case', 'utf8');
+const notice = (method, params) => write({ method, params: { threadId, turnId, ...params } });
+const complete = (status, error) => notice('turn/completed', { turn: { id: turnId, status, error } });
+const quota = { codexErrorInfo: 'usageLimitExceeded' };
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  const reply = result => write({ id, result });
+  if (method === 'initialize') reply({});
+  if (method === 'account/read') reply({ account: { type: scenario === 'api-key' ? 'apiKey' : 'chatgpt' } });
+  if (method === 'command/exec') {
+    if (params.sandboxPolicy.networkAccess !== false || params.sandboxPolicy.type !== 'workspaceWrite') process.exit(14);
+    reply({ exitCode: 0 });
+  }
+  if (method === 'thread/start' || method === 'thread/resume') {
+    if (method === 'thread/resume') threadId = params.threadId;
+    reply({ thread: { id: threadId }, modelProvider: 'openai', sandbox: { type: 'workspaceWrite' } });
+  }
+  if (method === 'turn/start') {
+    if (params.approvalPolicy !== 'never' || !params.outputSchema) process.exit(15);
+    reply({ turn: { id: turnId, status: 'inProgress' } });
+    if (scenario === 'quota') {
+      fs.writeFileSync('docs/neon-poc/status.md', 'partial tracked change');
+      fs.writeFileSync('docs/neon-poc/continuation.md', 'partial untracked change');
+      notice('error', { willRetry: false, error: quota });
+      complete('failed', null);
+    } else if (scenario === 'aborted') {
+      notice('error', { willRetry: false, error: quota });
+      process.stdout.end(() => process.exit(1));
+    } else if (scenario === 'retry') {
+      notice('error', { turnId: 'stale-turn', willRetry: false, error: quota });
+      notice('error', { willRetry: true, error: quota });
+      complete('failed', { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } } });
+    } else if (scenario === 'model-quota') {
+      notice('item/completed', { item: { type: 'agentMessage', text: '{"outcome":"quota","message":"quota reached"}' } });
+      complete('completed', null);
+    } else {
+      notice('item/completed', { item: { type: 'agentMessage', text: '{"outcome":"needs_input","message":"Which label?"}' } });
+      complete('completed', null);
+    }
+  }
+  if (method === 'account/rateLimits/read') reply({ rateLimits: { primary: { usedPercent: 100, resetsAt: 1900000000 } } });
+});
+`;
+
+const claude = `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_USE_BEDROCK) process.exit(13);
+if (process.argv[2] === 'auth') {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }, null, 2));
+} else {
+  if (!process.argv.includes('--restricted') || !process.argv.includes('--strict-mcp-config') || process.argv.includes('--bare')) process.exit(14);
+  const session_id = '0431f1dc-dfd2-42f0-81d4-8edff23f3a69';
+  const write = event => console.log(JSON.stringify({ session_id, ...event }));
+  const scenario = fs.readFileSync('claude-case', 'utf8');
+  if (scenario === 'quota' || scenario === 'foreign-quota') {
+    write({ type: 'rate_limit_event', session_id: scenario === 'quota' ? session_id : 'foreign-session',
+      rate_limit_info: { status: 'rejected', errorCode: 'credits_required', resetsAt: 1900000001 } });
+    write({ type: 'assistant', error: 'rate_limit' });
+    write({ type: 'result', subtype: 'success', is_error: true });
+    process.exitCode = 1;
+  } else {
+    if (fs.readFileSync('docs/neon-poc/status.md', 'utf8') !== 'partial tracked change') process.exit(15);
+    if (fs.readFileSync('docs/neon-poc/continuation.md', 'utf8') !== 'partial untracked change') process.exit(16);
+    fs.writeFileSync('docs/neon-poc/status.md', 'completed by Claude');
+    write({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', overageStatus: 'rejected' } });
+    write({ type: 'result', subtype: 'success', is_error: false, structured_output: { outcome: 'candidate', message: 'Status complete.' } });
+  }
+}
+`;
+
+async function fixture(t: TestContext, codexCase = 'quota', claudeCase = 'candidate'): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'neon-provider-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const binaries = join(root, 'bin');
+  const checkout = join(root, 'checkout');
+  await Promise.all([mkdir(binaries), mkdir(join(checkout, 'docs', 'neon-poc'), { recursive: true })]);
+  const originalEnvironment = { ...process.env };
+  t.after(() => {
+    for (const key of ['PATH', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GITHUB_TOKEN', 'CLAUDE_CODE_USE_BEDROCK']) {
+      if (originalEnvironment[key] === undefined) delete process.env[key];
+      else process.env[key] = originalEnvironment[key];
+    }
+  });
+  process.env.PATH = `${binaries}:${process.env.PATH ?? ''}`;
+  process.env.OPENAI_API_KEY = 'ignored-placeholder';
+  process.env.ANTHROPIC_API_KEY = 'ignored-placeholder';
+  process.env.GITHUB_TOKEN = 'ignored-placeholder';
+  process.env.CLAUDE_CODE_USE_BEDROCK = '1';
+  await Promise.all([
+    writeFile(join(binaries, 'codex'), codex, { mode: 0o700 }),
+    writeFile(join(binaries, 'claude'), claude, { mode: 0o700 }),
+    writeFile(join(checkout, 'codex-case'), codexCase),
+    writeFile(join(checkout, 'claude-case'), claudeCase),
+    writeFile(join(checkout, 'docs', 'neon-poc', 'status.md'), 'initial'),
+  ]);
+  return checkout;
+}
+
+test('confirmed Codex quota keeps partial files for Claude and captures the reset', async t => {
+  const cwd = await fixture(t);
+  const codexResult = await runProvider({ provider: 'codex', cwd, prompt: 'Update the status.' });
+  assert.equal(codexResult.outcome, 'quota');
+  assert.equal(codexResult.resetAt, 1900000000000);
+  assert.equal(codexResult.sessionId, 'codex-thread');
+  const claudeResult = await runProvider({ provider: 'claude', cwd, prompt: 'Resume work from the checkout.' });
+  assert.equal(claudeResult.outcome, 'candidate');
+  assert.equal(await readFile(join(cwd, 'docs', 'neon-poc', 'status.md'), 'utf8'), 'completed by Claude');
+});
+
+for (const [scenario, outcome] of [
+  ['retry', 'retry'], ['aborted', 'interrupted'], ['model-quota', 'blocked'], ['api-key', 'blocked'], ['clarification', 'needs_input'],
+] as const) {
+  test(`Codex ${scenario} returns ${outcome}`, async t => {
+    const cwd = await fixture(t, scenario);
+    const result = await runProvider({ provider: 'codex', cwd, prompt: 'Update the status.', resumeId: 'saved-thread' });
+    assert.equal(result.outcome, outcome);
+    if (outcome === 'needs_input') assert.equal(result.sessionId, 'saved-thread');
+  });
+}
+
+for (const [scenario, outcome] of [['quota', 'quota'], ['foreign-quota', 'retry']] as const) {
+  test(`Claude ${scenario} returns ${outcome}`, async t => {
+    const cwd = await fixture(t, 'quota', scenario);
+    const result = await runProvider({ provider: 'claude', cwd, prompt: 'Update the status.' });
+    assert.equal(result.outcome, outcome);
+    assert.equal(result.resetAt, outcome === 'quota' ? 1900000001000 : undefined);
+  });
+}

@@ -1,0 +1,146 @@
+import { spawn } from 'node:child_process';
+import type { Readable } from 'node:stream';
+import { z } from 'zod';
+
+export type ProviderRequest = {
+  provider: 'codex' | 'claude';
+  prompt: string;
+  cwd: string;
+  resumeId?: string;
+};
+
+export type ProviderResult = {
+  outcome: 'candidate' | 'needs_input' | 'blocked' | 'quota' | 'retry' | 'interrupted';
+  message: string;
+  sessionId?: string;
+  resetAt?: number;
+};
+
+export type JsonObject = Record<string, unknown>;
+
+export function object(value: unknown): JsonObject | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as JsonObject
+    : undefined;
+}
+
+export function identifier(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value) ? value : undefined;
+}
+
+export function timestampMs(seconds: unknown): number | undefined {
+  if (typeof seconds !== 'number' || !Number.isSafeInteger(seconds) || seconds <= 0) return undefined;
+  if (seconds > 8_640_000_000_000) return undefined;
+  return seconds * 1000;
+}
+
+const outcomes = ['candidate', 'needs_input', 'blocked'] as const;
+const modelResult = z.strictObject({ outcome: z.enum(outcomes), message: z.string().trim().min(1).max(2000) });
+
+export const outputSchema = {
+  type: 'object',
+  properties: { outcome: { type: 'string', enum: [...outcomes] }, message: { type: 'string' } },
+  required: ['outcome', 'message'],
+  additionalProperties: false,
+};
+
+export function structuredResult(value: unknown): ProviderResult {
+  const parsed = modelResult.safeParse(value);
+  return parsed.success ? parsed.data : { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
+}
+
+export class ProtocolFailure extends Error {
+  constructor(readonly outcome: 'blocked' | 'retry' | 'interrupted', message: string) {
+    super(message);
+  }
+}
+
+function nativeEnvironment(source: NodeJS.ProcessEnv, binary: 'codex' | 'claude'): NodeJS.ProcessEnv {
+  // Only runtime paths are passed. Provider credentials come from the mounted native login store.
+  const nativeHome = binary === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR';
+  const names = ['HOME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', nativeHome, 'SSL_CERT_FILE', 'SSL_CERT_DIR'];
+  const result: NodeJS.ProcessEnv = {};
+  for (const name of names) if (source[name] !== undefined) result[name] = source[name];
+  result.HOME ??= '/tmp';
+  result.PATH ??= '/usr/local/bin:/usr/bin:/bin';
+  return result;
+}
+
+export function launch(binary: 'codex' | 'claude', args: string[], cwd: string, timeoutMs = 10 * 60_000) {
+  const child = spawn(binary, args, { cwd, env: nativeEnvironment(process.env, binary), stdio: 'pipe' });
+  let spawnFailed = false;
+  let timedOut = false;
+  child.stderr.resume();
+  // A process may close stdin while a final error is still on stdout.
+  child.stdin.on('error', () => {});
+  child.once('error', () => { spawnFailed = true; });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill('SIGKILL');
+  }, timeoutMs);
+  timer.unref();
+  const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null; spawnFailed: boolean; timedOut: boolean }>(resolve => {
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, spawnFailed, timedOut });
+    });
+  });
+  return { child, closed };
+}
+
+export async function closeProvider(process: ReturnType<typeof launch>) {
+  process.child.stdin.end();
+  // The App Server normally exits when its transport closes. Always reap it before handing off.
+  let stoppedByAdapter = false;
+  const timer = setTimeout(() => { stoppedByAdapter = process.child.kill('SIGKILL'); }, 3000);
+  timer.unref();
+  try {
+    return { ...await process.closed, stoppedByAdapter };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const maxLine = 512 * 1024;
+const maxOutput = 8 * 1024 * 1024;
+
+export function decodeObject(source: string): JsonObject | undefined {
+  try {
+    return object(JSON.parse(source));
+  } catch {
+    return undefined;
+  }
+}
+
+export async function* jsonEvents(stream: Readable): AsyncGenerator<JsonObject> {
+  let pending = Buffer.alloc(0);
+  let bytes = 0;
+  for await (const data of stream) {
+    const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data as Uint8Array);
+    bytes += chunk.length;
+    if (bytes > maxOutput) throw new ProtocolFailure('blocked', 'Provider output exceeded its size limit.');
+    let start = 0;
+    let newline = chunk.indexOf(10);
+    while (newline !== -1) {
+      if (pending.length + newline - start > maxLine) throw new ProtocolFailure('blocked', 'Provider event exceeded its size limit.');
+      const line = Buffer.concat([pending, chunk.subarray(start, newline)]).toString('utf8').trim();
+      pending = Buffer.alloc(0);
+      if (line) {
+        const event = decodeObject(line);
+        if (!event) throw new ProtocolFailure('blocked', 'Provider returned an invalid JSON event.');
+        yield event;
+      }
+      start = newline + 1;
+      newline = chunk.indexOf(10, start);
+    }
+    if (pending.length + chunk.length - start > maxLine) throw new ProtocolFailure('blocked', 'Provider event exceeded its size limit.');
+    pending = Buffer.concat([pending, chunk.subarray(start)]);
+  }
+  if (pending.toString('utf8').trim()) throw new ProtocolFailure('interrupted', 'Provider exited with an incomplete event.');
+}
+
+export function failureResult(error: unknown): ProviderResult {
+  return error instanceof ProtocolFailure
+    ? { outcome: error.outcome, message: error.message }
+    : { outcome: 'blocked', message: 'Provider could not be started or its protocol was invalid.' };
+}

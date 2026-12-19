@@ -1,0 +1,97 @@
+import { readFileSync } from 'node:fs';
+import { stdin, stdout } from 'node:process';
+import { setTimeout as pause } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+import { z } from 'zod';
+import { GitCandidateWork } from './candidate.js';
+import { loadControlConfig } from './config.js';
+import { Github } from './github.js';
+import { runProvider } from './providers/index.js';
+import { State } from './state.js';
+import { requestWorker, startWorker } from './worker/index.js';
+import { Controller } from './workflow.js';
+
+function log(event: string, fields: Record<string, unknown> = {}) {
+  process.stderr.write(JSON.stringify({ at: new Date().toISOString(), event, ...fields }) + '\n');
+}
+
+function signalHandler(): AbortController {
+  const stop = new AbortController();
+  const terminate = () => stop.abort();
+  process.once('SIGINT', terminate);
+  process.once('SIGTERM', terminate);
+  return stop;
+}
+
+const providerInput = z.strictObject({
+  provider: z.enum(['codex', 'claude']),
+  prompt: z.string().min(1).max(64_000),
+  cwd: z.string().min(1).max(256),
+  resumeId: z.string().max(512).optional(),
+});
+
+async function provider(): Promise<void> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of stdin) {
+    const bytes = Buffer.from(chunk);
+    size += bytes.length;
+    if (size > 256_000) throw new Error('Provider request too large');
+    chunks.push(bytes);
+  }
+  const input = providerInput.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  const result = await runProvider(input);
+  stdout.write(JSON.stringify(result) + '\n');
+}
+
+async function main(): Promise<void> {
+  process.umask(0o027);
+  const mode = process.argv[2];
+  if (mode === 'provider' && process.argv.length === 3) return provider();
+  const { values } = parseArgs({
+    args: process.argv.slice(3), options: { config: { type: 'string' }, once: { type: 'boolean' } },
+  });
+  if (!values.config) throw new Error('A configuration path is required');
+
+  if (mode === 'worker' && !values.once) {
+    const stop = signalHandler();
+    const server = await startWorker(JSON.parse(readFileSync(values.config, 'utf8')));
+    log('worker_listening');
+    stop.signal.addEventListener('abort', () => server.close(), { once: true });
+    if (stop.signal.aborted) server.close();
+    return;
+  }
+  if (mode !== 'control') throw new Error('Expected control, worker or provider');
+  const cfg = loadControlConfig(values.config);
+  const gh = new Github({
+    appId: cfg.appId, installationId: cfg.installationId, privateKey: readFileSync(cfg.privateKeyPath, 'utf8'),
+  });
+  const state = new State(cfg.statePath);
+  const controller = new Controller(cfg, state, gh, (request) => requestWorker(cfg.workerSocket, request),
+    new GitCandidateWork(gh, cfg.workspacePath, cfg.spoolPath), log);
+  const stop = signalHandler();
+  log('controller_started', { repo: cfg.projects[0]?.id, publish: cfg.projects[0]?.publish });
+  try {
+    do {
+      try {
+        await controller.tick();
+        log('controller_tick');
+      } catch (error) {
+        log('controller_tick_failed', { type: error instanceof Error ? error.name : 'unknown' });
+        if (values.once) throw error;
+      }
+      if (!values.once && !stop.signal.aborted) {
+        await pause(cfg.pollMs, undefined, { signal: stop.signal }).catch(() => undefined);
+      }
+    } while (!values.once && !stop.signal.aborted);
+  } finally {
+    state.close();
+  }
+}
+
+main().catch((error: unknown) => {
+  // Subprocess failures and configuration can contain private paths or input. Keep the
+  // public journal to normalized diagnostics and leave raw output with its owner.
+  log('neon_exit', { type: error instanceof Error ? error.name : 'unknown' });
+  process.exitCode = 1;
+});

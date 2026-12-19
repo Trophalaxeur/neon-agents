@@ -1,0 +1,205 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  closeProvider, decodeObject, failureResult, identifier, jsonEvents, launch, object,
+  outputSchema, ProtocolFailure, structuredResult, timestampMs,
+  type JsonObject, type ProviderRequest, type ProviderResult,
+} from './protocol.js';
+
+const sandbox = {
+  type: 'workspaceWrite',
+  networkAccess: false,
+  excludeTmpdirEnvVar: true,
+  excludeSlashTmp: true,
+};
+
+function codexArgs(cwd: string): string[] {
+  return [
+    'app-server', '--listen', 'stdio://',
+    '-c', 'model_provider="openai"', '-c', 'mcp_servers={}',
+    '-c', `projects.${JSON.stringify(cwd)}.trust_level="untrusted"`,
+    '--disable', 'apps', '--disable', 'hooks', '--disable', 'plugins',
+    '--disable', 'multi_agent', '--disable', 'multi_agent_v2',
+    '--disable', 'skill_mcp_dependency_install', '--disable', 'skill_search',
+  ];
+}
+
+function failedCodexTurn(info: unknown): ProviderResult {
+  if (info === 'usageLimitExceeded') return { outcome: 'quota', message: 'Codex subscription usage limit reached.' };
+  if (['rateLimitExceeded', 'serverOverloaded', 'internalServerError', 'flexUnavailable'].includes(String(info))) {
+    return { outcome: 'retry', message: 'Codex reported a temporary upstream failure.' };
+  }
+  const upstream = object(info);
+  for (const type of ['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts']) {
+    const detail = object(upstream?.[type]);
+    if (!detail) continue;
+    const status = detail.httpStatusCode;
+    if (status === null || status === 408 || status === 429 || (typeof status === 'number' && status >= 500)) {
+      return { outcome: 'retry', message: 'Codex reported a temporary network or upstream failure.' };
+    }
+  }
+  return { outcome: 'blocked', message: 'Codex turn failed. Check native login, sandbox and provider configuration.' };
+}
+
+function codexResetAt(result: JsonObject): number | undefined {
+  const snapshot = object(object(result.rateLimitsByLimitId)?.codex) ?? object(result.rateLimits);
+  const resets: number[] = [];
+  for (const key of ['primary', 'secondary']) {
+    const window = object(snapshot?.[key]);
+    const reset = timestampMs(window?.resetsAt);
+    if (typeof window?.usedPercent === 'number' && window.usedPercent >= 100 && reset !== undefined) resets.push(reset);
+  }
+  return resets.length ? Math.max(...resets) : undefined;
+}
+
+// App Server uses newline-delimited JSON-RPC messages without a jsonrpc field.
+class AppServer {
+  private readonly events;
+  private requestId = 0;
+
+  constructor(private readonly process: ReturnType<typeof launch>) {
+    this.events = jsonEvents(process.child.stdout);
+  }
+
+  async notify(method: string, params: JsonObject): Promise<void> {
+    await this.send({ method, params });
+  }
+
+  private async send(data: JsonObject): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      this.process.child.stdin.write(`${JSON.stringify(data)}\n`, error => {
+        if (error) reject(new ProtocolFailure('interrupted', 'Codex App Server closed its input.'));
+        else resolve();
+      });
+    });
+  }
+
+  async request(method: string, params: JsonObject, notify?: (event: JsonObject) => void): Promise<JsonObject> {
+    const id = ++this.requestId;
+    await this.send({ id, method, params });
+    for (;;) {
+      const event = await this.next();
+      if (event.id !== id || event.method !== undefined) {
+        notify?.(event);
+        continue;
+      }
+      const result = object(event.result);
+      if (!result || event.error !== undefined) throw new ProtocolFailure('blocked', `Codex App Server rejected ${method}.`);
+      return result;
+    }
+  }
+
+  async next(): Promise<JsonObject> {
+    const event = await this.events.next();
+    if (event.done) throw new ProtocolFailure('interrupted', 'Codex App Server stopped without a terminal result.');
+    // No interactive permissions or other server-initiated requests are supported in the POC.
+    if (event.value.id !== undefined && event.value.method !== undefined) {
+      throw new ProtocolFailure('blocked', 'Codex App Server requested an unsupported approval or action.');
+    }
+    return event.value;
+  }
+}
+
+async function codexTurn(client: AppServer, threadId: string, request: ProviderRequest, policy: JsonObject): Promise<ProviderResult> {
+  const pending: JsonObject[] = [];
+  const reply = await client.request('turn/start', {
+    threadId,
+    input: [{ type: 'text', text: request.prompt }],
+    cwd: request.cwd,
+    approvalPolicy: 'never',
+    sandboxPolicy: policy,
+    outputSchema,
+  }, event => {
+    if (!['item/completed', 'turn/completed', 'error'].includes(String(event.method))) return;
+    if (pending.length >= 64) throw new ProtocolFailure('blocked', 'Codex sent too many events before acknowledging its turn.');
+    pending.push(event);
+  });
+  const turnId = identifier(object(reply.turn)?.id);
+  if (!turnId) throw new ProtocolFailure('blocked', 'Codex did not return a valid turn identifier.');
+
+  let finalText: string | undefined;
+  let nonRetryingError: unknown;
+  for (;;) {
+    const event = pending.shift() ?? await client.next();
+    const params = object(event.params);
+    if (params?.threadId !== threadId) continue;
+    if (event.method === 'turn/completed') {
+      const turn = object(params.turn);
+      if (turn?.id !== turnId) continue;
+      if (turn.status === 'interrupted') return { outcome: 'interrupted', message: 'Codex turn was interrupted.' };
+      if (turn.status === 'failed') return failedCodexTurn(object(turn.error)?.codexErrorInfo ?? nonRetryingError);
+      if (turn.status !== 'completed') throw new ProtocolFailure('blocked', 'Codex sent an invalid terminal turn status.');
+      return structuredResult(finalText ? decodeObject(finalText) : undefined);
+    }
+    if (params.turnId !== turnId) continue;
+    if (event.method === 'error') {
+      nonRetryingError = params.willRetry === false ? object(params.error)?.codexErrorInfo : undefined;
+    } else if (event.method === 'item/completed') {
+      const item = object(params.item);
+      if (item?.type === 'agentMessage' && (item.phase == null || item.phase === 'final_answer') && typeof item.text === 'string') {
+        finalText = item.text;
+      }
+    }
+  }
+}
+
+async function quotaResetAt(client: AppServer): Promise<number | undefined> {
+  const deadline = new AbortController();
+  try {
+    return await Promise.race([
+      client.request('account/rateLimits/read', {}).then(codexResetAt),
+      delay(3000, undefined, { signal: deadline.signal, ref: false }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    deadline.abort();
+  }
+}
+
+export async function runCodex(request: ProviderRequest): Promise<ProviderResult> {
+  const process = launch('codex', codexArgs(request.cwd), request.cwd);
+  const client = new AppServer(process);
+  const policy = { ...sandbox, writableRoots: [request.cwd] };
+  let sessionId: string | undefined;
+  let result: ProviderResult;
+  try {
+    await client.request('initialize', { clientInfo: { name: 'neon-minimal', title: 'Neon minimal', version: '0.1.0' } });
+    await client.notify('initialized', {});
+    const account = await client.request('account/read', { refreshToken: false });
+    if (object(account.account)?.type !== 'chatgpt') throw new ProtocolFailure('blocked', 'Codex requires a native ChatGPT login.');
+
+    // A native sandbox startup error can prevent even a harmless command inside Podman.
+    const check = await client.request('command/exec', { command: ['/bin/true'], cwd: request.cwd, sandboxPolicy: policy, timeoutMs: 5000 });
+    if (check.exitCode !== 0) throw new ProtocolFailure('blocked', 'Codex native sandbox preflight failed.');
+
+    const params = { cwd: request.cwd, approvalPolicy: 'never', sandbox: 'workspace-write', modelProvider: 'openai' };
+    const reply = request.resumeId
+      ? await client.request('thread/resume', { ...params, threadId: request.resumeId, excludeTurns: true })
+      : await client.request('thread/start', params);
+    const thread = object(reply.thread);
+    sessionId = identifier(thread?.id);
+    if (!sessionId || (request.resumeId && sessionId !== request.resumeId)) {
+      throw new ProtocolFailure('blocked', 'Codex returned an unexpected thread identifier.');
+    }
+    if ((reply.modelProvider ?? thread?.modelProvider) !== 'openai' || object(reply.sandbox)?.type !== 'workspaceWrite') {
+      throw new ProtocolFailure('blocked', 'Codex did not confirm the expected provider and sandbox.');
+    }
+    result = await codexTurn(client, sessionId, request, policy);
+    if (result.outcome === 'quota') {
+      // The confirmed terminal event establishes quota. The snapshot only supplies an optional expiry.
+      const resetAt = await quotaResetAt(client);
+      if (resetAt !== undefined) result.resetAt = resetAt;
+    }
+  } catch (error) {
+    result = failureResult(error);
+  }
+  const status = await closeProvider(process);
+  if (status.spawnFailed) return { outcome: 'blocked', message: 'Codex CLI is unavailable.' };
+  if (status.timedOut || (status.signal && !(status.stoppedByAdapter && result.outcome === 'quota'))) {
+    return { outcome: 'interrupted', message: 'Codex CLI stopped before clean shutdown.', ...(sessionId ? { sessionId } : {}) };
+  }
+  if (status.code !== 0 && result.outcome !== 'quota' && result.outcome !== 'retry' && result.outcome !== 'blocked') {
+    return { outcome: 'interrupted', message: 'Codex CLI exited unexpectedly.', ...(sessionId ? { sessionId } : {}) };
+  }
+  return { ...result, ...(sessionId ? { sessionId } : {}) };
+}

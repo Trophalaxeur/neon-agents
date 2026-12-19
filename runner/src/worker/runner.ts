@@ -1,0 +1,243 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { chmod, copyFile, mkdir, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import { execute, workerEnvironment } from "./exec.js";
+import {
+  providerResultSchema, resultSchema, sha,
+} from "./protocol.js";
+import type { Result, WorkerConfig, WorkerRequest, WorkerResponse } from "./protocol.js";
+import { atomicJSON, candidateChanges, ensureCheckout, isMissing, pathsFor, trustedSpoolFile } from "./workspace.js";
+
+type Attempt = { runId: string; attemptId: string };
+type StartRequest = Extract<WorkerRequest, { op: "start" | "verifyStart" }>;
+const managedLabel = "io.neon-poc.owner=v1";
+const containerPattern = /^neon-poc-[a-f0-9]{32}$/;
+const missing = { ok: true, state: "missing" } as const;
+
+const metadataSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("provider"), provider: z.enum(["codex", "claude"]) }),
+  z.strictObject({ kind: z.literal("verify"), sha }),
+]);
+
+function containerName(attempt: Attempt) {
+  const name = createHash("sha256").update(attempt.runId + "\0" + attempt.attemptId).digest("hex").slice(0, 32);
+  return `neon-poc-${name}`;
+}
+
+function podman(argv: string[], maxBuffer?: number) {
+  return execute("podman", ["--cgroup-manager=cgroupfs", ...argv], workerEnvironment, 30_000, maxBuffer);
+}
+
+async function checkedPodman(argv: string[], action: string): Promise<string> {
+  const result = await podman(argv);
+  if (result.code !== 0) throw new Error(`Podman could not ${action}`);
+  return result.stdout.trim();
+}
+
+async function exists(name: string): Promise<boolean> {
+  const { code } = await podman(["container", "exists", name]);
+  if (code > 1) throw new Error("Podman could not confirm container state");
+  return code === 0;
+}
+
+async function removeContainer(name: string): Promise<void> {
+  if (await exists(name)) {
+    await checkedPodman(["rm", "--force", "--time=2", "--volumes", "--", name], "stop and remove attempt");
+  }
+  if (await exists(name)) throw new Error("Previous container is still present");
+}
+
+async function liveNames(): Promise<string[]> {
+  const names = await checkedPodman(["ps", "--all", "--filter", `label=${managedLabel}`, "--format", "{{.Names}}"], "list managed containers");
+  if (!names) return [];
+  const values = names.split("\n");
+  if (!values.every((name) => containerPattern.test(name))) throw new Error("Unexpected managed container name");
+  return values;
+}
+
+function sharedArgs(name: string, timeoutMs: number, verification: boolean): string[] {
+  const uid = process.getuid?.();
+  const gid = process.getgid?.();
+  if (!uid || gid === undefined) throw new Error("Neon worker requires an unprivileged Linux identity");
+  return [
+    "create", "--name", name, "--label", managedLabel, "--pull=never",
+    "--userns=keep-id", "--user", `${uid}:${gid}`, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+    "--pids-limit=128", "--cpus=2", verification ? "--memory=1g" : "--memory=2g",
+    "--timeout", String(Math.ceil(timeoutMs / 1000)), "--stop-timeout=2",
+    "--log-driver=k8s-file", "--log-opt=max-size=1mb",
+    "--tmpfs", "/tmp:rw,nosuid,nodev,size=320m,mode=1777", "--env", "HOME=/tmp", "--env", "TMPDIR=/tmp",
+    "--network", verification ? "none" : "slirp4netns:allow_host_loopback=false",
+  ];
+}
+
+const verifier = [
+  "umask 077",
+  "mkdir /tmp/candidate",
+  "tar --extract --file /run/neon-candidate.tar --directory /tmp/candidate --no-same-owner --no-same-permissions",
+  "cd /tmp/candidate",
+  "exec /bin/bash /run/neon-verify.sh",
+].join(" && ");
+
+export class WorkerRunner {
+  readonly #config: WorkerConfig;
+
+  constructor(config: WorkerConfig) {
+    this.#config = config;
+  }
+
+  #attemptPaths(attempt: Attempt) {
+    const { root } = pathsFor(this.#config, attempt.runId);
+    const dir = join(root, containerName(attempt));
+    return {
+      dir, metadata: join(dir, "attempt.json"), result: join(dir, "result.json"), request: join(dir, "request.json"),
+      archive: join(dir, "candidate.tar"), script: join(dir, "verify.sh"),
+    };
+  }
+
+  async #clearInputs(key: Attempt): Promise<void> {
+    const { request, archive, script } = this.#attemptPaths(key);
+    await Promise.all([request, archive, script].map((path) => rm(path, { force: true })));
+  }
+
+  async #storedResult(key: Attempt): Promise<Result | undefined> {
+    const { result } = this.#attemptPaths(key);
+    try {
+      return resultSchema.parse(JSON.parse(await readFile(result, "utf8")));
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+      return undefined;
+    }
+  }
+
+  async #status(key: Attempt): Promise<WorkerResponse> {
+    const name = containerName(key);
+    const saved = await this.#storedResult(key);
+    if (saved) {
+      await removeContainer(name);
+      await this.#clearInputs(key);
+      return { ok: true, state: "finished", result: saved };
+    }
+    if (!await exists(name)) return missing;
+
+    const state = await checkedPodman(["inspect", "--type=container", "--format", "{{.State.Status}} {{.State.ExitCode}}", "--", name], "inspect attempt");
+    const [status, code] = state.split(" ");
+    if (status === "running") return { ok: true, state: "running" };
+    if ((status !== "exited" && status !== "stopped") || !code || !/^\d+$/.test(code)) {
+      await removeContainer(name);
+      await this.#clearInputs(key);
+      return missing;
+    }
+
+    const files = this.#attemptPaths(key);
+    const meta = metadataSchema.parse(JSON.parse(await readFile(files.metadata, "utf8")));
+    let result: Result;
+    if (meta.kind === "verify") {
+      // The script's output may contain repository details. Keep it out of the protocol.
+      result = { outcome: "verification", sha: meta.sha, passed: code === "0" };
+    } else {
+      result = { outcome: "interrupted", message: "Provider did not produce a usable terminal response." };
+      if (code === "0") {
+        try {
+          const logs = await podman(["logs", "--", name], 32 * 1024);
+          if (logs.code === 0) result = providerResultSchema.parse(JSON.parse(logs.stdout.trim()));
+        } catch {
+          result = { outcome: "blocked", message: "Provider response did not match the worker protocol." };
+        }
+      }
+    }
+    await atomicJSON(files.result, result);
+    await removeContainer(name);
+    await this.#clearInputs(key);
+    return { ok: true, state: "finished", result };
+  }
+
+  async #start(request: StartRequest): Promise<WorkerResponse> {
+    const config = this.#config;
+    const { runId } = request;
+    const name = containerName(request);
+    const attempt = this.#attemptPaths(request);
+    const previous = await this.#status(request);
+    if (!("state" in previous) || previous.state !== "missing") return previous;
+    if ((await liveNames()).length > 0) throw new Error("Another Neon container still owns the worker slot");
+
+    const verification = request.op === "verifyStart";
+    const timeoutMs = verification ? config.verifyTimeoutMs : config.attemptTimeoutMs;
+    const args = sharedArgs(name, timeoutMs, verification);
+    const metadata = verification ? { kind: "verify", sha: request.sha } : { kind: "provider", provider: request.provider };
+    await mkdir(attempt.dir, { mode: 0o700, recursive: true });
+    await this.#clearInputs(request);
+    if (verification) {
+      const archive = await trustedSpoolFile(config, runId, "candidate.tar");
+      const script = await trustedSpoolFile(config, runId, "verify.sh");
+      // The spool is readable by a host supplementary group. The sandbox
+      // runs with only the worker's primary group, using private copies.
+      await Promise.all([copyFile(archive, attempt.archive, constants.COPYFILE_EXCL), copyFile(script, attempt.script, constants.COPYFILE_EXCL)]);
+      await Promise.all([chmod(attempt.archive, 0o600), chmod(attempt.script, 0o600)]);
+      args.push(
+        "--volume", `${attempt.archive}:/run/neon-candidate.tar:ro`,
+        "--volume", `${attempt.script}:/run/neon-verify.sh:ro`,
+        "--entrypoint", "/bin/sh", config.image, "-e", "-c", verifier,
+      );
+    } else {
+      const checkout = await ensureCheckout(config, runId, request.baseSha);
+      const fixture = request.quotaFixture === true;
+      const image = fixture ? config.quotaFixtureImage : config.image;
+      if (!image || (fixture && (request.provider !== "codex" || request.resumeId))) {
+        throw new Error("Quota fixture is unavailable for this attempt");
+      }
+      args.push(
+        "--volume", `${checkout}:/workspace:rw`,
+        "--volume", `${join(checkout, ".git")}:/workspace/.git:ro`,
+        "--volume", `${attempt.request}:/run/neon-request.json:ro`,
+        "--workdir", "/workspace",
+      );
+      const codex = request.provider === "codex";
+      const home = codex ? config.codexHome : config.claudeHome;
+      if (!fixture) args.push("--volume", `${home}:/auth:rw`);
+      args.push("--env", codex ? "CODEX_HOME=/auth" : "CLAUDE_CONFIG_DIR=/auth");
+      args.push(
+        "--entrypoint", "/bin/sh", image, "-e", "-c",
+        "exec /usr/local/bin/node /opt/neon/dist/src/cli.js provider </run/neon-request.json",
+      );
+      await atomicJSON(attempt.request, {
+        provider: request.provider, cwd: "/workspace", prompt: request.prompt, resumeId: request.resumeId,
+      });
+    }
+    await atomicJSON(attempt.metadata, metadata);
+    try {
+      await checkedPodman(args, "create confined attempt");
+      await checkedPodman(["start", "--", name], "start confined attempt");
+    } catch (error) {
+      await removeContainer(name);
+      await this.#clearInputs(request);
+      throw error;
+    }
+    return { ok: true, state: "running" };
+  }
+
+  async handle(request: WorkerRequest): Promise<WorkerResponse> {
+    switch (request.op) {
+      case "start":
+      case "verifyStart":
+        return this.#start(request);
+      case "status":
+        return this.#status(request);
+      case "stop":
+        await removeContainer(containerName(request));
+        await this.#clearInputs(request);
+        return missing;
+      case "reconcile":
+        for (const name of await liveNames()) await removeContainer(name);
+        if ((await liveNames()).length > 0) throw new Error("Managed containers remain after reconciliation");
+        return { ok: true, reconciled: true };
+      case "candidate": {
+        if ((await liveNames()).length > 0) throw new Error("Candidate checkout is still in use");
+        const result = await this.#storedResult(request);
+        if (result?.outcome !== "candidate") throw new Error("Attempt has no candidate result");
+        return { ok: true, files: await candidateChanges(this.#config, request.runId) };
+      }
+    }
+  }
+}

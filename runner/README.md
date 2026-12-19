@@ -1,0 +1,43 @@
+# Neon minimal POC
+
+Neon prend en charge deux issues explicitement autorisées dans un seul dépôt pilote privé. Il garde l’état dans SQLite et publie une PR ordinaire sur la branche par défaut après vérification locale du commit candidat. La publication porte uniquement sur des ajouts et modifications Markdown dans `docs/neon-poc/`. [Dossier de spécification](../docs/neon-minimal/README.md)
+
+## Construire
+
+Installer Node.js 24 LTS et Git. Depuis `runner/` :
+
+```bash
+npm ci
+npm test
+podman build --file Containerfile.worker --target worker --tag localhost/neon-worker:poc .
+podman build --file Containerfile.worker --target quota-fixture --tag localhost/neon-worker:quota-fixture .
+```
+
+Le second build est réservé à la recette. Les images embarquent Codex 0.179.0 et Claude Code 2.1.345. Le service worker utilise une image déjà chargée et peut recevoir son identifiant `sha256:…`. Le code du service se trouve dans `dist/src/` après compilation. Installer les dépendances de production de la version verrouillée dans le même paquet.
+
+## Configurer
+
+Le contrôle et le worker tournent sous des UID distincts sur la VM Debian. L’installation Gallium fournit les unités systemd et le fichier de configuration de chaque service. Démarrer le contrôleur sous `flock`, y compris pour un lancement manuel. Le socket systemd est réservé au compte de contrôle. Le worker a un accès de lecture au spool par groupe et écrit uniquement dans son espace de travail et ses répertoires de connexion. Il copie les entrées de vérification dans des fichiers privés montés en lecture seule dans un conteneur sans réseau.
+
+| Fichier géré par l’opérateur | Contenu |
+|---|---|
+| `config.json` | `statePath`, `workspacePath`, `spoolPath`, `workerSocket`, `appId`, `installationId`, `privateKeyPath` et un tableau `projects` avec une entrée. `pollMs` vaut 45 secondes par défaut. |
+| Entrée de `projects` | `owner`, `name`, `id`, `baseRef`, `policySha`, `issueNumbers`, `actorIds` et `publish`. `policySha` pointe sur un commit approuvé contenant `.neon/config.json`, les consignes et `scripts/neon-verify.sh`. |
+| `worker.json` | `socketPath`, `spoolDir`, `workRoot`, `image`, `codexHome`, `claudeHome`, `attemptTimeoutMs` et `verifyTimeoutMs`. Les trois racines du worker sont distinctes et privées. |
+| Options de recette | `projects[0].quotaFixtureIssue` identifie une issue admise et `worker.json.quotaFixtureImage` identifie l’image de recette. Retirer ces options à la fin de l’essai. |
+
+1. Intégrer le contrat et le vérificateur de la branche du dépôt pilote. Épingler le SHA approuvé dans `policySha`. Les tests hébergés sont informatifs sur GitHub Free et indépendants du feu vert local.
+2. Installer la GitHub App sur le seul dépôt pilote, activer les Issues et créer le label `neon:review`. Accorder `Metadata: read`, `Issues: write`, `Pull requests: write` et `Contents: write`. Le contrôle obtient un jeton d’installation limité à ce dépôt.
+3. Connecter les deux CLI sous l’identité worker avec leurs répertoires de connexion persistants, puis vérifier leur statut et les réglages de crédits supplémentaires. Le lancement par le worker utilise les sessions natives des abonnements. Le dépôt pilote, son historique Git et ses consignes peuvent fournir du contexte aux outils. Valider leur périmètre et les connexions sortantes lors de l’installation.
+4. Démarrer en `publish: false` pour vérifier la lecture du dépôt. Activer ensuite la publication et attendre un premier cycle sain avant de poster les commandes. Une commande antérieure à l’activation est ignorée. La branche de travail `neon/issue-<numéro>` doit être libre.
+5. Pour la clarification, poster `/neon start`, attendre `Q1`, arrêter le contrôleur, poster `/neon answer Q1 <answer>`, puis redémarrer. Relever le même identifiant de run, le SHA vérifié et le numéro de PR.
+6. Sur l’issue de quota, l’image de recette substitue un App Server fictif à Codex, écrit deux modifications partielles et émet le signal terminal attendu. Claude reprend le checkout via la vraie CLI et son abonnement. Vérifier les deux modifications dans la PR. Exécuter un essai court distinct avec le vrai Codex pour vérifier sa connexion.
+
+## Exploiter le pilote
+
+- Le journal relie le commentaire, le run, la tentative, le SHA et la PR. Suivre `journalctl -u neon-poc.service -u neon-worker.service`. Les contenus de prompt et les identifiants sont sensibles. Seuls les IDs techniques et les motifs normalisés sont journalisés.
+- Après une coupure, le contrôleur réconcilie les conteneurs avant tout nouveau lancement, puis relit les commentaires. Pour une écriture GitHub incertaine, il vérifie l’effet par branche et marqueur. Si cette vérification reste ambiguë, le run s’arrête pour inspection. Conserver SQLite, les clones et les checkouts ensemble lors d’une restauration.
+- Le POC admet un seul worker à la fois. Le compte GitHub du contrôleur peut écrire sur le dépôt. La branche est bornée par le code de publication et la création utilise une condition atomique d’absence de référence. La fusion reste manuelle. L’intégration multi-US et le déploiement sont traités dans le plan cible.
+- L’essai du socket, des sandbox natives et des connexions aux deux abonnements se termine sur la VM Gallium. La suite locale utilise de vrais dépôts Git et SQLite, ainsi que des transports de test pour reproduire les coupures réseau, le quota et la perte d’accusé.
+
+[Recette détaillée](../docs/neon-minimal/06-recette-exploitation.md)

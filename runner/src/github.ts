@@ -1,0 +1,441 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { App, Octokit } from "octokit";
+
+export type Repo = { owner: string; name: string; id: number };
+export type Comment = {
+  id: number;
+  authorId: number;
+  authorType: string;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+  issueNumber: number;
+  url: string;
+};
+export type Issue = {
+  number: number;
+  state: "open" | "closed";
+  body: string;
+  title: string;
+  isPullRequest: boolean;
+  url: string;
+};
+export type Pull = { number: number; url: string; headSha: string; state: string };
+export type PullDraft = { head: string; base: string; marker: string; title: string; body: string };
+
+export interface GitHubPort {
+  listComments(repo: Repo, since: string): Promise<Comment[]>;
+  listIssueComments(repo: Repo, issue: number): Promise<Comment[]>;
+  issue(repo: Repo, issue: number): Promise<Issue>;
+  branchSha(repo: Repo, branch: string): Promise<string | null>;
+  getOrPostComment(repo: Repo, issue: number, marker: string, body: string, allowPost: boolean, beforeWrite?: () => void): Promise<Comment | null>;
+  getOrOpenPull(repo: Repo, pull: PullDraft, allowPost: boolean, beforeWrite?: () => void): Promise<Pull | null>;
+  labelReview(repo: Repo, issue: number): Promise<void>;
+  git(repo: Repo, args: string[], cwd: string): Promise<string>;
+}
+
+type GitHubOptions = { appId: number; installationId: number; privateKey: string };
+type Credential = { client: Octokit; token: string; expiresAt: number };
+
+export class GitHubTransportError extends Error {
+  constructor(public readonly operation: string, public readonly status?: number) {
+    super(`GitHub ${operation} failed${status === undefined ? "" : ` (HTTP ${status})`}`);
+    this.name = "GitHubTransportError";
+  }
+}
+
+export class GitHubRateLimitError extends GitHubTransportError {
+  constructor(operation: string, status: number, public readonly retryAt: number) {
+    super(operation, status);
+    this.name = "GitHubRateLimitError";
+  }
+}
+
+export class GitHubConflictError extends Error {
+  constructor(operation: string) {
+    super(`GitHub ${operation} returned conflicting remote state`);
+    this.name = "GitHubConflictError";
+  }
+}
+
+type RequestFailure = {
+  status?: number;
+  message?: string;
+  response?: { headers?: Record<string, string | undefined> };
+};
+
+const requestTimeout = 20_000;
+const gitTimeout = 120_000;
+const requestOptions = {
+  retry: { enabled: false },
+  throttle: { enabled: false },
+  request: { timeout: requestTimeout },
+};
+const exec = promisify(execFile);
+const shaPattern = /^[0-9a-f]{40}$/;
+const workBranchPattern = /^neon\/issue-[1-9][0-9]*$/;
+
+function repoPath(repo: Repo): { owner: string; repo: string } {
+  if (
+    !/^[a-z0-9][a-z0-9-]{0,38}$/i.test(repo.owner) ||
+    !/^[a-z0-9_.-]{1,100}$/i.test(repo.name) ||
+    /^\.{1,2}$/.test(repo.name) ||
+    !Number.isSafeInteger(repo.id) || repo.id < 1
+  ) {
+    throw new TypeError("Invalid repository identity");
+  }
+  return { owner: repo.owner, repo: repo.name };
+}
+
+function checkIssue(issue: number): number {
+  if (!Number.isSafeInteger(issue) || issue < 1) throw new TypeError("Invalid issue number");
+  return issue;
+}
+
+function checkBranch(branch: string): string {
+  const valid = /^[a-z0-9][a-z0-9._/-]{0,249}$/i.test(branch) &&
+    !branch.includes("..") &&
+    branch.split("/").every((part) => part.length > 0 && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(".lock"));
+  if (!valid) throw new TypeError("Invalid branch");
+  return branch;
+}
+
+function checkWorkBranch(branch: string): string {
+  if (!workBranchPattern.test(branch)) throw new TypeError("Invalid Neon branch");
+  return branch;
+}
+
+function issueNumberFromUrl(repo: Repo, url: string): number | undefined {
+  const prefix = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues/`;
+  if (!url.toLowerCase().startsWith(prefix.toLowerCase())) return undefined;
+  const suffix = url.slice(prefix.length);
+  const number = Number(suffix);
+  if (!/^[1-9][0-9]*$/.test(suffix) || !Number.isSafeInteger(number)) return undefined;
+  return number;
+}
+
+type RawComment = {
+  id: number | bigint;
+  user: { id: number | bigint; type: string } | null;
+  body?: string | null;
+  created_at: string;
+  updated_at: string;
+  issue_url: string;
+  html_url: string;
+};
+
+function numericId(value: number | bigint): number {
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id < 1) throw new GitHubConflictError("resource identity");
+  return id;
+}
+
+function normalizeComment(raw: RawComment, issue: number): Comment {
+  return {
+    id: numericId(raw.id),
+    authorId: raw.user ? numericId(raw.user.id) : 0,
+    authorType: raw.user?.type ?? "Unknown",
+    body: raw.body ?? "",
+    createdAt: raw.created_at,
+    updatedAt: raw.updated_at,
+    issueNumber: issue,
+    url: raw.html_url,
+  };
+}
+
+function orderedComments(comments: Comment[]): Comment[] {
+  return comments.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id - right.id);
+}
+
+function markerPresent(body: string, marker: string): boolean {
+  return body.split(/\r?\n/).some((line) => line === marker);
+}
+
+function renderedBody(body: string, marker: string): string {
+  if (!/^<!-- [a-zA-Z0-9:/._ -]{1,180} -->$/.test(marker) || marker.slice(5, -4).includes("--")) {
+    throw new TypeError("Invalid publication marker");
+  }
+  return `${body.replaceAll("<!--", "&lt;!--").trimEnd()}\n\n${marker}`;
+}
+
+function rateLimitDelay(failure: RequestFailure, now: number): number | undefined {
+  if (failure.status !== 403 && failure.status !== 429) return undefined;
+  const headers = failure.response?.headers;
+  const retryHeader = headers?.["retry-after"];
+  const retryDelay = retryHeader === undefined ? NaN : Number(retryHeader);
+  const reset = Number(headers?.["x-ratelimit-reset"]) * 1000;
+  if (Number.isFinite(retryDelay) && retryDelay >= 0) return now + Math.max(1000, retryDelay * 1000);
+  if (retryHeader !== undefined) {
+    const retryDate = Date.parse(retryHeader);
+    if (Number.isFinite(retryDate)) return Math.max(now + 1000, retryDate);
+  }
+  if (headers?.["x-ratelimit-remaining"] === "0") return Number.isFinite(reset) ? Math.max(now + 1000, reset) : now + 60_000;
+  if (failure.status === 429 || /rate limit/i.test(failure.message ?? "")) return now + 60_000;
+  return undefined;
+}
+
+export class Github implements GitHubPort {
+  private readonly app: App;
+  private readonly octokitOptions: typeof requestOptions;
+  private readonly credentials = new Map<number, Credential>();
+  private botId?: number;
+  private notBefore = 0;
+  private backoff = 60_000;
+
+  constructor(private readonly options: GitHubOptions, requestFetch?: typeof globalThis.fetch) {
+    this.octokitOptions = {
+      ...requestOptions,
+      request: { ...requestOptions.request, ...(requestFetch === undefined ? {} : { fetch: requestFetch }) },
+    };
+    this.app = new App({
+      appId: options.appId,
+      privateKey: options.privateKey,
+      Octokit: Octokit.defaults(this.octokitOptions),
+    });
+  }
+
+  private async request<T>(operation: string, run: () => Promise<T>): Promise<T> {
+    if (Date.now() < this.notBefore) throw new GitHubRateLimitError(operation, 429, this.notBefore);
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof GitHubTransportError || error instanceof GitHubConflictError) throw error;
+      const failure = (error && typeof error === "object" ? error : {}) as RequestFailure;
+      const now = Date.now();
+      const retryAt = rateLimitDelay(failure, now);
+      if (retryAt !== undefined) {
+        this.notBefore = Math.max(retryAt, now + this.backoff);
+        this.backoff = Math.min(this.backoff * 2, 15 * 60_000);
+        throw new GitHubRateLimitError(operation, failure.status ?? 429, this.notBefore);
+      }
+      throw new GitHubTransportError(operation, failure.status);
+    }
+  }
+
+  private async credentialsFor(repo: Repo): Promise<Credential> {
+    repoPath(repo);
+    const cached = this.credentials.get(repo.id);
+    if (cached && Date.now() < cached.expiresAt - 60_000) return cached;
+    const { data } = await this.request("installation token", () =>
+      this.app.octokit.rest.apps.createInstallationAccessToken({
+        installation_id: this.options.installationId,
+        repository_ids: [repo.id],
+      }),
+    );
+    const expiresAt = Date.parse(data.expires_at);
+    if (!data.token || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      throw new GitHubTransportError("installation token");
+    }
+    const credential = { client: new Octokit({ ...this.octokitOptions, auth: data.token }), token: data.token, expiresAt };
+    this.credentials.set(repo.id, credential);
+    return credential;
+  }
+
+  private async client(repo: Repo): Promise<Octokit> {
+    const credential = await this.credentialsFor(repo);
+    return credential.client;
+  }
+
+  private async appBotId(client: Octokit): Promise<number> {
+    if (this.botId !== undefined) return this.botId;
+    const { data: app } = await this.request("app identity", () => this.app.octokit.rest.apps.getAuthenticated());
+    if (!app || numericId(app.id) !== this.options.appId || typeof app.slug !== "string" || !app.slug) {
+      throw new GitHubConflictError("app identity");
+    }
+    const { data: bot } = await this.request("bot identity", () =>
+      client.rest.users.getByUsername({ username: `${app.slug}[bot]` }),
+    );
+    if (bot.type !== "Bot") throw new GitHubConflictError("bot identity");
+    this.botId = numericId(bot.id);
+    return this.botId;
+  }
+
+  async listComments(repo: Repo, since: string): Promise<Comment[]> {
+    const path = repoPath(repo);
+    const client = await this.client(repo);
+    const rows = await this.request("list repository comments", () =>
+      client.paginate(client.rest.issues.listCommentsForRepo, {
+        ...path,
+        sort: "updated",
+        direction: "asc",
+        since,
+        per_page: 100,
+      }),
+    );
+    const comments: Comment[] = [];
+    for (const raw of rows) {
+      const issue = issueNumberFromUrl(repo, raw.issue_url);
+      if (issue !== undefined) comments.push(normalizeComment(raw, issue));
+    }
+    this.backoff = 60_000;
+    return orderedComments(comments);
+  }
+
+  async listIssueComments(repo: Repo, issue: number): Promise<Comment[]> {
+    const client = await this.client(repo);
+    const rows = await this.request("list issue comments", () =>
+      client.paginate(client.rest.issues.listComments, { ...repoPath(repo), issue_number: checkIssue(issue), per_page: 100 }),
+    );
+    return orderedComments(rows.map((raw) => normalizeComment(raw, issue)));
+  }
+
+  async issue(repo: Repo, issue: number): Promise<Issue> {
+    const client = await this.client(repo);
+    const { data } = await this.request("read issue", () =>
+      client.rest.issues.get({ ...repoPath(repo), issue_number: checkIssue(issue) }),
+    );
+    return {
+      number: data.number,
+      state: data.state === "open" ? "open" : "closed",
+      body: data.body ?? "",
+      title: data.title,
+      isPullRequest: Boolean(data.pull_request),
+      url: data.html_url,
+    };
+  }
+
+  async branchSha(repo: Repo, branch: string): Promise<string | null> {
+    const client = await this.client(repo);
+    try {
+      const { data } = await this.request("read ref", () =>
+        client.rest.git.getRef({ ...repoPath(repo), ref: `heads/${checkBranch(branch)}` }),
+      );
+      if (data.ref !== `refs/heads/${branch}` || data.object.type !== "commit" || !shaPattern.test(data.object.sha)) {
+        throw new GitHubConflictError("read ref");
+      }
+      return data.object.sha;
+    } catch (error) {
+      if (error instanceof GitHubTransportError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  async getOrPostComment(
+    repo: Repo, issue: number, marker: string, body: string, allowPost: boolean, beforeWrite?: () => void,
+  ): Promise<Comment | null> {
+    const payload = renderedBody(body, marker);
+    const client = await this.client(repo);
+    const botId = await this.appBotId(client);
+    const comments = await this.listIssueComments(repo, issue);
+    const matches = comments.filter((comment) =>
+      comment.authorId === botId && comment.authorType === "Bot" && markerPresent(comment.body, marker),
+    );
+    if (matches.length > 1) throw new GitHubConflictError("reconcile comment");
+    if (matches[0] !== undefined || !allowPost) return matches[0] ?? null;
+    beforeWrite?.();
+    const { data } = await this.request("create issue comment", () =>
+      client.rest.issues.createComment({ ...repoPath(repo), issue_number: checkIssue(issue), body: payload }),
+    );
+    const result = normalizeComment(data, issue);
+    if (result.authorId !== botId || result.authorType !== "Bot" || !markerPresent(result.body, marker)) {
+      throw new GitHubConflictError("create issue comment");
+    }
+    return result;
+  }
+
+  async getOrOpenPull(repo: Repo, pull: PullDraft, allowPost: boolean, beforeWrite?: () => void): Promise<Pull | null> {
+    const path = repoPath(repo);
+    const head = checkWorkBranch(pull.head);
+    const base = checkBranch(pull.base);
+    if (head === base) throw new TypeError("Neon head and base must differ");
+    const payload = renderedBody(pull.body, pull.marker);
+    const client = await this.client(repo);
+    const botId = await this.appBotId(client);
+    const rows = await this.request("list pull requests", () =>
+      client.paginate(client.rest.pulls.list, { ...path, head: `${repo.owner}:${head}`, base, state: "all", per_page: 100 }),
+    );
+    const sameRefs = rows.filter((row) =>
+      row.head.repo?.id === repo.id && row.head.ref === head && row.base.repo?.id === repo.id && row.base.ref === base,
+    );
+    const matches = sameRefs.filter((row) => row.user?.type === "Bot" && numericId(row.user.id) === botId && markerPresent(row.body ?? "", pull.marker));
+    if (sameRefs.length !== matches.length || matches.length > 1) {
+      throw new GitHubConflictError("reconcile pull request");
+    }
+    const existing = matches[0];
+    if (existing || !allowPost) {
+      return existing ? { number: existing.number, url: existing.html_url, headSha: existing.head.sha, state: existing.state } : null;
+    }
+    beforeWrite?.();
+    const { data } = await this.request("create pull request", () =>
+      client.rest.pulls.create({ ...path, head, base, title: pull.title, body: payload, draft: false }),
+    );
+    if (
+      data.user?.type !== "Bot" || numericId(data.user.id) !== botId || data.head.repo?.id !== repo.id || data.base.repo?.id !== repo.id ||
+      data.head.ref !== head || data.base.ref !== base || !markerPresent(data.body ?? "", pull.marker)
+    ) throw new GitHubConflictError("create pull request");
+    return { number: data.number, url: data.html_url, headSha: data.head.sha, state: data.state };
+  }
+
+  async labelReview(repo: Repo, issue: number): Promise<void> {
+    const client = await this.client(repo);
+    await this.request("add review label", () =>
+      client.rest.issues.addLabels({ ...repoPath(repo), issue_number: checkIssue(issue), labels: ["neon:review"] }),
+    );
+  }
+
+  async git(repo: Repo, args: string[], cwd: string): Promise<string> {
+    const path = repoPath(repo);
+    const [operation, first, second] = args;
+    const url = `https://github.com/${path.owner}/${path.repo}.git`;
+    let command: string[];
+    if (args.length === 2 && operation === "fetch" && first !== undefined && shaPattern.test(first)) {
+      command = ["fetch", "--no-tags", "--no-recurse-submodules", "--", url, first];
+    } else if (args.length === 3 && operation === "fetch" && first === "--depth=1" && second !== undefined) {
+      const ref = shaPattern.test(second) ? second : `refs/heads/${checkBranch(second)}`;
+      command = ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", url, ref];
+    } else if (args.length === 3 && operation === "push" && first !== undefined && shaPattern.test(first) && second !== undefined) {
+      const ref = `refs/heads/${checkWorkBranch(second)}`;
+      // An empty lease atomically requires an absent ref. It cannot replace an existing branch.
+      command = ["push", "--no-recurse-submodules", `--force-with-lease=${ref}:`, "--", url, `${first}:${ref}`];
+    } else {
+      throw new TypeError("Unsupported GitHub git operation");
+    }
+    const { token } = await this.credentialsFor(repo);
+    const credentialDir = await mkdtemp(join(tmpdir(), "neon-git-"));
+    const askpass = join(credentialDir, "askpass");
+    try {
+      await writeFile(askpass, [
+        "#!/bin/sh",
+        'case "$1" in',
+        "  \"Username for 'https://github.com': \" ) printf '%s\\n' x-access-token ;;",
+        "  \"Password for 'https://x-access-token@github.com': \" ) printf '%s\\n' \"$NEON_GIT_CREDENTIAL\" ;;",
+        "  *) exit 1 ;;",
+        "esac",
+        "",
+      ].join("\n"), { mode: 0o700, flag: "wx" });
+      const { stdout } = await exec("git", [
+        "-c", "credential.helper=",
+        "-c", "credential.useHttpPath=false",
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "http.followRedirects=false",
+        "-c", "http.sslVerify=true",
+        "-c", "protocol.allow=never",
+        "-c", "protocol.https.allow=always",
+        ...command,
+      ], {
+        cwd,
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: credentialDir,
+          LC_ALL: "C",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_ASKPASS: askpass,
+          NEON_GIT_CREDENTIAL: token,
+        },
+        maxBuffer: 1024 * 1024,
+        timeout: gitTimeout,
+      });
+      return stdout;
+    } catch {
+      throw new GitHubTransportError(`git ${operation}`);
+    } finally {
+      await rm(credentialDir, { recursive: true, force: true });
+    }
+  }
+}

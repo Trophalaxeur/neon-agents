@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { test } from "node:test";
+import { Github, GitHubConflictError, GitHubRateLimitError, GitHubTransportError } from "../src/github.js";
+
+const { privateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+});
+const repo = { owner: "Owner", name: "test-repo", id: 45 };
+const ownerPath = "/repos/Owner/test-repo";
+const createdAt = "2026-01-01T10:00:00Z";
+const marker = "<!-- neon:run1:question1 -->";
+const appAuthor = { id: 802, type: "Bot" };
+const humanAuthor = { id: 801, type: "User" };
+const candidateSha = "a".repeat(40);
+
+const response = (data: unknown, init?: ResponseInit) => Response.json(data, init);
+
+function rawComment(id: number, issue: number, user = humanAuthor, body = "/neon start") {
+  return {
+    id,
+    user,
+    body,
+    created_at: createdAt,
+    updated_at: createdAt,
+    issue_url: `https://api.github.com${ownerPath}/issues/${issue}`,
+    html_url: `https://github.com${ownerPath}/issues/${issue}#issuecomment-${id}`,
+  };
+}
+
+function mockGithub(route: (request: Request, url: URL) => Promise<Response> | Response): Github {
+  const mockFetch: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    assert.equal(url.origin, "https://api.github.com");
+    if (url.pathname === "/app/installations/80/access_tokens") {
+      assert.equal(request.method, "POST");
+      assert.deepEqual(await request.json(), { repository_ids: [repo.id] });
+      return response({ token: "fake-installation-token", expires_at: "2030-01-01T00:00:00Z" });
+    }
+    if (url.pathname === "/app") return response({ id: 79, slug: "neon-test" });
+    assert.equal(request.headers.get("authorization"), "token fake-installation-token");
+    if (decodeURI(url.pathname) === "/users/neon-test[bot]") return response(appAuthor);
+    return route(request, url);
+  };
+  return new Github({ appId: 79, installationId: 80, privateKey }, mockFetch);
+}
+
+test("paginates issue comments by update and returns new commands in creation order", async () => {
+  const pages: string[] = [];
+  const github = mockGithub((request, url) => {
+    assert.equal(request.method, "GET");
+    assert.equal(url.pathname, `${ownerPath}/issues/comments`);
+    assert.equal(url.searchParams.get("sort"), "updated");
+    assert.equal(url.searchParams.get("direction"), "asc");
+    assert.equal(url.searchParams.get("since"), createdAt);
+    const page = url.searchParams.get("page") ?? "1";
+    pages.push(page);
+    if (page === "2") return response([rawComment(12, 9), rawComment(11, 9)]);
+    const next = new URL(url);
+    next.searchParams.set("page", "2");
+    return response([rawComment(13, 14), { ...rawComment(10, 9), issue_url: "https://api.github.com/repos/other/test-repo/issues/9" }], {
+      headers: { link: `<${next.href}>; rel="next"` },
+    });
+  });
+  const result = await github.listComments(repo, createdAt);
+  assert.deepEqual(pages, ["1", "2"]);
+  assert.deepEqual(result.map((row) => [row.id, row.issueNumber]), [[11, 9], [12, 9], [13, 14]]);
+});
+
+test("reconciles an accepted comment after an ambiguous response without reposting", async () => {
+  const comments = [rawComment(55, 9, humanAuthor, marker)];
+  let posts = 0;
+  const github = mockGithub(async (request, url) => {
+    assert.equal(url.pathname, `${ownerPath}/issues/9/comments`);
+    if (request.method === "GET") return response(comments);
+    assert.equal(request.method, "POST");
+    const payload = await request.json() as { body: string };
+    assert.deepEqual(payload, { body: `Which wording? &lt;!-- foreign -->\n\n${marker}` });
+    posts++;
+    comments.push(rawComment(56, 9, appAuthor, payload.body));
+    throw new TypeError("Socket closed after remote acknowledgement");
+  });
+  await assert.rejects(github.getOrPostComment(repo, 9, marker, "Which wording? <!-- foreign -->", true), GitHubTransportError);
+  const reconciled = await github.getOrPostComment(repo, 9, marker, "Which wording?", false);
+  assert.equal(reconciled?.id, 56);
+  assert.equal(posts, 1);
+});
+
+test("queries all pull states and only adopts a matching bot, marker and repository", async () => {
+  const pull = {
+    head: "neon/issue-9",
+    base: "main",
+    title: "Proof",
+    body: "Candidate checked",
+    marker: "<!-- neon:run1:pr -->",
+  };
+  const entry = {
+    user: appAuthor,
+    number: 44,
+    html_url: "https://github.com/Owner/test-repo/pull/44",
+    head: { repo: { id: repo.id }, ref: pull.head, sha: candidateSha },
+    base: { repo: { id: repo.id }, ref: pull.base },
+    body: `Candidate checked\n\n${pull.marker}`,
+    state: "closed",
+  };
+  let foreignOwner = false;
+  const github = mockGithub((request, url) => {
+    assert.equal(request.method, "GET");
+    assert.equal(url.pathname, `${ownerPath}/pulls`);
+    assert.equal(url.searchParams.get("head"), `Owner:${pull.head}`);
+    assert.equal(url.searchParams.get("base"), pull.base);
+    assert.equal(url.searchParams.get("state"), "all");
+    return response([
+      { ...entry, head: { ...entry.head, repo: { id: 876 } } },
+      { ...entry, user: foreignOwner ? humanAuthor : appAuthor },
+    ]);
+  });
+  assert.deepEqual(await github.getOrOpenPull(repo, pull, true), {
+    number: entry.number, url: entry.html_url, headSha: candidateSha, state: "closed",
+  });
+  foreignOwner = true;
+  await assert.rejects(github.getOrOpenPull(repo, pull, true), GitHubConflictError);
+});
+
+test("pauses requests when GitHub returns Retry-After", async () => {
+  let calls = 0;
+  const github = mockGithub(() => {
+    calls++;
+    return response({ message: "Too many requests" }, { status: 429, headers: { "retry-after": "120" } });
+  });
+  const minimum = Date.now() + 120_000;
+  await assert.rejects(github.listComments(repo, createdAt), (error) =>
+    error instanceof GitHubRateLimitError && error.retryAt >= minimum,
+  );
+  await assert.rejects(github.issue(repo, 9), GitHubRateLimitError);
+  assert.equal(calls, 1);
+});
+
+test("rejects git commands that can write outside the Neon branch without fetching credentials", async () => {
+  const github = mockGithub(() => { throw new Error("Unexpected request"); });
+  await assert.rejects(github.git(repo, ["push", candidateSha, "main"], "/tmp"), TypeError);
+  await assert.rejects(github.git(repo, ["push", candidateSha, "neon/issue-9", "--force"], "/tmp"), TypeError);
+  await assert.rejects(github.git(repo, ["fetch", "https://unknown.example/repo"], "/tmp"), TypeError);
+});
