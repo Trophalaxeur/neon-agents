@@ -25,6 +25,8 @@ flowchart TB
             ENG["Moteur de profils<br/>enchaînement · budgets · droits"]
             REG["Registre de rôles<br/>ROLE.md lus au SHA de politique"]
             PUB["Publication<br/>clone propre · branche neon/issue-n"]
+            JNL[("Journal<br/>événements · transcriptions")]
+            DASH["Tableau de bord<br/>lecture seule"]
         end
         subgraph WRK["Compte neon-worker · Podman rootless"]
             AG["Conteneur agent<br/>Codex ou Claude Code"]
@@ -42,11 +44,14 @@ flowchart TB
     PUB --> P --> CI
     ENG -->|"questions · états"| I
     VER -.->|"exception déclarée"| OL["Ollama de recette<br/>évaluation Tin"]
+    ENG --> JNL --> DASH
+    JNL -->|"mail · récap"| H["Toi"]
 ```
 
 - Le **contrôleur** est le seul à détenir la clé de la GitHub App, la base et la décision de publier.
 - Le **worker** lance un conteneur par tentative, monte le checkout de l'issue et la session du seul fournisseur actif. Il ne voit ni la clé GitHub, ni le socket de contrôle, ni les secrets du homelab.
 - Le **vérificateur** reçoit une archive du commit candidat et tourne sans réseau. Un dépôt peut déclarer une exception nommée : pour Tin, l'Ollama de recette qui sert le juge d'évaluation.
+- Le **journal** enregistre chaque étape, décision et hypothèse, ainsi que les transcriptions complètes des sessions. Il alimente les commentaires d'issue, le fichier `.neon/journal/` des PR, le tableau de bord et les mails ([05 · Autonomie et journal](05-autonomie-et-journal.md)).
 
 ## 2. Un rôle = un fichier
 
@@ -122,7 +127,7 @@ Quand une vérification, un gardien ou `qa` refuse, le dev reçoit le motif, le 
 
 ## 4. Le cycle d'un run
 
-Exemple d'un profil `story` avec une question, une décision et une correction demandée par `qa`.
+Exemple d'une story lancée par l'ordonnanceur, avec une hypothèse tranchée seule, une question à fort impact et une correction demandée par `qa`.
 
 ```mermaid
 sequenceDiagram
@@ -131,19 +136,18 @@ sequenceDiagram
     participant N as Contrôleur
     participant A as Agents
     participant V as Vérificateur
-    H->>G: /neon start story
-    G->>N: commande lue au polling
-    N->>N: admission · SHA de base figé · run créé
+    N->>N: story prête · SHA de base figé · run créé
+    N->>G: issue en neon:running
     N->>A: po (Claude)
-    A-->>N: needs_input "Q1"
-    N->>G: Q1 publiée · label neon:needs-you
-    H->>G: /neon answer Q1 ...
-    N->>A: po reprend avec la réponse
-    A-->>N: refined + choix ouvert
+    A-->>N: refined + hypothèse H1 (impact faible)
+    N->>G: H1 publiée et journalisée
     N->>A: arch
-    A-->>N: décision D1, 2 options
-    N->>G: D1 publiée · neon:needs-you
-    H->>G: /neon go
+    A-->>N: question Q1 : changer un contrat partagé ?
+    N->>G: Q1 publiée · neon:needs-you
+    N->>H: mail immédiat
+    H->>G: /neon answer Q1 ...
+    N->>A: arch reprend avec la réponse
+    A-->>N: plan retenu, journalisé
     N->>A: dev (Codex)
     A-->>N: candidate
     N->>V: archive du SHA candidat
@@ -156,39 +160,44 @@ sequenceDiagram
     V-->>N: vert
     N->>A: qa
     A-->>N: approved
-    N->>G: branche neon/issue-n · PR · neon:review
+    N->>G: PR · fusion en intégration · journal de la story
 ```
+
+Pendant que la story attend ta réponse à Q1, son créneau est libéré : une autre story prête avance.
 
 ## 5. Les états visibles
 
-L'état réel est dans SQLite. Les labels `neon:*` en sont l'affichage ; un seul te concerne au quotidien : `neon:needs-you`.
+L'état réel est dans SQLite. Les labels `neon:*` en sont l'affichage. Deux seulement te concernent, et ils t'arrivent aussi par mail : `neon:needs-you` et `neon:paused`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> queued: /neon start
+    [*] --> queued: story prête ou /neon start
     queued --> running: créneau libre
-    running --> needs_you: question · décision · item 👤
-    needs_you --> queued: réponse ou case cochée
+    running --> needs_you: question à fort impact
+    needs_you --> queued: réponse
     running --> quota: aucun fournisseur disponible
     quota --> queued: quota rétabli
-    running --> running: rôle suivant ou correction
+    running --> running: rôle suivant, correction ou hypothèse journalisée
     running --> blocked: budget épuisé · hors périmètre · config
     blocked --> queued: /neon retry après correction
     running --> review: PR vérifiée (palier 0)
-    running --> integrated: fusion en intégration (palier 1)
+    running --> integrated: fusion en intégration (palier 1 et plus)
+    queued --> paused: disjoncteur
+    paused --> queued: /neon resume
     review --> [*]: fusion par toi
-    integrated --> [*]: jalon validé
+    integrated --> [*]: porte de jalon verte
 ```
 
 | Label | Signification | Ton action |
 |---|---|---|
 | `neon:queued` | En file, attend un créneau | Rien |
 | `neon:running` | Un rôle travaille | Rien |
-| `neon:needs-you` | Question, décision ou item 👤 | Répondre, choisir ou cocher |
-| `neon:quota` | Les deux fournisseurs sont saturés | Attendre, ou changer de plan |
-| `neon:blocked` | Budget épuisé ou périmètre refusé ; la cause est dans l'issue | Corriger, puis `/neon retry` |
-| `neon:review` | PR vérifiée, prête à relire | Relire et fusionner (palier 0) |
-| `neon:integrated` | Fusionnée en intégration, en attente du jalon | Valider le jalon (palier 1) |
+| `neon:needs-you` | Question à fort impact | Répondre (tu reçois aussi un mail) |
+| `neon:quota` | Les deux fournisseurs sont saturés | Rien : reprise à la réinitialisation |
+| `neon:blocked` | Budget épuisé ou périmètre refusé ; la cause est dans l'issue | Rien, sauf disjoncteur |
+| `neon:paused` | Un disjoncteur a mis Neon en pause | Lire l'issue `neon:alert`, corriger, puis `/neon resume` |
+| `neon:review` | PR vérifiée, prête à relire (palier 0 seulement) | Relire et fusionner |
+| `neon:integrated` | Fusionnée en intégration | Rien : la porte de jalon est automatique |
 
 ## 6. Le choix du fournisseur
 
@@ -212,27 +221,31 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    subgraph B["Boucle 1 · construire"]
+    subgraph B["Boucle 1 · construire, sans toi"]
         ST["Stories prêtes<br/>dépendances intégrées"] --> RUN["Profil story<br/>une issue = un checkout"]
         RUN --> PR["PR vérifiée"]
         PR --> INT["Intégration sérialisée<br/>neon/integration"]
+        INT --> GATE{"Porte de jalon<br/>automatique"}
+        GATE -->|"Écarts"| ST
+        GATE -->|"Verte"| ST
     end
-    subgraph R["Boucle 2 · recetter"]
-        REC["Recette Gallium<br/>SHA intégré exact"] --> HV{"Toi : jalon validé ?"}
-        HV -->|"Retour"| FB["Issue de recette<br/>profil change ou fix"]
+    subgraph R["Boucle 2 · recetter, avec toi"]
+        MVP{"Toi : MVP vérifié ?"}
+        MVP -->|"Retour"| FB["Issue de recette<br/>profil change ou fix"]
     end
-    INT --> REC
-    HV -->|"Oui"| PROD["/neon promote sha<br/>production"]
+    GATE -->|"Dernier epic"| MVP
+    MVP -->|"Oui"| PROD["/neon promote sha<br/>production"]
     FB --> ST
 ```
 
 | Palier | Neon fait seul | Toi |
 |---|---|---|
-| **0 · PR** | Du run jusqu'à la PR vérifiée | Tu relis et fusionnes chaque PR |
-| **1 · Intégration** | Fusion sérialisée en intégration quand tout est vert, déploiement en recette | Tu valides un jalon sur la recette, puis tu promeus |
-| **2 · Lot** | Deux workers sur des stories indépendantes | Pareil qu'au palier 1 |
+| **0 · PR** | Du run jusqu'à la PR vérifiée | Tu relis et fusionnes chaque PR (calibration) |
+| **1 · Intégration** | Fusion sérialisée en intégration, recette, porte de jalon automatique | Tu réponds aux questions |
+| **2 · Lot** | Deux workers sur des stories indépendantes | Tu réponds aux questions |
+| **3 · MVP (cible Tin)** | Tout le backlog, epic après epic, jusqu'au MVP | Tu réponds aux questions et tu vérifies le MVP final |
 
-La mise en production reste humaine à tous les paliers. On passe au palier suivant seulement après les critères de la [feuille de route](04-feuille-de-route.md).
+La mise en production reste humaine à tous les paliers. On passe au palier suivant seulement après les critères de la [feuille de route](04-feuille-de-route.md). L'ordonnanceur, les portes de jalon, les disjoncteurs et le journal sont détaillés dans [05 · Autonomie et journal](05-autonomie-et-journal.md).
 
 ## 8. Sûreté et reprise, en bref
 

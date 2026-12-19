@@ -9,18 +9,19 @@ description: "Inventaire des fonctionnalités de l'équipe JeanMichel, de Neon m
 
 Sources : **JM** = équipe JeanMichel sur Multica (`main`), **NM** = [Neon minimal](../neon-minimal/README.md), **T** = besoins de Tin et réflexions sur les agents spécialisés.
 
-Verdicts : **Garder** tel quel · **Adapter** l'idée, pas la mise en œuvre · **Simplifier** pour un développeur seul · **Reporter** après preuve · **Abandonner**.
+Verdicts : **Garder** tel quel · **Adapter** l'idée, pas la mise en œuvre · **Simplifier** pour un développeur seul · **Remplacer** par un mécanisme automatique · **Reporter** après preuve · **Abandonner**.
 
 ## Interface et déclenchement
 
 | Fonctionnalité | Source | Verdict | Version finale |
 |---|---|---|---|
 | Le ticket comme fil unique de la demande, des décisions et des échanges | JM, NM | Garder | Une issue GitHub. Multica est abandonné. |
-| Déclenchement répétable par mention, avec consignes en ligne, la dernière l'emporte | JM | Adapter | `/neon start [profil] [consignes]` et `/neon run <rôle> [consignes]`. Les consignes s'ajoutent au brief ; la plus récente l'emporte. |
+| Déclenchement répétable par mention, avec consignes en ligne, la dernière l'emporte | JM | Adapter | Les stories partent seules (voir plus bas). Pour un besoin ponctuel : `/neon start [profil] [consignes]` ou `/neon run <rôle> [consignes]` ; la consigne la plus récente l'emporte. |
+| Démarrage manuel de chaque ticket | JM, NM | Abandonner | Un ordonnanceur importe le backlog BMAD et lance chaque story dont les dépendances sont intégrées. |
 | `/neon start` et `/neon answer Q1` | NM | Garder | Étendu aux décisions : `/neon answer D1 option 2`, et `/neon go` pour suivre la recommandation. |
 | Polling sortant via une GitHub App, sans webhook | NM | Garder | 45 s. Webhook seulement si la latence gêne vraiment. |
 | Statut Kanban et statut de tâche, deux machines d'état | JM | Simplifier | Un seul état, en SQLite. Les labels `neon:*` en sont l'affichage. GitHub Projects reste une vue facultative. |
-| Notifications par msmtp | JM | Abandonner | Quand Neon a besoin de toi, il te mentionne sur GitHub : mail et mobile via les notifications GitHub. |
+| Notifications par msmtp à chaque étape | JM | Adapter | Mail immédiat et mention GitHub seulement pour une question à fort impact, un disjoncteur ou le MVP prêt. Le reste va dans un récap quotidien. |
 
 ## Rôles et agents
 
@@ -51,7 +52,8 @@ Verdicts : **Garder** tel quel · **Adapter** l'idée, pas la mise en œuvre · 
 | Codex prioritaire, Claude en secours sur quota confirmé | NM | Adapter | Chaque rôle a un fournisseur préféré ; la bascule de quota devient le secours dans les deux sens. Par défaut : dev sur Codex, `qa` et gardiens sur Claude. |
 | Budgets de tentatives et de corrections | NM | Garder | Par rôle et par run. Un budget épuisé bloque le run, avec la cause dans l'issue. |
 | Cache de contexte reconstruit chaque nuit | JM | Abandonner | L'agent lit le checkout au SHA de base, `AGENTS.md` et les références BMAD. Le cache périmé faisait inventer des faits. |
-| Rapport quotidien de tokens | JM | Adapter | Tentatives, durées et quotas sont en base. Un résumé hebdomadaire dans une issue `neon:report` viendra plus tard. |
+| Rapport quotidien de tokens | JM | Adapter | Intégré au récap quotidien par mail, avec les stories intégrées, les hypothèses et les blocages. |
+| Journaux limités aux identifiants techniques | NM | Adapter | Journal d'événements complet, avec quatre vues : issue, `.neon/journal/` dans le dépôt, tableau de bord sur Gallium, récap par mail. Transcriptions complètes gardées jusqu'à la fin du MVP, secrets masqués. |
 
 ## Livraison et retours
 
@@ -60,7 +62,9 @@ Verdicts : **Garder** tel quel · **Adapter** l'idée, pas la mise en œuvre · 
 | PR ordinaire, fusion manuelle | NM | Garder | Palier 0. |
 | Intégration sérialisée sur une branche dédiée | NM | Garder | Palier 1 : `neon/integration`, fusion automatique quand toutes les vérifications sont vertes. |
 | Artefact immuable, service de release distinct, retour arrière | NM | Simplifier | Palier 1 : la recette reçoit exactement le SHA intégré, via le playbook existant. La production passe par ta commande `/neon promote <sha>`. Le service de release dédié est reporté. |
-| Revue humaine par jalon plutôt que par PR | T | Garder | Palier 1 : les vérifications automatiques gardent chaque PR, toi tu valides le jalon sur la recette. |
+| Revue humaine par jalon plutôt que par PR | T | Remplacer | Une porte de jalon automatique (scénarios d'acceptation, banc d'évaluation, gardiens) remplace ta validation. Toi, tu vérifies le MVP final. |
+| Questions systématiques au moindre doute | JM | Adapter | Règle des ambiguïtés : l'agent tranche si l'impact est faible et journalise l'hypothèse `H<n>` ; il te pose la question sinon. |
+| Arrêt sur incident | NM | Garder et étendre | Disjoncteurs qui mettent Neon en pause : intégration rouge, veto répété d'un gardien, plus de trois stories bloquées. |
 | Retour de recette → triage → correctif ou delta de spec | NM, T | Garder | Profil `change` : `triage`, puis `po` qui propose le delta BMAD (correct-course), ta décision, puis les stories mises à jour repartent en `story`. |
 
 ## Les challenges qui ont changé le plan
@@ -71,4 +75,5 @@ Verdicts : **Garder** tel quel · **Adapter** l'idée, pas la mise en œuvre · 
 4. **Rien de propre au produit.** Le bac à sable protège le homelab, pas les données des utilisateurs de Tin. Les **rôles gardiens** du dépôt comblent ce trou, avec droit de veto.
 5. **Un vrai développement installe des dépendances.** Le POC l'interdit en cours de tâche. La version finale prévoit un cache npm en lecture seule ; toute modification de `package.json` ou du lockfile ajoute une revue `qa` obligatoire et un item 👤.
 6. **Maintenance d'un moteur maison par une seule personne.** On s'en tient à deux CLI aux versions épinglées, testées contre des enregistrements de leur protocole, et à un moteur qui n'apprend aucun métier : tout ce qui est métier vit dans les `ROLE.md`.
-7. **Dimensionnement.** 2 vCPU et 4 Gio pour une CLI, un build TypeScript et des tests sur un NUC partagé : à mesurer pendant la première story, avant de passer à deux workers.
+7. **Dimensionnement.** 2 vCPU et 4 Gio pour une CLI, un build TypeScript et des tests sur un NUC partagé : à mesurer pendant la première story, avant de passer à deux workers. Les transcriptions complètes conservées jusqu'au MVP s'ajoutent au disque.
+8. **Tout automatisé, vérification en fin de MVP seulement.** C'est le choix le plus ambitieux. Il est compensé par les portes de jalon, le registre des hypothèses, les disjoncteurs et un journal complet ([05 · Autonomie et journal](05-autonomie-et-journal.md)).
