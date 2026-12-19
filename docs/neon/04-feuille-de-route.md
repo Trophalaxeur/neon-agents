@@ -7,7 +7,7 @@ description: "Ordre de construction de Neon jusqu'à l'autonomie complète sur T
 
 [Retour au dossier](README.md) · [Condensé](01-condense-features.md) · [Fonctionnement](02-fonctionnement.md) · [Utilisation](03-utilisation.md) · [Autonomie et journal](05-autonomie-et-journal.md)
 
-Le principe : **une vraie story livrée le plus tôt possible**, le journal dès le premier vrai run, les agents spécialisés avant le parallélisme, et l'autonomie complète seulement après preuve. Chaque étape se termine par une preuve vérifiable ; sans elle, on ne passe pas à la suivante.
+Le principe : **une vraie story livrée le plus tôt possible**, le journal dès le premier vrai run, les agents spécialisés avant le parallélisme, et l'autonomie complète seulement après une calibration story par story. Chaque étape se termine par une preuve vérifiable ; sans elle, on ne passe pas à la suivante.
 
 ```mermaid
 flowchart LR
@@ -58,7 +58,7 @@ Le code du runner, ses tests, le rôle Ansible de la VM et le contrat côté Tin
 
 **Ajouts côté Neon** — journal versionné `.neon/journal/<story>.md` dans chaque PR, mails immédiats et récap quotidien par msmtp, première version du tableau de bord (runs, chronologie, transcriptions).
 
-**Le pilote** — les premières stories de l'epic « découverte en lecture seule », sur les boîtes fictives, un seul worker, au palier 0. C'est la seule fois où il est recommandé de relire les PR : le journal complet sert à régler les rôles et la règle des ambiguïtés avant de laisser Neon seul.
+**Le pilote** — les premières stories de l'epic « découverte en lecture seule », sur les boîtes fictives, un seul worker, en [calibration](05-autonomie-et-journal.md#la-calibration--les-premières-stories-une-par-une) : chaque story s'arrête à sa PR, tu la relis avec son journal et tu la fusionnes, ce qui débloque la suivante. C'est la seule phase où tu relis des PR.
 
 **Critères**
 
@@ -108,7 +108,6 @@ Le code du runner, ses tests, le rôle Ansible de la VM et le contrat côté Tin
 | Question | Pourquoi elle compte | Quand trancher |
 |---|---|---|
 | Quels abonnements ? | Le workflow `claude-review` tourne sur l'abo Claude Pro ; `qa` et les gardiens sur Claude pour 100 stories risquent de le saturer. | Avant l'étape 2 |
-| Combien de stories en calibration ? | Relire les toutes premières PR est la seule entorse au « je ne vérifie qu'à la fin », mais c'est ce qui rend la suite fiable. Proposition : 3. | Étape 2 |
 | Quelle taille de disque ? | Les transcriptions complètes sont gardées jusqu'au MVP ; les 30 Gio de la VM ont été estimés sans elles. | Mesures de l'étape 2 |
 | Où vivent les profils ? | Proposition : dans neon-agents. Un dépôt ne peut qu'ajouter des gardiens et choisir son profil par défaut. | Étape 1 |
 | Quelle route vers Ollama ? | Le futur juge d'évaluation de Tin en a besoin ; le vérificateur est hors réseau par défaut. | Quand le juge existe |

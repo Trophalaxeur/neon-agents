@@ -240,7 +240,7 @@ flowchart LR
 
 | Palier | Neon fait seul | Toi |
 |---|---|---|
-| **0 · PR** | Du run jusqu'à la PR vérifiée | Tu relis et fusionnes chaque PR (calibration) |
+| **0 · Calibration** | Une story à la fois, du run jusqu'à la PR vérifiée | Tu relis et fusionnes chaque PR des premières stories (3 par défaut) |
 | **1 · Intégration** | Fusion sérialisée en intégration, recette, porte de jalon automatique | Tu réponds aux questions |
 | **2 · Lot** | Deux workers sur des stories indépendantes | Tu réponds aux questions |
 | **3 · MVP (cible Tin)** | Tout le backlog, epic après epic, jusqu'au MVP | Tu réponds aux questions et tu vérifies le MVP final |

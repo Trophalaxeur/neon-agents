@@ -62,7 +62,7 @@ Verdicts : **Garder** tel quel · **Adapter** l'idée, pas la mise en œuvre · 
 | PR ordinaire, fusion manuelle | NM | Garder | Palier 0. |
 | Intégration sérialisée sur une branche dédiée | NM | Garder | Palier 1 : `neon/integration`, fusion automatique quand toutes les vérifications sont vertes. |
 | Artefact immuable, service de release distinct, retour arrière | NM | Simplifier | Palier 1 : la recette reçoit exactement le SHA intégré, via le playbook existant. La production passe par ta commande `/neon promote <sha>`. Le service de release dédié est reporté. |
-| Revue humaine par jalon plutôt que par PR | T | Remplacer | Une porte de jalon automatique (scénarios d'acceptation, banc d'évaluation, gardiens) remplace ta validation. Toi, tu vérifies le MVP final. |
+| Revue humaine par jalon plutôt que par PR | T | Remplacer | Une porte de jalon automatique (scénarios d'acceptation, banc d'évaluation, gardiens) remplace ta validation. Toi, tu relis les premières stories une par une (calibration), puis tu ne vérifies plus que le MVP final. |
 | Questions systématiques au moindre doute | JM | Adapter | Règle des ambiguïtés : l'agent tranche si l'impact est faible et journalise l'hypothèse `H<n>` ; il te pose la question sinon. |
 | Arrêt sur incident | NM | Garder et étendre | Disjoncteurs qui mettent Neon en pause : intégration rouge, veto répété d'un gardien, plus de trois stories bloquées. |
 | Retour de recette → triage → correctif ou delta de spec | NM, T | Garder | Profil `change` : `triage`, puis `po` qui propose le delta BMAD (correct-course), ta décision, puis les stories mises à jour repartent en `story`. |

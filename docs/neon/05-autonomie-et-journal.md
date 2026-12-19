@@ -11,7 +11,7 @@ Différence majeure avec l'équipe JeanMichel : **tout est automatisé**. Tu ne 
 
 | Décidé le 19/12/2026 | Choix |
 |---|---|
-| Vérification humaine | Uniquement sur le MVP complet |
+| Vérification humaine | Uniquement sur le MVP complet, après une calibration story par story sur les premières US |
 | Démarrage des stories | Neon prend seul chaque story dont les dépendances sont intégrées |
 | Ambiguïtés | L'agent tranche si l'impact est faible et journalise son hypothèse ; sinon il te pose la question |
 | Alertes | Mail immédiat et mention GitHub pour une question bloquante ou un disjoncteur |
@@ -44,6 +44,26 @@ flowchart LR
 3. **Lancement.** Pas de `/neon start` : Neon démarre le profil `story` dès qu'un créneau est libre. Un seul worker au début, deux au palier lot.
 4. **Attente.** Une story qui attend ta réponse libère son créneau, et les autres continuent.
 5. **Pilotage.** Neon tient une issue épinglée `neon:control` : état global, stories en cours, disjoncteurs actifs. `/neon pause` et `/neon resume` y sont acceptés, comme dans chaque issue `neon:alert`.
+
+## La calibration : les premières stories une par une
+
+Avant de dérouler le backlog seul, Neon passe par une phase de calibration :
+
+1. Il traite **une seule story à la fois** et s'arrête à sa PR vérifiée (label `neon:review`), avec un mail.
+2. Tu relis la PR et son journal (`.neon/journal/<story>.md`), puis tu la fusionnes. C'est la fusion qui débloque la story suivante.
+3. Si une hypothèse ou une décision ne te va pas, tu le dis dans l'issue : on ajuste le `ROLE.md` concerné ou la grille des ambiguïtés avant la story suivante.
+4. Au bout de `calibration` stories (3 par défaut, dans `.neon/config.json`), Neon passe en autonomie. `/neon calibration off` dans l'issue de pilotage y passe plus tôt, `/neon calibration on` y revient à tout moment.
+
+```mermaid
+flowchart LR
+    S["Story suivante"] --> R["Run complet<br/>jusqu'à la PR vérifiée"]
+    R --> W{"Calibration ?"}
+    W -->|"Oui"| H["Toi : relis la PR<br/>et son journal, fusionnes"]
+    H --> A["Ajuster rôles ou grille<br/>si besoin"]
+    A --> S
+    W -->|"Non"| I["Fusion automatique<br/>en intégration"]
+    I --> S
+```
 
 ## La règle des ambiguïtés
 
@@ -151,4 +171,4 @@ Ne vérifier qu'à la fin, c'est accepter de découvrir tard un produit qui aura
 1. **Les portes de jalon** rejouent les scénarios d'acceptation à chaque epic, sans attendre la fin.
 2. **Le registre des hypothèses** rend visible chaque choix pris sans toi, dès le récap du soir.
 3. **Les disjoncteurs** arrêtent tout avant que les erreurs ne s'empilent.
-4. **La calibration** : pendant les premières stories, le journal complet et le tableau de bord servent à ajuster les rôles et la règle des ambiguïtés, avant de laisser Neon dérouler les 100 stories.
+4. **La calibration** : les premières stories s'arrêtent chacune à la PR pour ta relecture ; le journal complet sert à ajuster les rôles et la règle des ambiguïtés avant de laisser Neon dérouler le reste du backlog.

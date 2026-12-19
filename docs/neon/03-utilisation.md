@@ -17,9 +17,10 @@ flowchart TB
     M2["Mail : disjoncteur"] --> A2["Lire l'issue neon:alert<br/>corriger puis /neon resume"]
     M3["Récap du soir"] --> A3["Survoler les hypothèses<br/>facultatif"]
     M4["Mail : MVP prêt"] --> A4["Vérifier la recette<br/>retours puis /neon promote"]
+    M0["Calibration · mail : PR prête"] --> A0["Relire la PR et son journal<br/>puis fusionner"]
 ```
 
-Le reste du temps, il n'y a rien à faire. Le tableau de bord sur Gallium et le journal `.neon/journal/` sont là quand tu veux comprendre une décision.
+Pendant la calibration, les premières stories s'arrêtent chacune à leur PR : tu la relis avec son journal et tu la fusionnes, ce qui lance la suivante. Ensuite, le reste du temps, il n'y a rien à faire. Le tableau de bord sur Gallium et le journal `.neon/journal/` sont là quand tu veux comprendre une décision.
 
 ## Les commandes
 
@@ -33,6 +34,7 @@ Une commande occupe la première ligne d'un commentaire de premier niveau, publi
 | `/neon resume` | Sur l'issue `neon:alert`, après correction | Lève la pause d'un disjoncteur |
 | `/neon promote <sha>` | Sur l'issue `neon:mvp`, quand le MVP te convient | Met en production la version validée |
 | `/neon pause` | Quand tu veux, sur l'issue de pilotage | Suspend les nouvelles stories |
+| `/neon calibration off` · `on` | Sur l'issue de pilotage | Sort de la calibration plus tôt, ou y revient |
 | `/neon start [profil] [consignes]` | Besoin ponctuel hors backlog | Lance un run sur cette issue |
 | `/neon run <rôle> [consignes]` | Besoin ponctuel | Lance un seul rôle, comme une mention JeanMichel |
 | `/neon retry [consignes]` · `/neon stop` | Rarement | Relance un run bloqué · arrête un run |
@@ -216,6 +218,7 @@ Le dépôt décrit ce qu'il attend dans `.neon/config.json`, lu au SHA de politi
   "roles": ".neon/roles",
   "networkExceptions": [],
   "autonomy": 3,
+  "calibration": 3,
   "journal": { "level": "full", "transcripts": "until-mvp" }
 }
 ```
