@@ -55,10 +55,14 @@ Simulated GitHub counters at the end: 4 comment posts, 1 PR, 1 push, 1 label.
   with "Could not materialize the approved project contract and base checkout". The role now creates it.
 - `podman image exists` inherited the Ansible user's working directory, unreadable by the worker user.
 - `nftables.service` is absent in check mode on a fresh VM.
+- The IPv6 sysctl alone left IPv6 on `eth0`: systemd-networkd re-enables it on the links it manages. A netplan
+  override (`link-local: []`, `accept-ra: false`) removes every IPv6 address from `eth0`.
 
 ## Pending
 
 - Hybrid mode: Codex device login in the worker store, one real Codex run per route, the Codex sandbox mode that
   starts inside the rootless container, two concurrent sessions sharing one `auth.json`.
-- Guest agent enabled (Terraform apply, VM reboot), then IPv6 disabled checked after the reboot.
-- AdGuard rewrites `neon-vm.*` and the PBS job with VMID 109 (both touch existing hosts).
+
+Done after this note's first version (2026-12-20): guest agent enabled (VM reboot, `qm agent 109 ping` OK, runner back
+up on its own), no IPv6 address left on `eth0`, AdGuard rewrites `neon-vm.lan` / `neon-vm.flefevre.fr` → .69, PBS job
+`pbs-daily-lxc-sys` includes 109 (first backup at the next 02:30 run).
