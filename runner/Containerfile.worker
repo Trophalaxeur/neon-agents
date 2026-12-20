@@ -28,4 +28,12 @@ RUN chmod 0555 /opt/neon/codex-quota-app-server.cjs \
  && ln -s /opt/neon/codex-quota-app-server.cjs /usr/local/bin/codex
 USER node
 
+# Simulation mode: the scripted App Server replaces codex, so the real adapter runs with no model call.
+FROM runtime AS scripted
+USER root
+RUN rm /usr/local/bin/codex \
+ && printf '#!/bin/sh\nexec /usr/local/bin/node /opt/neon/dist/src/sim/codex-app-server.js "$@"\n' > /usr/local/bin/codex \
+ && chmod 0555 /usr/local/bin/codex
+USER node
+
 FROM runtime AS worker

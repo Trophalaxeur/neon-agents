@@ -41,3 +41,22 @@ Le contrôle et le worker tournent sous des UID distincts sur la VM Debian. L’
 - L’essai du socket, des sandbox natives et des connexions aux deux abonnements se termine sur la VM Gallium. La suite locale utilise de vrais dépôts Git et SQLite, ainsi que des transports de test pour reproduire les coupures réseau, le quota et la perte d’accusé.
 
 [Recette détaillée](../docs/neon-minimal/06-recette-exploitation.md)
+
+## Simulation mode
+
+`config.json` takes `"mode": "sim" | "hybrid" | "live"` (default `live`). `sim` and `hybrid` replace GitHub with a
+simulated one stored in `simPath` (SQLite + a local bare repository); they need no GitHub App. `sim` pairs it with the
+`scripted` worker image, where a scripted Codex App Server replaces `codex`; `hybrid` keeps the real `worker` image.
+
+```bash
+podman build --file Containerfile.worker --target scripted --tag localhost/neon-worker:scripted .
+node dist/src/cli.js sim init --dir /var/lib/neon/sim --owner neon-sim --name shelf --id 4242   # prints the seed SHA: use it as policySha
+node dist/src/cli.js sim issue --dir /var/lib/neon/sim --title "Document the fictional account status" --body "neon-sim: question"
+node dist/src/cli.js sim comment --dir /var/lib/neon/sim --issue 1 --author <actor id> --body "/neon start"
+node dist/src/cli.js sim show --dir /var/lib/neon/sim
+node dist/src/cli.js sim run              # every scenario in test/scenarios/, in process, no Podman
+```
+
+A `neon-sim: question | red | outside | blocked` line in a synthetic issue selects the scripted agent's behaviour
+(`src/sim/script.ts`). The seed repository is `fixtures/recette/` (Shelf, fictional). The in-process scenario runner
+executes the seed's verifier without a container: use it only with the synthetic seeds.

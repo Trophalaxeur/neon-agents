@@ -1,0 +1,16 @@
+id: poc-red-check
+title: A check that stays red blocks the run without any push or PR
+covers: [P7c, dossier-6-red-test]
+steps:
+  - issue:
+      title: Document the fictional account status
+      body: |
+        Set the status of the fictional account.
+        neon-sim: red
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: blocked } }
+  counters: { pushes: 0, pullCreates: 0, commentPosts: 1 }
+  branches: { neon/issue-1: absent }
+  mainUnchanged: true

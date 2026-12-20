@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "instructions": "docs/neon-instructions.md",
+  "profile": "poc-docs",
+  "verification": "docs-poc"
+}
