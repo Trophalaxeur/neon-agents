@@ -79,7 +79,7 @@ const exec = promisify(execFile);
 const shaPattern = /^[0-9a-f]{40}$/;
 const workBranchPattern = /^neon\/issue-[1-9][0-9]*$/;
 
-function repoPath(repo: Repo): { owner: string; repo: string } {
+export function repoPath(repo: Repo): { owner: string; repo: string } {
   if (
     !/^[a-z0-9][a-z0-9-]{0,38}$/i.test(repo.owner) ||
     !/^[a-z0-9_.-]{1,100}$/i.test(repo.name) ||
@@ -91,12 +91,12 @@ function repoPath(repo: Repo): { owner: string; repo: string } {
   return { owner: repo.owner, repo: repo.name };
 }
 
-function checkIssue(issue: number): number {
+export function checkIssue(issue: number): number {
   if (!Number.isSafeInteger(issue) || issue < 1) throw new TypeError("Invalid issue number");
   return issue;
 }
 
-function checkBranch(branch: string): string {
+export function checkBranch(branch: string): string {
   const valid = /^[a-z0-9][a-z0-9._/-]{0,249}$/i.test(branch) &&
     !branch.includes("..") &&
     branch.split("/").every((part) => part.length > 0 && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(".lock"));
@@ -104,7 +104,7 @@ function checkBranch(branch: string): string {
   return branch;
 }
 
-function checkWorkBranch(branch: string): string {
+export function checkWorkBranch(branch: string): string {
   if (!workBranchPattern.test(branch)) throw new TypeError("Invalid Neon branch");
   return branch;
 }
@@ -147,15 +147,15 @@ function normalizeComment(raw: RawComment, issue: number): Comment {
   };
 }
 
-function orderedComments(comments: Comment[]): Comment[] {
+export function orderedComments(comments: Comment[]): Comment[] {
   return comments.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id - right.id);
 }
 
-function markerPresent(body: string, marker: string): boolean {
+export function markerPresent(body: string, marker: string): boolean {
   return body.split(/\r?\n/).some((line) => line === marker);
 }
 
-function renderedBody(body: string, marker: string): string {
+export function renderedBody(body: string, marker: string): string {
   if (!/^<!-- [a-zA-Z0-9:/._ -]{1,180} -->$/.test(marker) || marker.slice(5, -4).includes("--")) {
     throw new TypeError("Invalid publication marker");
   }

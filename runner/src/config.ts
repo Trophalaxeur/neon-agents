@@ -20,16 +20,26 @@ const projectSchema = z.strictObject({
 }).refine((project) => project.quotaFixtureIssue === undefined || project.issueNumbers.includes(project.quotaFixtureIssue),
   'The quota fixture must be an allowlisted issue');
 
+// sim and hybrid both talk to the simulated GitHub; they differ by the worker image (scripted or real providers).
 const configSchema = z.strictObject({
+  mode: z.enum(['sim', 'hybrid', 'live']).default('live'),
+  simPath: path.optional(),
   statePath: path,
   spoolPath: path,
   workspacePath: path,
   workerSocket: path,
-  appId: positiveId,
-  installationId: positiveId,
-  privateKeyPath: path,
+  appId: positiveId.optional(),
+  installationId: positiveId.optional(),
+  privateKeyPath: path.optional(),
   pollMs: z.number().int().min(5000).max(300000).default(45000),
   projects: z.array(projectSchema).length(1),
+}).superRefine((config, context) => {
+  if (config.mode === 'live' && (config.appId === undefined || config.installationId === undefined || config.privateKeyPath === undefined)) {
+    context.addIssue({ code: 'custom', message: 'live mode requires appId, installationId and privateKeyPath' });
+  }
+  if (config.mode !== 'live' && config.simPath === undefined) {
+    context.addIssue({ code: 'custom', message: 'sim and hybrid modes require simPath' });
+  }
 });
 
 const safeRelativePath = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9/_-]*(?:\.[A-Za-z0-9]+)$/)

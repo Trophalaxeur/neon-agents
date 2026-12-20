@@ -151,7 +151,7 @@ class FixtureWorker {
 function harness(t: TestContext, fixture = false) {
   const directory = mkdtempSync(join(tmpdir(), 'neon-controller-'));
   const config: ControlConfig = {
-    statePath: join(directory, 'state.sqlite3'), spoolPath: join(directory, 'spool'),
+    mode: 'live', statePath: join(directory, 'state.sqlite3'), spoolPath: join(directory, 'spool'),
     workerSocket: join(directory, 'worker.sock'), workspacePath: join(directory, 'workspace'),
     appId: 1, installationId: 2, privateKeyPath: join(directory, 'unused.pem'), pollMs: 5000,
     projects: [{

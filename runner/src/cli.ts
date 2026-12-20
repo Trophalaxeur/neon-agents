@@ -4,9 +4,11 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { GitCandidateWork } from './candidate.js';
-import { loadControlConfig } from './config.js';
-import { Github } from './github.js';
+import { loadControlConfig, type ControlConfig } from './config.js';
+import { Github, type GitHubPort } from './github.js';
+import { SimulatedGithub } from './github-sim.js';
 import { runProvider } from './providers/index.js';
+import { simCommand } from './sim/cli.js';
 import { State } from './state.js';
 import { requestWorker, startWorker } from './worker/index.js';
 import { Controller } from './workflow.js';
@@ -44,10 +46,24 @@ async function provider(): Promise<void> {
   stdout.write(JSON.stringify(result) + '\n');
 }
 
+function githubPort(cfg: ControlConfig): GitHubPort {
+  if (cfg.mode !== 'live') {
+    if (!cfg.simPath) throw new Error('sim and hybrid modes require simPath');
+    return new SimulatedGithub(cfg.simPath);
+  }
+  if (cfg.appId === undefined || cfg.installationId === undefined || cfg.privateKeyPath === undefined) {
+    throw new Error('live mode requires a GitHub App');
+  }
+  return new Github({
+    appId: cfg.appId, installationId: cfg.installationId, privateKey: readFileSync(cfg.privateKeyPath, 'utf8'),
+  });
+}
+
 async function main(): Promise<void> {
   process.umask(0o027);
   const mode = process.argv[2];
   if (mode === 'provider' && process.argv.length === 3) return provider();
+  if (mode === 'sim') return simCommand(process.argv.slice(3));
   const { values } = parseArgs({
     args: process.argv.slice(3), options: { config: { type: 'string' }, once: { type: 'boolean' } },
   });
@@ -63,14 +79,12 @@ async function main(): Promise<void> {
   }
   if (mode !== 'control') throw new Error('Expected control, worker or provider');
   const cfg = loadControlConfig(values.config);
-  const gh = new Github({
-    appId: cfg.appId, installationId: cfg.installationId, privateKey: readFileSync(cfg.privateKeyPath, 'utf8'),
-  });
+  const gh = githubPort(cfg);
   const state = new State(cfg.statePath);
   const controller = new Controller(cfg, state, gh, (request) => requestWorker(cfg.workerSocket, request),
     new GitCandidateWork(gh, cfg.workspacePath, cfg.spoolPath), log);
   const stop = signalHandler();
-  log('controller_started', { repo: cfg.projects[0]?.id, publish: cfg.projects[0]?.publish });
+  log('controller_started', { mode: cfg.mode, repo: cfg.projects[0]?.id, publish: cfg.projects[0]?.publish });
   try {
     do {
       try {
