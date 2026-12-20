@@ -1,0 +1,64 @@
+# Milestone 0 acceptance — neon VM, simulated mode
+
+Date: 2026-12-20. Runner built on the VM from neon-agents `350e0022fd58997782a00c76c8d537daf91f5d5c`; deployment
+from gallium-homelab `feat/neon-gallium-vm` (PR #58). Status: **simulated mode accepted**; hybrid mode (real Codex)
+pending the provider login.
+
+## Host
+
+| Item | Observed |
+|---|---|
+| VM | Proxmox VMID 109 `neon`, 192.168.1.69, Debian 13 (kernel 6.12.122+deb13-cloud-amd64), 2 vCPU, 4 GiB, 30 GiB |
+| Image | Debian 13 genericcloud build 20261217-2695 (SHA-512 pinned), imported from `local:import` |
+| Host key | ED25519 `SHA256:zQ7xw3C3+c8iXkx5iWDa8hf8lBPtoiMQtSQVFeE2W6s`, same from thallium and gallium; thallium sees the VM NIC MAC `bc:24:11:99:69:87` |
+| Worker image | `localhost/neon-worker:350e0022fd58-scripted`, `sha256:6c06c20957dc32c9150ed674a324ecf91181dd992188176d7463210aba87bafb`, 1.17 GB |
+| Podman | rootless, cgroup v2, netavark |
+| Disk / memory after build | 3.1 GiB used of 30; 3.5 GiB available |
+
+## Network zone
+
+Proxmox firewall on the VM NIC, plus nftables in the VM for the Kuma push port. TCP connect from Node, 4 s timeout.
+
+| Target | `neon-control` | `neon-worker` | worker container (slirp4netns) |
+|---|---|---|---|
+| 192.168.1.32:8006 (Proxmox) | blocked | blocked | blocked |
+| 192.168.1.66:8123 (Home Assistant) | blocked | blocked | blocked |
+| 192.168.1.62:8007 (PBS) | blocked | blocked | blocked |
+| 192.168.1.65:3001 (Kuma push) | open | blocked | blocked |
+| 192.168.1.53:53 (AdGuard) | open | open | open |
+| api.github.com, registry.npmjs.org, api.openai.com :443 | open | open | open |
+| smtp.gmail.com:587 | open | open | open |
+| IPv6 egress (from the VM) | blocked | | |
+
+The worker cannot read `/etc/msmtprc`, `/etc/neon/config.json`, `/var/lib/neon/control` or `/var/lib/neon/sim`.
+Verification containers run with `--network none` (`runner/src/worker/runner.ts`).
+
+## Scenarios on the VM (simulated GitHub, scripted agent, real Podman)
+
+| Scenario | Run | Path | Result |
+|---|---|---|---|
+| Question across a controller stop (issue 2) | `101af5d8-b6c0-43a6-9956-b4b2757e458a` | run_accepted → needs_input → `Q1` posted → controller stopped, answer posted, restarted → answer_accepted → candidate → verified → pr_reconciled | PR 3 on `neon/issue-2`, head `0853efe30cabbdcd2fcee7d0f428a13abd252eb7` = verified SHA; one file (`docs/neon-poc/status.md`, `Status: Ready`); `main` unchanged at seed `9937bb01` |
+| Red check (issue 4) | `8279fae7-98fa-4c5c-8199-cb2d43b18059` | candidate → checks_failed → correction → candidate → checks_failed → run_blocked | no push, no branch, no PR; blocked comment with the reason |
+
+Simulated GitHub counters at the end: 4 comment posts, 1 PR, 1 push, 1 label.
+
+## Evidence kinds
+
+- On the VM: everything above (journal of `neon-controller.service` and `neon-worker.service`, `neon sim show`, the
+  simulated remote's refs).
+- In the local suite (`npm test`, `neon sim run`): the nine scenarios of `runner/test/scenarios/`, including lost
+  acknowledgements, unauthorized author and outside paths, and the orchestration spike (`orchestration-spike.md`).
+
+## Issues found on the VM and fixed
+
+- The controller workspace (`workspacePath`) was created by neither the role nor the runner: the first run blocked
+  with "Could not materialize the approved project contract and base checkout". The role now creates it.
+- `podman image exists` inherited the Ansible user's working directory, unreadable by the worker user.
+- `nftables.service` is absent in check mode on a fresh VM.
+
+## Pending
+
+- Hybrid mode: Codex device login in the worker store, one real Codex run per route, the Codex sandbox mode that
+  starts inside the rootless container, two concurrent sessions sharing one `auth.json`.
+- Guest agent enabled (Terraform apply, VM reboot), then IPv6 disabled checked after the reboot.
+- AdGuard rewrites `neon-vm.*` and the PBS job with VMID 109 (both touch existing hosts).
