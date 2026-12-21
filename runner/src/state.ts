@@ -177,6 +177,11 @@ export interface BudgetDecision {
 
 type Row = Record<string, SQLOutputValue>
 
+/** Written next to the state when it cannot be written; only `neon admin resume` removes it. */
+export function frozenMarker(statePath: string): string {
+  return statePath + '.frozen'
+}
+
 const eventSchemaVersion = 1
 const schemaVersion = 2
 

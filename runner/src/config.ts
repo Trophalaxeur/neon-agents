@@ -33,6 +33,11 @@ const configSchema = z.strictObject({
   privateKeyPath: path.optional(),
   pollMs: z.number().int().min(5000).max(300000).default(45000),
   projects: z.array(projectSchema).length(1),
+  // Uptime Kuma push monitor (the URL holds its token) and msmtp heads-up mails.
+  alerts: z.strictObject({
+    kumaPushUrl: z.url({ protocol: /^https?$/ }).optional(),
+    mail: z.strictObject({ from: z.email(), to: z.email(), msmtp: path.optional() }).optional(),
+  }).optional(),
 }).superRefine((config, context) => {
   if (config.mode === 'live' && (config.appId === undefined || config.installationId === undefined || config.privateKeyPath === undefined)) {
     context.addIssue({ code: 'custom', message: 'live mode requires appId, installationId and privateKeyPath' });

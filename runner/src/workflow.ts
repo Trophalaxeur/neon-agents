@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
+import { silentAlerts, type Alerts } from './alerts.js';
 import type { CandidateWork } from './candidate.js';
 import type { ControlConfig, Project } from './config.js';
 import { sha } from './config.js';
 import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError } from './github.js';
 import type { Comment, GitHubPort, PullDraft } from './github.js';
 import type { ProviderResult } from './providers/index.js';
-import type { Attempt, Effect, InboxItem, Provider, Run, State } from './state.js';
+import {
+  answerGate, blockedRunsBreaker, commandGate, issueGate, mentionsCommand, publicationGate, type GateDecision,
+} from './guards.js';
+import { redact } from './redact.js';
+import { frozenMarker, type Attempt, type Effect, type EventInput, type EventType, type InboxItem, type Provider, type Run, type State } from './state.js';
 import type { WorkerRequest, WorkerResponse } from './worker/index.js';
 
 type Worker = (request: WorkerRequest) => Promise<WorkerResponse>;
@@ -17,6 +23,7 @@ const overlap = 2 * minute;
 const maxAttempts = 12;
 const maxTestFailures = 2;
 const maxQuestions = 3;
+const pollStaleAfter = 15 * minute;
 
 export function parseCommand(body: string) {
   if (body.length > 16_384) return undefined;
@@ -39,7 +46,33 @@ function marker(run: Run, actionKey: string): string {
 }
 
 function questionText(message: string): string {
-  return message.replace(/[\x00-\x1f\x7f]/g, ' ').replaceAll('@', '＠').trim().slice(0, 1000);
+  return redact(message).replace(/[\x00-\x1f\x7f]/g, ' ').replaceAll('@', '＠').trim().slice(0, 1000);
+}
+
+function effectTarget(run: Run, type: string, payload: Record<string, unknown>): string {
+  if (type === 'push') return 'branch:' + run.branch;
+  if (type === 'pull') return 'pull:' + run.branch + '->' + run.baseRef;
+  if (type === 'label') return 'pull:#' + String(payload.pr);
+  return 'issue:#' + run.issueNumber;
+}
+
+/** A node:sqlite failure: the journal or the state cannot be written, so no new effect may start. */
+function storageFailure(error: unknown): error is Error & { errcode?: number; errstr?: string } {
+  return error instanceof Error && (error as { code?: unknown }).code === 'ERR_SQLITE_ERROR';
+}
+
+function inputRefs(run: Run, state: State): { type: string; ref: string }[] {
+  if (run.stage === 'verify') return [{ type: 'candidate', ref: String(run.candidateSha) }];
+  const refs = [
+    { type: 'issue', ref: '#' + run.issueNumber },
+    { type: 'base', ref: String(run.baseSha) },
+    { type: 'contract', ref: String(run.specificationsRef) },
+  ];
+  for (const question of state.listQuestions(run.runId)) {
+    if (question.answer !== undefined) refs.push({ type: 'answer', ref: question.questionId });
+  }
+  if (run.feedback) refs.push({ type: 'feedback', ref: 'verification' });
+  return refs;
 }
 
 function providerMessage(run: Run, state: State): string {
@@ -72,9 +105,45 @@ export class Controller {
     private readonly work: CandidateWork,
     private readonly log: Log,
     private readonly now: () => number = Date.now,
+    private readonly alerts: Alerts = silentAlerts,
   ) {}
 
+  private get frozenMarker(): string {
+    return frozenMarker(this.cfg.statePath);
+  }
+
   async tick(): Promise<void> {
+    if (this.frozenInMemory || existsSync(this.frozenMarker)) {
+      await this.alerts.heartbeat('down', 'Neon is frozen: its state could not be written. See the controller journal.');
+      return;
+    }
+    try {
+      await this.step();
+    } catch (error) {
+      if (!storageFailure(error)) throw error;
+      await this.freeze(error);
+    }
+  }
+
+  private frozenInMemory = false;
+  private lastPollAt?: number;
+
+  private async freeze(error: Error & { errcode?: number; errstr?: string }): Promise<void> {
+    const cause = { at: new Date(this.now()).toISOString(), errcode: error.errcode, errstr: error.errstr };
+    try {
+      writeFileSync(this.frozenMarker, JSON.stringify(cause) + '\n', { flag: 'wx', mode: 0o640 });
+    } catch {
+      // The disk may be what failed: stay frozen in memory until the service restarts.
+      this.frozenInMemory = true;
+    }
+    this.log('state_frozen', cause);
+    await this.alerts.heartbeat('down', 'Neon froze: state write failed (' + (error.errstr ?? 'unknown') + ').');
+    await this.alerts.mail('frozen: state write failed',
+      'Neon stopped starting effects because its SQLite state could not be written (' + (error.errstr ?? 'unknown') + ').\n'
+      + 'Fix the cause, then run `neon admin resume`. Effects already in flight are reconciled on resume.\n');
+  }
+
+  private async step(): Promise<void> {
     const project = this.cfg.projects[0]!;
     if (!project.publish) {
       await this.githubGuard(async () => {
@@ -83,21 +152,65 @@ export class Controller {
       });
       return;
     }
+    const control = this.state.getControl();
     if (!this.booted) {
       this.state.initRepo(project.id, this.now());
       const reconciled = await this.worker({ op: 'reconcile' });
       if (!reconciled.ok) throw new Error('Worker reconciliation failed; releases remain disabled.');
-      if (this.now() < this.githubAvailableAt) return;
-      const backfilled = await this.githubGuard(() => this.backfill(project));
-      if (!backfilled) return;
-      this.booted = true;
+      if (!control.paused) {
+        if (this.now() < this.githubAvailableAt) return;
+        const backfilled = await this.githubGuard(() => this.backfill(project));
+        if (!backfilled) return;
+        this.booted = true;
+      }
     }
 
     await this.finishWorker(project);
-    await this.githubGuard(() => this.poll(project));
+    if (control.paused) {
+      // Paused: no new run and no new effect. Effects already sent are reconciled, and the poll
+      // cursor stays put so the commands posted meanwhile are read on resume.
+      await this.githubGuard(() => this.flush(project, true));
+      const byBreaker = control.actor === 'controller';
+      await this.alerts.heartbeat(byBreaker ? 'down' : 'up', 'Neon paused: ' + (control.reason ?? 'no reason given'));
+      return;
+    }
+    this.lastPollAt ??= this.now();
+    if (await this.githubGuard(() => this.poll(project))) this.lastPollAt = this.now();
     await this.githubGuard(() => this.flush(project));
     await this.githubGuard(() => this.checkOpenPulls(project));
+    if (await this.breaker(project, control.changedAt)) return;
     if (this.now() >= this.githubAvailableAt) await this.githubGuard(() => this.dispatch(project));
+    const stale = this.now() - this.lastPollAt > pollStaleAfter;
+    await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'GitHub poll stale since ' + new Date(this.lastPollAt).toISOString() : 'OK');
+  }
+
+  private async breaker(project: Project, since: number): Promise<boolean> {
+    const decision = blockedRunsBreaker(this.state.listRuns(['blocked']), since);
+    if (decision.verdict !== 'refused') return false;
+    this.state.tx(() => {
+      this.state.setPaused(true, this.now(), 'controller', 'circuit breaker: ' + decision.reason, project.id);
+      this.gate(decision, undefined, { repoId: project.id });
+    });
+    await this.alerts.heartbeat('down', 'Neon paused by a circuit breaker: ' + decision.reason);
+    await this.alert('circuit breaker: ' + decision.rule, decision.reason + '\nInspect the blocked runs with `neon trace list`, then `neon admin resume`.\n',
+      { repoId: project.id });
+    return true;
+  }
+
+  private async alert(subject: string, body: string, fields: Partial<EventInput>): Promise<void> {
+    await this.alerts.mail(subject, body);
+    this.event('alert.sent', undefined, { ...fields, data: { channel: 'mail', cause: subject } });
+  }
+
+  private event(type: EventType, run: Run | undefined, fields: Partial<EventInput> = {}): void {
+    this.state.appendEvent({
+      type, at: this.now(), actor: 'controller', repoId: run?.repoId, issueNumber: run?.issueNumber, runId: run?.runId, ...fields,
+    });
+  }
+
+  private gate(decision: GateDecision, run: Run | undefined, fields: Partial<EventInput> = {}): void {
+    this.event('gate.decided', run, { stepId: run?.stage, ...fields, data: { ...decision, ...fields.data } });
+    if (decision.verdict === 'refused') this.log('gate_refused', { gate: decision.gate, rule: decision.rule, runId: run?.runId });
   }
 
   private async githubGuard(operation: () => Promise<void>): Promise<boolean> {
@@ -147,7 +260,10 @@ export class Controller {
           throw new GitHubConflictError('check open PR');
         }
         if (pull.state === 'closed') {
-          this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
+          this.state.tx(() => {
+            this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
+            this.event('run.finished', run, { data: { status: 'closed', reason: 'pr-closed', pr: pull.number } });
+          });
         }
       } catch (error) {
         if (!(error instanceof GitHubConflictError)) throw error;
@@ -170,9 +286,20 @@ export class Controller {
         authorId: comment.authorId, createdAt, decision: 'ignored',
       };
       const command = parseCommand(comment.body);
-      if (!command || comment.authorType !== 'User' || !project.actorIds.includes(comment.authorId) ||
-          createdAt < cursor.activatedAt || createdAt !== Date.parse(comment.updatedAt)) {
+      if (!command && !mentionsCommand(comment.body)) {
         this.state.addInbox(item);
+        continue;
+      }
+      const origin: Partial<EventInput> = {
+        repoId: project.id, issueNumber: comment.issueNumber, actor: 'github:' + comment.authorId,
+        sourceKey: 'comment:' + project.id + ':' + comment.id + ':gate', data: { commentId: comment.id, command: command?.command },
+      };
+      const allowed = commandGate(project, cursor.activatedAt, comment, command !== undefined);
+      if (!command || allowed.verdict !== 'allowed') {
+        this.state.tx(() => {
+          this.state.addInbox(item);
+          this.gate(allowed, undefined, origin);
+        });
         continue;
       }
       Object.assign(item, command);
@@ -183,13 +310,14 @@ export class Controller {
         });
         continue;
       }
-      if (this.state.findRun(project.id, comment.issueNumber)) {
-        this.state.addInbox(item);
-        continue;
-      }
-      const issue = await this.gh.issue(project, comment.issueNumber);
-      if (issue.isPullRequest || issue.state !== 'open') {
-        this.state.addInbox(item);
+      const existing = this.state.findRun(project.id, comment.issueNumber);
+      const issue = existing ? undefined : await this.gh.issue(project, comment.issueNumber);
+      const admission = issueGate(comment.issueNumber, existing, issue);
+      if (!issue || admission.verdict !== 'allowed') {
+        this.state.tx(() => {
+          this.state.addInbox(item);
+          this.gate(admission, existing?.status === 'closed' ? undefined : existing, origin);
+        });
         continue;
       }
       const base = await this.gh.branchSha(project, project.baseRef);
@@ -205,34 +333,56 @@ export class Controller {
       this.state.tx(() => {
         this.state.addRun(run);
         this.state.addInbox({ ...item, decision: 'accepted', runId: run.runId });
+        this.gate(admission, run, origin);
+        this.event('run.admitted', run, {
+          actor: origin.actor, sourceKey: 'comment:' + project.id + ':' + comment.id,
+          data: { commentId: comment.id, profile: run.profile, promptVersion: run.promptVersion, baseSha: run.baseSha, contract: run.specificationsRef },
+        });
       });
       this.log('run_accepted', { runId: run.runId, commentId: item.commentId, issue: run.issueNumber, baseSha: base });
     }
   }
 
   private applyAnswer(item: InboxItem): void {
-    const run = this.state.findRun(item.repoId, item.issueNumber);
-    if (!run || run.status !== 'waiting_input' || run.questionId !== item.questionId) {
+    const found = this.state.findRun(item.repoId, item.issueNumber);
+    const run = found?.status === 'closed' ? undefined : found;
+    const question = run?.questionId === item.questionId ? this.state.getQuestion(run!.runId) : undefined;
+    let decision = answerGate(run, item.questionId!, question?.publicationCommentId !== undefined);
+    const origin = (verdict: string): Partial<EventInput> => ({
+      repoId: item.repoId, issueNumber: item.issueNumber, actor: 'github:' + item.authorId,
+      sourceKey: 'comment:' + item.repoId + ':' + item.commentId + ':answer:' + verdict,
+      data: { commentId: item.commentId, questionId: item.questionId },
+    });
+    if (decision.verdict === 'refused') {
       item.decision = 'ignored';
+      this.gate(decision, run, origin(decision.verdict));
       return;
     }
-    const question = this.state.getQuestion(run.runId);
-    item.runId = run.runId;
-    if (question?.publicationCommentId === undefined) {
+    item.runId = run!.runId;
+    if (decision.verdict === 'deferred') {
       item.decision = 'deferred_answer';
+      this.gate(decision, run, origin(decision.verdict));
       return;
     }
-    const accepted = this.state.answerQuestion(run.runId, item.questionId!, item.commentId, item.createdAt, item.answer!);
+    const accepted = this.state.answerQuestion(run!.runId, item.questionId!, item.commentId, item.createdAt, item.answer!);
+    if (!accepted) decision = { ...decision, rule: 'answer-after-question', verdict: 'refused', reason: 'The answer predates the published question.' };
     item.decision = accepted ? 'accepted' : 'ignored';
-    if (accepted) this.log('answer_accepted', { runId: run.runId, commentId: item.commentId, question: item.questionId });
+    this.gate(decision, run, origin(decision.verdict));
+    if (!accepted) return;
+    this.event('run.resumed', run, {
+      ...origin('resumed'), data: { cause: 'answer', questionId: item.questionId, commentId: item.commentId, answer: item.answer!.slice(0, 500) },
+    });
+    this.log('answer_accepted', { runId: run!.runId, commentId: item.commentId, question: item.questionId });
   }
 
   private effect(run: Run, actionKey: string, type: string, payload: Record<string, unknown> = {}) {
-    this.state.addEffect({ runId: run.runId, actionKey, type, payload, status: 'pending', attempts: 0, nextAt: this.now() });
+    const added = this.state.addEffect({ runId: run.runId, actionKey, type, payload, status: 'pending', attempts: 0, nextAt: this.now() });
+    if (added) this.event('effect.intent', run, { stepId: run.stage, data: { actionKey, type, target: effectTarget(run, type, payload) } });
   }
 
   private block(run: Run, reason: string): void {
     this.state.saveRun({ ...run, status: 'blocked', feedback: reason, updatedAt: this.now() });
+    this.event('run.blocked', run, { stepId: run.stage, data: { reason } });
     this.effect(run, 'blocked', 'comment', { body: 'Neon paused this run. ' + reason + '\nRun: `' + run.runId + '`.' });
     this.log('run_blocked', { runId: run.runId, reason });
   }
@@ -257,17 +407,24 @@ export class Controller {
         if (attempt.stage !== 'verify' || result.sha !== run.candidateSha) {
           this.block(run, 'The verification result does not match the stored candidate.');
         } else if (result.passed) {
-          this.state.saveRun({ ...run, stage: 'publish', status: 'publishing', verifiedSha: result.sha, updatedAt: this.now() });
-          this.effect(run, 'push', 'push');
+          const published = { ...run, stage: 'publish', status: 'publishing' as const, verifiedSha: result.sha, updatedAt: this.now() };
+          this.state.saveRun(published);
+          this.event('decision.recorded', published, { data: { decision: 'publish', reason: 'checks passed', sha: result.sha } });
+          this.effect(published, 'push', 'push');
         } else {
           const failed = this.state.listAttempts(run.runId).filter((entry) => entry.outcome === 'checks_failed').length;
           if (failed >= maxTestFailures) this.block(run, 'The deterministic checks failed after the allowed corrections.');
-          else this.state.saveRun({
-            ...run, stage: 'dev', status: 'queued', feedback: 'The trusted Markdown verification failed. Check the approved criteria and correct the candidate.',
-            candidateSha: undefined, verifiedSha: undefined, updatedAt: this.now(),
-          });
+          else {
+            this.state.saveRun({
+              ...run, stage: 'dev', status: 'queued', feedback: 'The trusted Markdown verification failed. Check the approved criteria and correct the candidate.',
+              candidateSha: undefined, verifiedSha: undefined, updatedAt: this.now(),
+            });
+            this.event('decision.recorded', run, {
+              stepId: 'verify', data: { decision: 'correct', reason: 'checks failed', failures: failed, limit: maxTestFailures },
+            });
+          }
         }
-      });
+      }, undefined, { schema: 'verification@1', content: result });
       return;
     }
     if (attempt.stage !== 'dev' || !attempt.provider) throw new Error('Provider result received for a non-provider attempt');
@@ -287,7 +444,10 @@ export class Controller {
       }
       this.finishAttempt(run, attempt, 'candidate', () => {
         this.state.saveRun({ ...run, status: 'queued', stage: 'verify', candidateSha: candidate, updatedAt: this.now() });
-      }, result.sessionId);
+        this.event('decision.recorded', run, {
+          stepId: 'dev', data: { decision: 'verify', reason: 'candidate inside the publication boundary', candidateSha: candidate, files: proposed.files.length },
+        });
+      }, result.sessionId, { schema: 'provider-result@1', content: result });
       return;
     }
 
@@ -300,6 +460,7 @@ export class Controller {
             break;
           }
           const q = this.state.openQuestion(run.runId, question, this.now());
+          this.event('run.waiting', run, { stepId: run.stage, data: { reason: 'question', questionId: q.questionId, question } });
           this.effect(run, 'question-' + q.questionId, 'question', {
             id: q.questionId, body: q.questionId + ' · ' + question + '\n\nReply with `/neon answer ' + q.questionId + ' <answer>`.',
           });
@@ -315,12 +476,22 @@ export class Controller {
         default:
           this.block(run, 'The provider could not complete this stage. Inspect the worker diagnostics.');
       }
-    }, result.sessionId);
+    }, result.sessionId, { schema: 'provider-result@1', content: result });
   }
 
-  private finishAttempt(run: Run, attempt: Attempt, outcome: string, transition: () => void, sessionId?: string): void {
+  private finishAttempt(run: Run, attempt: Attempt, outcome: string, transition: () => void, sessionId?: string,
+    artifact?: { schema: string; content: unknown }): void {
     this.state.tx(() => {
-      this.state.saveAttempt({ ...attempt, endedAt: this.now(), outcome, sessionId });
+      const endedAt = this.now();
+      this.state.saveAttempt({ ...attempt, endedAt, outcome, sessionId });
+      const artifacts = artifact ? [this.state.addArtifact({
+        runId: run.runId, stepId: attempt.stage, attemptId: attempt.attemptId, role: attempt.stage === 'verify' ? 'verifier' : 'dev',
+        roleVersion: run.promptVersion ?? 'unknown', schema: artifact.schema, createdAt: endedAt, content: artifact.content,
+      })] : [];
+      this.event('step.finished', run, {
+        stepId: attempt.stage, attemptId: attempt.attemptId, actor: attempt.provider ? 'role:dev' : 'controller',
+        data: { outcome, provider: attempt.provider, durationMs: endedAt - attempt.startedAt, artifacts },
+      });
       transition();
     });
     this.log('attempt_finished', { runId: run.runId, attemptId: attempt.attemptId, provider: attempt.provider, outcome });
@@ -333,10 +504,12 @@ export class Controller {
     const claudeAlreadyUsed = this.state.listAttempts(run.runId).some((attempt) => attempt.provider === 'claude');
     if (provider === 'codex' && !claudeAlreadyUsed && !this.held('claude')) {
       this.state.saveRun({ ...run, status: 'queued', provider: 'claude', nextAt: undefined, updatedAt: now });
+      this.event('decision.recorded', run, { data: { decision: 'fallback', reason: 'provider quota', from: 'codex', to: 'claude' } });
       this.log('provider_fallback', { runId: run.runId, from: 'codex', to: 'claude' });
     } else {
-      this.state.saveRun({ ...run, status: 'waiting_quota', provider: 'codex',
-        nextAt: Math.min(this.held('codex') ?? Infinity, this.held('claude') ?? Infinity, until), updatedAt: now });
+      const nextAt = Math.min(this.held('codex') ?? Infinity, this.held('claude') ?? Infinity, until);
+      this.state.saveRun({ ...run, status: 'waiting_quota', provider: 'codex', nextAt, updatedAt: now });
+      this.event('run.waiting', run, { data: { reason: 'quota', provider, until: nextAt } });
       this.effect(run, 'quota-wait', 'comment', { body: 'Neon is waiting for provider capacity. The checkout and the run are preserved.' });
     }
   }
@@ -352,7 +525,9 @@ export class Controller {
       this.block(run, 'The stage exceeded its retry budget after an interruption or transient provider error.');
       return;
     }
-    this.state.saveRun({ ...run, status: 'queued', nextAt: this.now() + (2 ** (count - 1)) * minute, updatedAt: this.now() });
+    const nextAt = this.now() + (2 ** (count - 1)) * minute;
+    this.state.saveRun({ ...run, status: 'queued', nextAt, updatedAt: this.now() });
+    this.event('run.waiting', run, { stepId: attempt.stage, data: { reason: 'retry', cause: outcome, retries: count, until: nextAt } });
   }
 
   private async dispatch(project: Project): Promise<void> {
@@ -363,7 +538,10 @@ export class Controller {
     if (!run) return;
     const issue = await this.gh.issue(project, run.issueNumber);
     if (issue.state !== 'open' || issue.isPullRequest) {
-      this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
+      this.state.tx(() => {
+        this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
+        this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed' } });
+      });
       return;
     }
     const attempts = this.state.listAttempts(run.runId);
@@ -388,7 +566,11 @@ export class Controller {
       const nextAt = fixture && !fixturePlayed ? undefined : this.held(provider);
       if (nextAt) {
         const codexAvailableAt = this.held('codex');
-        this.state.saveRun({ ...run, status: 'waiting_quota', nextAt: Math.min(codexAvailableAt ?? nextAt, nextAt), updatedAt: this.now() });
+        const until = Math.min(codexAvailableAt ?? nextAt, nextAt);
+        this.state.tx(() => {
+          this.state.saveRun({ ...run, status: 'waiting_quota', nextAt: until, updatedAt: this.now() });
+          if (run.status !== 'waiting_quota') this.event('run.waiting', run, { data: { reason: 'quota', provider, until } });
+        });
         return;
       }
       if (!run.instructions) {
@@ -414,6 +596,20 @@ export class Controller {
         nextAt: undefined, updatedAt: this.now(),
       });
       this.state.addAttempt({ attemptId, runId: run.runId, stage: run.stage, provider, startedAt: this.now() });
+      if (run.status === 'waiting_quota' || run.nextAt !== undefined) {
+        this.event('run.resumed', run, { data: { cause: run.status === 'waiting_quota' ? 'quota-available' : 'retry-due' } });
+      }
+      if (provider) {
+        const rule = request.op === 'start' && request.quotaFixture ? 'quota-fixture' : run.provider === 'claude' ? 'quota-fallback' : 'default-provider';
+        // Model and effort stay the provider's defaults until the routing table (M2).
+        this.event('route.selected', run, {
+          stepId: run.stage, attemptId, data: { role: 'dev', provider, model: 'provider-default', effort: 'provider-default', rule },
+        });
+      }
+      this.event('step.started', run, {
+        stepId: run.stage, attemptId, actor: provider ? 'role:dev' : 'controller',
+        data: { role: provider ? 'dev' : 'verifier', roleVersion: run.promptVersion, provider, inputs: inputRefs(run, this.state) },
+      });
     });
     this.log('attempt_started', { runId: run.runId, attemptId, provider, stage: run.stage });
     const result = await this.worker(request);
@@ -422,10 +618,11 @@ export class Controller {
     }
   }
 
-  private async flush(project: Project): Promise<void> {
+  private async flush(project: Project, inFlightOnly = false): Promise<void> {
     for (const effect of this.state.listEffects(this.now())) {
       const run = this.state.getRun(effect.runId)!;
       if (project.id !== run.repoId || !project.issueNumbers.includes(run.issueNumber)) continue;
+      if (inFlightOnly && effect.status === 'pending') continue;
       if ((effect.type === 'push' || effect.type === 'pull') && run.status !== 'publishing') continue;
       const pending = effect.status === 'pending';
       const effectInFlight: Effect = { ...effect, status: 'sending', attempts: effect.attempts + 1 };
@@ -434,20 +631,26 @@ export class Controller {
         this.state.saveEffect(effectInFlight);
         writeStarted = true;
       };
-      const done = (remoteId?: number) => this.state.saveEffect({ ...effectInFlight, status: 'done', remoteId });
+      const done = (remoteId?: number) => this.state.tx(() => {
+        this.state.saveEffect({ ...effectInFlight, status: 'done', remoteId });
+        this.event('effect.confirmed', run, { data: { actionKey: effect.actionKey, type: effect.type, remoteId, attempts: effectInFlight.attempts } });
+      });
       try {
         const permit = (await this.gh.issue(project, run.issueNumber)).state === 'open';
         if (!permit && pending && effect.type !== 'evidence') {
           this.state.tx(() => {
             this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
-            done();
+            this.state.saveEffect({ ...effectInFlight, status: 'done' });
+            this.gate({ gate: 'effect', rule: 'open-issue', verdict: 'refused', reason: 'The issue closed before the effect was sent.',
+              target: effectTarget(run, effect.type, effect.payload) }, run, { data: { actionKey: effect.actionKey } });
+            this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed' } });
           });
           continue;
         }
         if (effect.type === 'push') {
-          if (!permit || !run.verifiedSha || run.verifiedSha !== run.candidateSha) {
-            throw new GitHubConflictError('check publication gate');
-          }
+          const decision = publicationGate(run, permit);
+          this.gate(decision, run, { sourceKey: 'publication:' + run.runId + ':' + run.verifiedSha + ':' + decision.verdict });
+          if (decision.verdict !== 'allowed' || !run.verifiedSha) throw new GitHubConflictError('check publication gate');
           const existing = await this.gh.branchSha(project, run.branch);
           if (existing === null) {
             beforeWrite();
@@ -472,6 +675,8 @@ export class Controller {
           this.state.tx(() => {
             done(pull.number);
             this.state.saveRun({ ...run, status: pull.state === 'open' ? 'pr_open' : 'closed', prNumber: pull.number, updatedAt: this.now() });
+            if (pull.state === 'open') this.event('run.waiting', run, { data: { reason: 'merge', pr: pull.number, sha: run.verifiedSha } });
+            else this.event('run.finished', run, { data: { status: 'closed', reason: 'pr-closed', pr: pull.number } });
             if (pull.state === 'open') {
               this.effect(run, 'label', 'label', { pr: pull.number });
               this.effect(run, 'evidence', 'evidence', { body: 'PR #' + pull.number + ' opened. Local verification passed for `'
@@ -521,9 +726,10 @@ export class Controller {
   private defer(effect: Effect, run: Run, conflict = false, retryAt?: number): void {
     const failed = conflict || effect.attempts >= 5;
     this.state.tx(() => {
-      this.state.saveEffect({
-        ...effect, status: failed ? 'blocked' : 'uncertain',
-        nextAt: Math.max(retryAt ?? 0, this.now() + minute * (2 ** Math.min(effect.attempts, 4))),
+      const nextAt = Math.max(retryAt ?? 0, this.now() + minute * (2 ** Math.min(effect.attempts, 4)));
+      this.state.saveEffect({ ...effect, status: failed ? 'blocked' : 'uncertain', nextAt });
+      this.event(failed ? 'effect.blocked' : 'effect.uncertain', run, {
+        data: { actionKey: effect.actionKey, type: effect.type, attempts: effect.attempts, conflict, nextAt: failed ? undefined : nextAt },
       });
       if (failed && ['push', 'pull', 'question'].includes(effect.type)) {
         this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.');
