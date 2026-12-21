@@ -32,7 +32,7 @@ function turn(id: unknown, params: Record<string, unknown>): void {
   const turnId = 'sim-turn-' + ++turns;
   emit({ id, result: { turn: { id: turnId } } });
   emit({ method: 'item/completed', params: { threadId, turnId, item: {
-    type: 'agentMessage', phase: 'final_answer', text: JSON.stringify({ outcome: result.outcome, message: result.message }),
+    type: 'agentMessage', phase: 'final_answer', text: JSON.stringify({ outcome: result.outcome, message: result.message, hypotheses: result.hypotheses ?? [] }),
   } } });
   emit({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
 }

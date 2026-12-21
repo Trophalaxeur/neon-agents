@@ -1,0 +1,17 @@
+id: m1-hypothesis-register
+title: An assumption the agent declares is numbered H1, journaled and posted on the issue without stopping the run
+covers: [M1-hypotheses]
+steps:
+  - issue:
+      title: Document the fictional account status
+      body: |
+        Set the status of the fictional account to Ready.
+        neon-sim: assume
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  counters: { pushes: 1, pullCreates: 1, commentPosts: 2 }
+  botComments: { "1": 2 }
+  events:
+    "1": [step.started, step.finished, hypothesis.recorded, effect.intent, decision.recorded, step.started, step.finished, run.waiting]

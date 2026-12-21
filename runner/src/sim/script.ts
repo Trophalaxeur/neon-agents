@@ -6,6 +6,7 @@
 export interface ScriptedTurn {
   outcome: 'candidate' | 'needs_input' | 'blocked';
   message: string;
+  hypotheses?: { choice: string; reason: string; alternatives: string[] }[];
   /** Files to write in the checkout, by repository path. */
   files: Record<string, string>;
 }
@@ -52,6 +53,12 @@ export function scriptedTurn(prompt: string): ScriptedTurn {
       return {
         outcome: 'candidate', message: 'Status updated and CI added.',
         files: { [statusPath]: statusFile(chosen), '.github/workflows/neon.yml': 'on: push\n' },
+      };
+    case 'assume':
+      return {
+        outcome: 'candidate', message: 'Status set to Ready.', files: { [statusPath]: statusFile('Ready') },
+        hypotheses: [{ choice: 'Wrote the status as a sentence under a level-one heading.', reason: 'The issue names the value, not the layout.',
+          alternatives: ['A table row', 'A front-matter field'] }],
       };
     case 'leak':
       // A hijacked or careless agent echoes credentials and private data; none may leave the controller.

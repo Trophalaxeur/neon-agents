@@ -24,12 +24,16 @@ export type ProviderUsage = {
   totalTokens?: number;
 };
 
+/** An assumption the agent made where the task did not settle the choice. */
+export type Hypothesis = { choice: string; reason: string; alternatives: string[] };
+
 export type ProviderResult = {
   outcome: 'candidate' | 'needs_input' | 'blocked' | 'quota' | 'retry' | 'interrupted';
   message: string;
   sessionId?: string;
   resetAt?: number;
   usage?: ProviderUsage;
+  hypotheses?: Hypothesis[];
 };
 
 export function count(value: unknown): number | undefined {
@@ -59,18 +63,43 @@ export function timestampMs(seconds: unknown): number | undefined {
 }
 
 const outcomes = ['candidate', 'needs_input', 'blocked'] as const;
-const modelResult = z.strictObject({ outcome: z.enum(outcomes), message: z.string().trim().min(1).max(2000) });
+const hypothesis = z.strictObject({
+  choice: z.string().trim().min(1).max(300),
+  reason: z.string().trim().min(1).max(500),
+  alternatives: z.array(z.string().trim().min(1).max(200)).max(3),
+});
+const modelResult = z.strictObject({
+  outcome: z.enum(outcomes),
+  message: z.string().trim().min(1).max(2000),
+  // Required in the schema sent to the model; tolerated as absent from older scripted providers.
+  hypotheses: z.array(hypothesis).max(5).default([]),
+});
 
+// Strict structured output: every property is required and no other is allowed.
 export const outputSchema = {
   type: 'object',
-  properties: { outcome: { type: 'string', enum: [...outcomes] }, message: { type: 'string' } },
-  required: ['outcome', 'message'],
+  properties: {
+    outcome: { type: 'string', enum: [...outcomes] },
+    message: { type: 'string' },
+    hypotheses: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { choice: { type: 'string' }, reason: { type: 'string' }, alternatives: { type: 'array', items: { type: 'string' } } },
+        required: ['choice', 'reason', 'alternatives'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['outcome', 'message', 'hypotheses'],
   additionalProperties: false,
 };
 
 export function structuredResult(value: unknown): ProviderResult {
   const parsed = modelResult.safeParse(value);
-  return parsed.success ? parsed.data : { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
+  if (!parsed.success) return { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
+  const { hypotheses, ...result } = parsed.data;
+  return hypotheses.length ? { ...result, hypotheses } : result;
 }
 
 export class ProtocolFailure extends Error {

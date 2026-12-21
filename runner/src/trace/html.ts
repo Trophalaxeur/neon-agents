@@ -169,6 +169,10 @@ export function renderRunHtml(trace: RunTrace): string {
     + (effects || '<tr><td colspan="6" class="muted">No effect.</td></tr>') + '</tbody></table></section>'
     + (questions ? '<section><h2>Questions</h2><table><thead><tr><th>ID</th><th>Question</th><th>Answer</th><th>Published</th><th>Answered</th></tr></thead><tbody>'
       + questions + '</tbody></table></section>' : '')
+    + (trace.hypotheses.length ? '<section><h2>Hypotheses</h2><table><thead><tr><th>ID</th><th>Choice</th><th>Reason</th><th>Alternatives</th><th>Step</th></tr></thead><tbody>'
+      + trace.hypotheses.map((item) => '<tr><td><b>' + e(item.id) + '</b></td><td>' + e(item.choice) + '</td><td>' + e(item.reason) + '</td><td>'
+        + e(item.alternatives.join('; ') || '—') + '</td><td><a href="#' + cardId(item.attemptId) + '">card</a></td></tr>').join('')
+      + '</tbody></table></section>' : '')
     + '<section><h2>Result and lineage</h2><dl><dt>Issue</dt><dd>#' + e(lineage.issue) + '</dd><dt>Pull request</dt><dd>' + (lineage.pr ? '#' + e(lineage.pr) : '—') + '</dd>'
     + '<dt>Branch</dt><dd><code>' + e(lineage.branch) + '</code> → <code>' + e(lineage.baseRef) + '</code></dd>'
     + '<dt>Base SHA</dt><dd class="mono">' + e(lineage.baseSha) + '</dd><dt>Contract</dt><dd class="mono">' + e(lineage.contract) + '</dd>'

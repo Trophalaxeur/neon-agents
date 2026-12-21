@@ -43,6 +43,9 @@ export const providerResultSchema = z.strictObject({
   sessionId: z.string().min(1).max(128).optional(),
   resetAt: z.number().int().positive().optional(),
   usage: usageSchema.optional(),
+  hypotheses: z.array(z.strictObject({
+    choice: z.string().max(300), reason: z.string().max(500), alternatives: z.array(z.string().max(200)).max(3),
+  })).max(5).optional(),
 });
 
 const verificationResult = z.strictObject({ outcome: z.literal("verification"), sha, passed: z.boolean() });

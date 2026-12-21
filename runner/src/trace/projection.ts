@@ -69,6 +69,7 @@ export interface RunTrace {
   gates: NeonEvent[];
   effects: EffectView[];
   questions: { questionId: string; text: string; publishedAt?: number; answeredAt?: number; answer?: string }[];
+  hypotheses: { id: string; choice: string; reason: string; alternatives: string[]; at: number; attemptId?: string }[];
   lineage: { issue: number; pr?: number; branch: string; baseRef: string; baseSha?: string; contract?: string;
     candidateSha?: string; verifiedSha?: string; attempts: { attemptId: string; stepId: string; provider?: string; outcome?: string }[] };
   metrics: { activeMs: number; queueMs: number; publishMs: number; waitMs: Record<string, number>;
@@ -258,6 +259,10 @@ export function traceRun(state: State, runId: string, now: number = Date.now()):
     questions: state.listQuestions(runId).map((question) => ({
       questionId: question.questionId, text: redact(question.text), publishedAt: question.publishedAt,
       answeredAt: question.answeredAt, answer: question.answer === undefined ? undefined : redact(question.answer),
+    })),
+    hypotheses: events.filter((event) => event.type === 'hypothesis.recorded').map((event) => ({
+      id: String(event.data.id), choice: String(event.data.choice), reason: String(event.data.reason),
+      alternatives: Array.isArray(event.data.alternatives) ? event.data.alternatives.map(String) : [], at: event.at, attemptId: event.attemptId,
     })),
     lineage: {
       issue: run.issueNumber, pr: run.prNumber, branch: run.branch, baseRef: run.baseRef, baseSha: run.baseSha,

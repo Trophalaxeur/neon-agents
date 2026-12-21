@@ -41,7 +41,9 @@ export class InProcessWorker {
           const bytes = Buffer.from(text);
           return { path, content: bytes.toString('base64'), mode: '100644', bytes: bytes.length };
         }));
-        this.finish(request.attemptId, { outcome: turn.outcome, message: turn.message, sessionId: 'sim-thread' });
+        this.finish(request.attemptId, {
+          outcome: turn.outcome, message: turn.message, sessionId: 'sim-thread', ...(turn.hypotheses ? { hypotheses: turn.hypotheses } : {}),
+        });
         return { ok: true, state: 'running' };
       }
       case 'verifyStart': {
