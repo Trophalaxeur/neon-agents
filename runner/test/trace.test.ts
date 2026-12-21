@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test, type TestContext } from 'node:test';
+import { frozenMarker, State, type EventInput, type Run } from '../src/state.js';
+import { duration, renderRunHtml } from '../src/trace/html.js';
+import { listTraces, traceRun } from '../src/trace/projection.js';
+
+const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+const t0 = Date.parse('2027-01-04T08:00:00Z');
+const second = 1000;
+const run: Run = {
+  runId: 'run-trace', repoId: 4242, issueNumber: 42, profile: 'poc-docs', stage: 'publish', status: 'pr_open',
+  baseRef: 'main', branch: 'neon/issue-42', brief: { title: 'Statistics <script>alert(1)</script>', body: 'NEON_SENTINEL_BRIEF' },
+  createdAt: t0, updatedAt: t0 + 900 * second, baseSha: 'a'.repeat(40), specificationsRef: 'b'.repeat(40),
+  promptVersion: 'poc-docs-1', candidateSha: 'c'.repeat(40), verifiedSha: 'c'.repeat(40), prNumber: 7,
+};
+
+function seeded(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'neon-trace-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'state.sqlite3');
+  const state = new State(path);
+  state.initRepo(run.repoId, t0 - 3600 * second);
+  state.addRun(run);
+  const at = (seconds: number) => t0 + seconds * second;
+  const event = (type: EventInput['type'], seconds: number, fields: Partial<EventInput> = {}) =>
+    state.appendEvent({ type, at: at(seconds), actor: 'controller', repoId: run.repoId, issueNumber: run.issueNumber, runId: run.runId, ...fields });
+  state.appendEvent({ type: 'gate.decided', at: at(-30), actor: 'github:666', repoId: run.repoId, issueNumber: 42,
+    data: { gate: 'admission', rule: 'maintainer-id', verdict: 'refused', reason: 'The author is not an authorised maintainer.' } });
+  event('run.admitted', 0, { actor: 'github:17' });
+  state.addAttempt({ attemptId: 'dev-1', runId: run.runId, stage: 'dev', provider: 'codex', startedAt: at(60), endedAt: at(120), outcome: 'needs_input' });
+  event('route.selected', 60, { stepId: 'dev', attemptId: 'dev-1', data: { provider: 'codex', model: 'provider-default', effort: 'provider-default', rule: 'default-provider' } });
+  event('step.started', 60, { stepId: 'dev', attemptId: 'dev-1', data: { role: 'dev', roleVersion: 'poc-docs-1', provider: 'codex', inputs: [{ type: 'issue', ref: '#42' }] } });
+  const artifact = state.addArtifact({ runId: run.runId, stepId: 'dev', attemptId: 'dev-1', role: 'dev', roleVersion: 'poc-docs-1',
+    schema: 'provider-result@1', createdAt: at(120), content: { outcome: 'needs_input', message: 'ISO or DD/MM?' } });
+  event('step.finished', 120, { stepId: 'dev', attemptId: 'dev-1', data: { outcome: 'needs_input', durationMs: 60 * second, artifacts: [artifact] } });
+  event('run.waiting', 120, { data: { reason: 'question', questionId: 'Q1' } });
+  event('run.resumed', 600, { actor: 'github:17', data: { cause: 'answer', questionId: 'Q1' } });
+  state.addAttempt({ attemptId: 'dev-2', runId: run.runId, stage: 'dev', provider: 'codex', startedAt: at(660), endedAt: at(720), outcome: 'candidate' });
+  event('step.started', 660, { stepId: 'dev', attemptId: 'dev-2', data: { role: 'dev', provider: 'codex' } });
+  event('step.finished', 720, { stepId: 'dev', attemptId: 'dev-2', data: { outcome: 'candidate' } });
+  event('decision.recorded', 720, { data: { decision: 'verify', reason: 'candidate inside the publication boundary' } });
+  state.addAttempt({ attemptId: 'verify-1', runId: run.runId, stage: 'verify', startedAt: at(780), endedAt: at(781), outcome: 'verified' });
+  event('step.started', 780, { stepId: 'verify', attemptId: 'verify-1', data: { role: 'verifier' } });
+  event('step.finished', 781, { stepId: 'verify', attemptId: 'verify-1', data: { outcome: 'verified' } });
+  event('decision.recorded', 781, { data: { decision: 'publish', reason: 'checks passed' } });
+  event('effect.intent', 781, { data: { actionKey: 'push', type: 'push', target: 'branch:neon/issue-42' } });
+  event('gate.decided', 840, { data: { gate: 'publication', rule: 'verified-sha', verdict: 'allowed', reason: 'The verified SHA is the candidate.' } });
+  event('effect.confirmed', 841, { data: { actionKey: 'push', type: 'push' } });
+  event('run.waiting', 900, { data: { reason: 'merge', pr: 7 } });
+  state.close();
+  return { path, at };
+}
+
+test('the trace projection is read-only, repeatable and measures active time and waits', (t) => {
+  const { path, at } = seeded(t);
+  const reader = new State(path, { readOnly: true });
+  t.after(() => reader.close());
+  const first = traceRun(reader, run.runId, at(1000));
+  assert.deepEqual(traceRun(reader, run.runId, at(1000)), first);
+  assert.throws(() => reader.setPaused(true, at(1000), 'operator', 'x'), /readonly/);
+
+  assert.equal(first.metrics.activeMs, 121 * second);
+  assert.deepEqual(first.metrics.waitMs, { question: 480 * second, merge: 100 * second });
+  assert.equal(first.metrics.publishMs, 119 * second);
+  assert.equal(first.metrics.refusals, 1);
+  assert.equal(first.timeline.at(-1)?.ongoing, true);
+  assert.deepEqual(first.path.engaged.map((step) => [step.stepId, step.attempts]), [['dev', 2], ['verify', 1]]);
+  assert.equal(first.path.current.blocker, 'waiting: merge');
+  assert.deepEqual(first.steps[0]?.artifacts.map((item) => item.summary), ['needs_input: ISO or DD/MM?']);
+  assert.deepEqual(first.steps[1]?.decisions.map((item) => item.decision), ['verify']);
+  assert.deepEqual(first.effects.map((effect) => [effect.actionKey, effect.status, effect.history.map((item) => item.state)]),
+    [['push', 'applied', ['proposed', 'allowed', 'applied']]]);
+  assert.equal(first.gates[0]?.data.rule, 'maintainer-id');
+
+  const html = renderRunHtml(first);
+  assert.match(html, /Statistics &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script/);
+  assert.doesNotMatch(html + JSON.stringify(first), /NEON_SENTINEL_BRIEF/);
+  assert.match(html, /href="#step-dev-1"/);
+  assert.equal(duration(1_133_000), '18 min 53 s');
+
+  const listed = listTraces(reader, run.repoId, 42);
+  assert.deepEqual(listed.runs.map((item) => [item.runId, item.status, item.refusals]), [[run.runId, 'pr_open', 0]]);
+  assert.equal(listed.refusals.length, 1);
+});
+
+test('neon trace and neon admin work from the controller configuration', (t) => {
+  const { path } = seeded(t);
+  const config = join(path, '..', 'config.json');
+  writeFileSync(config, JSON.stringify({
+    mode: 'sim', simPath: join(path, '..', 'sim'), statePath: path, spoolPath: '/tmp', workspacePath: '/tmp', workerSocket: '/tmp/worker.sock',
+    projects: [{ owner: 'neon-sim', name: 'shelf', id: 4242, baseRef: 'main', policySha: 'b'.repeat(40), issueNumbers: [42], actorIds: [17], publish: true }],
+  }));
+  const neon = (...args: string[]) => {
+    const result = spawnSync(process.execPath, [cli, ...args, '--config', config], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const listed = JSON.parse(neon('trace', 'list', '--issue', '42')) as { repo: string; runs: { runId: string }[] };
+  assert.equal(listed.repo, 'neon-sim/shelf');
+  assert.equal(listed.runs[0]?.runId, run.runId);
+  assert.equal((JSON.parse(neon('trace', 'show', run.runId, '--format', 'json')) as { run: { issueNumber: number } }).run.issueNumber, 42);
+  const out = join(path, '..', 'run.html');
+  neon('trace', 'show', run.runId, '--out', out);
+  assert.equal(existsSync(out), true);
+
+  assert.deepEqual(JSON.parse(neon('admin', 'pause', '--reason', 'maintenance')), { changed: true });
+  assert.equal((JSON.parse(neon('admin', 'status')) as { control: { paused: boolean } }).control.paused, true);
+  writeFileSync(frozenMarker(path), JSON.stringify({ errstr: 'disk I/O error' }));
+  assert.deepEqual(JSON.parse(neon('admin', 'resume', '--reason', 'disk replaced')), { changed: true, unfrozen: true });
+  assert.equal(existsSync(frozenMarker(path)), false);
+  const missing = spawnSync(process.execPath, [cli, 'admin', 'pause', '--config', config], { encoding: 'utf8' });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /Missing --reason/);
+
+  const reader = new State(path, { readOnly: true });
+  t.after(() => reader.close());
+  assert.deepEqual(reader.listEvents({ runless: true }).filter((event) => event.type.startsWith('control.')).map((event) => [event.type, event.data.cause]),
+    [['control.paused', undefined], ['control.resumed', undefined], ['control.resumed', 'freeze']]);
+});

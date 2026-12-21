@@ -1,0 +1,104 @@
+// Operator commands on the controller host: `neon trace` reads the state through a read-only handle,
+// `neon admin` changes the operator pause and clears a freeze. Neither calls GitHub or a provider.
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { loadControlConfig } from './config.js';
+import { frozenMarker, State } from './state.js';
+import { renderRunHtml } from './trace/html.js';
+import { listTraces, traceRun } from './trace/projection.js';
+
+const usage = [
+  'neon trace list --config <file> [--issue <n>]',
+  'neon trace show <run id> --config <file> [--format html|json] [--out <file>]',
+  'neon admin status --config <file>',
+  'neon admin pause --config <file> --reason <text>',
+  'neon admin resume --config <file> --reason <text>',
+].join('\n');
+
+function options(argv: string[]) {
+  return parseArgs({
+    args: argv, allowPositionals: true,
+    options: { config: { type: 'string' }, issue: { type: 'string' }, format: { type: 'string' }, out: { type: 'string' }, reason: { type: 'string' } },
+  });
+}
+
+function print(value: unknown): void {
+  process.stdout.write(JSON.stringify(value, null, 2) + '\n');
+}
+
+function configured(config: string | undefined) {
+  if (!config) throw new Error('Missing --config\n' + usage);
+  const cfg = loadControlConfig(config);
+  return { cfg, project: cfg.projects[0]! };
+}
+
+export async function traceCommand(argv: string[]): Promise<void> {
+  const [command, ...rest] = argv;
+  const { values, positionals } = options(rest);
+  const { cfg, project } = configured(values.config);
+  const state = new State(cfg.statePath, { readOnly: true });
+  try {
+    if (command === 'list') {
+      const issue = values.issue === undefined ? undefined : Number(values.issue);
+      if (issue !== undefined && (!Number.isSafeInteger(issue) || issue < 1)) throw new Error('--issue must be a positive integer');
+      print({ repo: project.owner + '/' + project.name, ...listTraces(state, project.id, issue) });
+    } else if (command === 'show') {
+      const runId = positionals[0];
+      if (!runId) throw new Error('Missing run id\n' + usage);
+      const trace = traceRun(state, runId);
+      const format = values.format ?? 'html';
+      if (format !== 'html' && format !== 'json') throw new Error('--format must be html or json');
+      const output = format === 'html' ? renderRunHtml(trace) : JSON.stringify(trace, null, 2) + '\n';
+      if (values.out) writeFileSync(values.out, output, { mode: 0o640 });
+      else process.stdout.write(output);
+    } else {
+      throw new Error('Unknown trace command\n' + usage);
+    }
+  } finally {
+    state.close();
+  }
+}
+
+export async function adminCommand(argv: string[], now: () => number = Date.now): Promise<void> {
+  const [command, ...rest] = argv;
+  const { values } = options(rest);
+  const { cfg, project } = configured(values.config);
+  if (command === 'status') {
+    const marker = frozenMarker(cfg.statePath);
+    const state = new State(cfg.statePath, { readOnly: true });
+    try {
+      print({ control: state.getControl(), frozen: existsSync(marker) ? JSON.parse(readFileSync(marker, 'utf8')) as unknown : false });
+    } finally {
+      state.close();
+    }
+    return;
+  }
+  if (command !== 'pause' && command !== 'resume') throw new Error('Unknown admin command\n' + usage);
+  const reason = values.reason?.trim();
+  if (!reason) throw new Error('Missing --reason\n' + usage);
+  const state = new State(cfg.statePath);
+  try {
+    if (command === 'pause') {
+      print({ changed: state.setPaused(true, now(), 'operator', reason, project.id) });
+      return;
+    }
+    print(resume(state, cfg.statePath, project.id, reason, now()));
+  } finally {
+    state.close();
+  }
+}
+
+/** Lifts the operator pause and a freeze. The journal write comes first: it proves the state is writable again. */
+export function resume(state: State, statePath: string, repoId: number, reason: string, at: number): { changed: boolean; unfrozen: boolean } {
+  const marker = frozenMarker(statePath);
+  const frozen = existsSync(marker) ? readFileSync(marker, 'utf8') : undefined;
+  const changed = state.tx(() => {
+    const resumed = state.setPaused(false, at, 'operator', reason, repoId);
+    if (frozen !== undefined) {
+      state.appendEvent({ type: 'control.resumed', at, actor: 'operator', repoId, data: { reason, cause: 'freeze', frozen } });
+    }
+    return resumed || frozen !== undefined;
+  });
+  if (frozen !== undefined) unlinkSync(marker);
+  return { changed, unfrozen: frozen !== undefined };
+}

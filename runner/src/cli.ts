@@ -8,6 +8,8 @@ import { loadControlConfig, type ControlConfig } from './config.js';
 import { Github, type GitHubPort } from './github.js';
 import { SimulatedGithub } from './github-sim.js';
 import { runProvider } from './providers/index.js';
+import { alertsFrom } from './alerts.js';
+import { adminCommand, traceCommand } from './ops.js';
 import { simCommand } from './sim/cli.js';
 import { State } from './state.js';
 import { requestWorker, startWorker } from './worker/index.js';
@@ -64,6 +66,8 @@ async function main(): Promise<void> {
   const mode = process.argv[2];
   if (mode === 'provider' && process.argv.length === 3) return provider();
   if (mode === 'sim') return simCommand(process.argv.slice(3));
+  if (mode === 'trace') return traceCommand(process.argv.slice(3));
+  if (mode === 'admin') return adminCommand(process.argv.slice(3));
   const { values } = parseArgs({
     args: process.argv.slice(3), options: { config: { type: 'string' }, once: { type: 'boolean' } },
   });
@@ -77,12 +81,12 @@ async function main(): Promise<void> {
     if (stop.signal.aborted) server.close();
     return;
   }
-  if (mode !== 'control') throw new Error('Expected control, worker or provider');
+  if (mode !== 'control') throw new Error('Expected control, worker, provider, sim, trace or admin');
   const cfg = loadControlConfig(values.config);
   const gh = githubPort(cfg);
   const state = new State(cfg.statePath);
   const controller = new Controller(cfg, state, gh, (request) => requestWorker(cfg.workerSocket, request),
-    new GitCandidateWork(gh, cfg.workspacePath, cfg.spoolPath), log);
+    new GitCandidateWork(gh, cfg.workspacePath, cfg.spoolPath), log, Date.now, alertsFrom(cfg.alerts, log));
   const stop = signalHandler();
   log('controller_started', { mode: cfg.mode, repo: cfg.projects[0]?.id, publish: cfg.projects[0]?.publish });
   try {
@@ -103,7 +107,11 @@ async function main(): Promise<void> {
   }
 }
 
+const operatorCommand = ['sim', 'trace', 'admin'].includes(process.argv[2] ?? '');
+
 main().catch((error: unknown) => {
+  // Operator commands run interactively on the host: their message is for the operator.
+  if (operatorCommand && error instanceof Error) process.stderr.write(error.message + '\n');
   // Subprocess failures and configuration can contain private paths or input. Keep the
   // public journal to normalized diagnostics and leave raw output with its owner.
   log('neon_exit', { type: error instanceof Error ? error.name : 'unknown' });
