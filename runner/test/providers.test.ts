@@ -27,11 +27,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'thread/start' || method === 'thread/resume') {
     if (method === 'thread/resume') threadId = params.threadId;
-    reply({ thread: { id: threadId }, modelProvider: 'openai', sandbox: { type: 'workspaceWrite' } });
+    reply({ thread: { id: threadId }, model: 'gpt-thread-default', reasoningEffort: 'medium', modelProvider: 'openai', sandbox: { type: 'workspaceWrite' } });
   }
   if (method === 'turn/start') {
     if (params.approvalPolicy !== 'never' || !params.outputSchema) process.exit(15);
+    fs.writeFileSync('turn-route', JSON.stringify({ model: params.model, effort: params.effort }));
     reply({ turn: { id: turnId, status: 'inProgress' } });
+    const total = { inputTokens: 1200, cachedInputTokens: 800, outputTokens: 90, reasoningOutputTokens: 40, totalTokens: 1290 };
+    notice('thread/tokenUsage/updated', { tokenUsage: { total, last: total, modelContextWindow: 400000 } });
     if (scenario === 'quota') {
       fs.writeFileSync('docs/neon-poc/status.md', 'partial tracked change');
       fs.writeFileSync('docs/neon-poc/continuation.md', 'partial untracked change');
@@ -131,6 +134,20 @@ for (const [scenario, outcome] of [
     if (outcome === 'needs_input') assert.equal(result.sessionId, 'saved-thread');
   });
 }
+
+test('Codex applies the routed model and effort and reports the thread usage', async t => {
+  const cwd = await fixture(t, 'clarification');
+  const routed = await runProvider({ provider: 'codex', cwd, prompt: 'Update the status.', model: 'gpt-routed', effort: 'high' });
+  assert.deepEqual(JSON.parse(await readFile(join(cwd, 'turn-route'), 'utf8')), { model: 'gpt-routed', effort: 'high' });
+  assert.deepEqual(routed.usage, {
+    model: 'gpt-routed', effort: 'high', scope: 'thread', inputTokens: 1200, cachedInputTokens: 800,
+    outputTokens: 90, reasoningOutputTokens: 40, totalTokens: 1290,
+  });
+  const defaults = await runProvider({ provider: 'codex', cwd, prompt: 'Update the status.' });
+  assert.deepEqual(JSON.parse(await readFile(join(cwd, 'turn-route'), 'utf8')), {});
+  assert.equal(defaults.usage?.model, 'gpt-thread-default');
+  assert.equal(defaults.usage?.effort, 'medium');
+});
 
 for (const [scenario, outcome] of [['quota', 'quota'], ['foreign-quota', 'retry']] as const) {
   test(`Claude ${scenario} returns ${outcome}`, async t => {

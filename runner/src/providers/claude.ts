@@ -1,11 +1,24 @@
 import { join } from 'node:path';
 import {
-  closeProvider, decodeObject, failureResult, identifier, jsonEvents, launch, object,
+  closeProvider, count, decodeObject, failureResult, identifier, jsonEvents, label, launch, object,
   outputSchema, ProtocolFailure, structuredResult, timestampMs,
-  type JsonObject, type ProviderRequest, type ProviderResult,
+  type JsonObject, type ProviderRequest, type ProviderResult, type ProviderUsage,
 } from './protocol.js';
 
-function claudeArgs(resumeId?: string): string[] {
+// The stream-json result reports the invocation's usage; effort is not selectable here.
+function claudeUsage(terminal: JsonObject, model?: string): ProviderUsage | undefined {
+  const usage = object(terminal.usage);
+  const models = Object.keys(object(terminal.modelUsage) ?? {});
+  const reported: ProviderUsage = {
+    model: label(model ?? (models.length === 1 ? models[0] : undefined)), scope: 'session',
+    inputTokens: count(usage?.input_tokens), cachedInputTokens: count(usage?.cache_read_input_tokens),
+    outputTokens: count(usage?.output_tokens),
+  };
+  const defined = Object.fromEntries(Object.entries(reported).filter(([, value]) => value !== undefined));
+  return Object.keys(defined).length > 1 ? defined : undefined;
+}
+
+function claudeArgs(resumeId?: string, model?: string): string[] {
   const config = process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME ?? '/tmp', '.claude');
   const settings = {
     permissions: { deny: ['Read(./.git/**)', `Read(/${config}/**)`, `Edit(/${config}/**)`] },
@@ -20,6 +33,7 @@ function claudeArgs(resumeId?: string): string[] {
     '--disallowedTools', 'mcp__*', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--settings', JSON.stringify(settings), '--max-turns', '12',
     ...(resumeId ? ['--resume', resumeId] : []),
+    ...(model ? ['--model', model] : []),
   ];
 }
 
@@ -91,7 +105,7 @@ export async function runClaude(request: ProviderRequest): Promise<ProviderResul
   } catch (error) {
     return failureResult(error);
   }
-  const process = launch('claude', claudeArgs(request.resumeId), request.cwd);
+  const process = launch('claude', claudeArgs(request.resumeId, request.model), request.cwd);
   process.child.stdin.end(request.prompt);
   let terminal: JsonObject | undefined;
   const signalsBySession = new Map<string, ClaudeSignals>();
@@ -127,5 +141,6 @@ export async function runClaude(request: ProviderRequest): Promise<ProviderResul
   if (status.code !== 0 || terminal.subtype !== 'success') {
     return { outcome: 'blocked', message: 'Claude did not confirm a successful terminal result.', sessionId };
   }
-  return { ...structuredResult(terminal.structured_output), sessionId };
+  const usage = claudeUsage(terminal, request.model);
+  return { ...structuredResult(terminal.structured_output), sessionId, ...(usage ? { usage } : {}) };
 }

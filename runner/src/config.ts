@@ -5,6 +5,7 @@ import { z } from 'zod';
 const path = z.string().refine(isAbsolute, 'Expected an absolute path');
 const positiveId = z.number().int().positive().safe();
 export const sha = z.string().regex(/^[0-9a-f]{40}$/);
+const modelLabel = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/);
 
 const projectSchema = z.strictObject({
   owner: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/),
@@ -33,6 +34,11 @@ const configSchema = z.strictObject({
   privateKeyPath: path.optional(),
   pollMs: z.number().int().min(5000).max(300000).default(45000),
   projects: z.array(projectSchema).length(1),
+  // Model and reasoning effort per provider; unset keeps the provider's default (per-role routing comes with M2).
+  models: z.strictObject({
+    codex: z.strictObject({ model: modelLabel.optional(), effort: modelLabel.optional() }).optional(),
+    claude: z.strictObject({ model: modelLabel.optional() }).optional(),
+  }).optional(),
   // Uptime Kuma push monitor (the URL holds its token) and msmtp heads-up mails.
   alerts: z.strictObject({
     kumaPushUrl: z.url({ protocol: /^https?$/ }).optional(),

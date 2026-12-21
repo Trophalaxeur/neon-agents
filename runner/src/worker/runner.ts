@@ -203,6 +203,7 @@ export class WorkerRunner {
       );
       await atomicJSON(attempt.request, {
         provider: request.provider, cwd: "/workspace", prompt: request.prompt, resumeId: request.resumeId,
+        model: request.model, effort: request.effort,
       });
     }
     await atomicJSON(attempt.metadata, metadata);

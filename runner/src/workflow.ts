@@ -488,9 +488,10 @@ export class Controller {
         runId: run.runId, stepId: attempt.stage, attemptId: attempt.attemptId, role: attempt.stage === 'verify' ? 'verifier' : 'dev',
         roleVersion: run.promptVersion ?? 'unknown', schema: artifact.schema, createdAt: endedAt, content: artifact.content,
       })] : [];
+      const usage = (artifact?.content as { usage?: unknown } | undefined)?.usage;
       this.event('step.finished', run, {
         stepId: attempt.stage, attemptId: attempt.attemptId, actor: attempt.provider ? 'role:dev' : 'controller',
-        data: { outcome, provider: attempt.provider, durationMs: endedAt - attempt.startedAt, artifacts },
+        data: { outcome, provider: attempt.provider, durationMs: endedAt - attempt.startedAt, artifacts, ...(usage ? { usage } : {}) },
       });
       transition();
     });
@@ -585,9 +586,12 @@ export class Controller {
       }
       const last = attempts.filter((entry) => entry.provider === provider).at(-1);
       const resumeId = last?.outcome === 'needs_input' || last?.outcome === 'candidate' ? last.sessionId : undefined;
+      const route = this.cfg.models?.[provider];
       request = {
         op: 'start', runId: run.runId, attemptId, provider, baseSha: run.baseSha!,
         prompt: providerMessage(run, this.state), resumeId, quotaFixture: fixture && !fixturePlayed,
+        ...(route?.model ? { model: route.model } : {}),
+        ...(route && 'effort' in route && route.effort ? { effort: route.effort } : {}),
       };
     }
     this.state.tx(() => {
@@ -599,11 +603,12 @@ export class Controller {
       if (run.status === 'waiting_quota' || run.nextAt !== undefined) {
         this.event('run.resumed', run, { data: { cause: run.status === 'waiting_quota' ? 'quota-available' : 'retry-due' } });
       }
-      if (provider) {
-        const rule = request.op === 'start' && request.quotaFixture ? 'quota-fixture' : run.provider === 'claude' ? 'quota-fallback' : 'default-provider';
-        // Model and effort stay the provider's defaults until the routing table (M2).
+      if (request.op === 'start') {
+        const rule = request.quotaFixture ? 'quota-fixture' : run.provider === 'claude' ? 'quota-fallback' : 'default-provider';
+        // Operator defaults per provider until the per-role routing table (M2); unset = the provider's own default.
         this.event('route.selected', run, {
-          stepId: run.stage, attemptId, data: { role: 'dev', provider, model: 'provider-default', effort: 'provider-default', rule },
+          stepId: run.stage, attemptId,
+          data: { role: 'dev', provider, model: request.model ?? 'provider-default', effort: request.effort ?? 'provider-default', rule },
         });
       }
       this.event('step.started', run, {

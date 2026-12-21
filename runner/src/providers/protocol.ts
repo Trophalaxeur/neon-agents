@@ -7,6 +7,21 @@ export type ProviderRequest = {
   prompt: string;
   cwd: string;
   resumeId?: string;
+  /** Unset: the provider's configured default, reported back in `usage` when the CLI exposes it. */
+  model?: string;
+  effort?: string;
+};
+
+/** What the provider CLI reported. Codex token counts are the thread's running total. */
+export type ProviderUsage = {
+  model?: string;
+  effort?: string;
+  scope?: 'thread' | 'session';
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  outputTokens?: number;
+  reasoningOutputTokens?: number;
+  totalTokens?: number;
 };
 
 export type ProviderResult = {
@@ -14,7 +29,16 @@ export type ProviderResult = {
   message: string;
   sessionId?: string;
   resetAt?: number;
+  usage?: ProviderUsage;
 };
+
+export function count(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function label(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(value) ? value : undefined;
+}
 
 export type JsonObject = Record<string, unknown>;
 

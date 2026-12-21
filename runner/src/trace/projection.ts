@@ -89,6 +89,19 @@ function summary(content: unknown): string {
   return JSON.stringify(content).slice(0, 500);
 }
 
+function usageText(value: unknown): string {
+  if (value === null || typeof value !== 'object') return 'unknown';
+  const usage = value as Record<string, unknown>;
+  const parts = [usage.model ? 'model ' + String(usage.model) : '', usage.effort ? 'effort ' + String(usage.effort) : ''];
+  if (typeof usage.inputTokens === 'number' || typeof usage.outputTokens === 'number') {
+    parts.push('in ' + String(usage.inputTokens ?? 'unknown') + (typeof usage.cachedInputTokens === 'number' ? ' (cached ' + usage.cachedInputTokens + ')' : '')
+      + ' / out ' + String(usage.outputTokens ?? 'unknown') + ' tokens' + (usage.scope === 'thread' ? ', thread total' : ''));
+  } else {
+    parts.push('tokens unknown');
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
 function timeline(events: NeonEvent[], until: number): Segment[] {
   const segments: Segment[] = [];
   let open: Omit<Segment, 'durationMs' | 'ongoing'> | undefined;
@@ -181,17 +194,20 @@ export function traceRun(state: State, runId: string, now: number = Date.now()):
     const started = of('step.started');
     const route = of('route.selected');
     const role = text(started?.data.role) ?? (attempt.provider ? 'dev' : 'verifier');
-    const finishedAt = of('step.finished')?.at;
+    const finished = of('step.finished');
+    const finishedAt = finished?.at;
+    const reported = finished?.data.usage as Record<string, unknown> | undefined;
     const nextStart = events.find((event) => event.type === 'step.started' && event.at > attempt.startedAt && event.attemptId !== attempt.attemptId)?.at;
     return {
       attemptId: attempt.attemptId, stepId: attempt.stage, role, persona: personas[role] ?? role,
       roleVersion: text(started?.data.roleVersion), provider: attempt.provider,
-      model: text(route?.data.model), effort: text(route?.data.effort), routeRule: text(route?.data.rule),
+      model: text(reported?.model) ?? text(route?.data.model), effort: text(reported?.effort) ?? text(route?.data.effort),
+      routeRule: text(route?.data.rule),
       inputs: Array.isArray(started?.data.inputs) ? started.data.inputs as StepCard['inputs'] : [],
       startedAt: attempt.startedAt, endedAt: attempt.endedAt,
       durationMs: attempt.endedAt === undefined ? undefined : attempt.endedAt - attempt.startedAt,
       partial: attempt.endedAt !== undefined && attempt.outcome === 'interrupted',
-      outcome: attempt.outcome, usage: 'unknown',
+      outcome: attempt.outcome, usage: attempt.provider ? usageText(reported) : 'not applicable',
       artifacts: artifacts.filter((artifact) => artifact.attemptId === attempt.attemptId).map((artifact) => ({
         artifactId: artifact.artifactId, schema: artifact.schema, contentHash: artifact.contentHash, summary: summary(artifact.content),
       })),
@@ -254,7 +270,7 @@ export function traceRun(state: State, runId: string, now: number = Date.now()):
       corrections: count((event) => event.type === 'decision.recorded' && event.data.decision === 'correct'),
       fallbacks: count((event) => event.type === 'decision.recorded' && event.data.decision === 'fallback'),
       refusals: gates.filter((event) => event.data.verdict === 'refused').length,
-      usage: 'unknown',
+      usage: steps.some((step) => step.usage.includes('tokens') && !step.usage.includes('tokens unknown')) ? 'per step card' : 'unknown',
     },
     events,
   };

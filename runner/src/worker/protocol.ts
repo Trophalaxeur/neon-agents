@@ -4,6 +4,19 @@ export const identifier = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/);
 export const sha = z.string().regex(/^[a-f0-9]{40}$/);
 export const provider = z.enum(["codex", "claude"]);
 const attempt = { runId: identifier, attemptId: identifier };
+export const modelLabel = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/);
+const tokens = z.number().int().nonnegative().safe();
+
+export const usageSchema = z.strictObject({
+  model: modelLabel.optional(),
+  effort: modelLabel.optional(),
+  scope: z.enum(["thread", "session"]).optional(),
+  inputTokens: tokens.optional(),
+  cachedInputTokens: tokens.optional(),
+  outputTokens: tokens.optional(),
+  reasoningOutputTokens: tokens.optional(),
+  totalTokens: tokens.optional(),
+});
 
 export const requestSchema = z.discriminatedUnion("op", [
   z.strictObject({
@@ -13,6 +26,8 @@ export const requestSchema = z.discriminatedUnion("op", [
     provider,
     prompt: z.string().min(1).max(128_000),
     resumeId: z.string().min(1).max(128).optional(),
+    model: modelLabel.optional(),
+    effort: modelLabel.optional(),
     quotaFixture: z.boolean().optional(),
   }),
   z.strictObject({ op: z.literal("verifyStart"), ...attempt, sha }),
@@ -27,6 +42,7 @@ export const providerResultSchema = z.strictObject({
   message: z.string().max(8000),
   sessionId: z.string().min(1).max(128).optional(),
   resetAt: z.number().int().positive().optional(),
+  usage: usageSchema.optional(),
 });
 
 const verificationResult = z.strictObject({ outcome: z.literal("verification"), sha, passed: z.boolean() });

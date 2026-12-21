@@ -1,8 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  closeProvider, decodeObject, failureResult, identifier, jsonEvents, launch, object,
+  closeProvider, count, decodeObject, failureResult, identifier, jsonEvents, label, launch, object,
   outputSchema, ProtocolFailure, structuredResult, timestampMs,
-  type JsonObject, type ProviderRequest, type ProviderResult,
+  type JsonObject, type ProviderRequest, type ProviderResult, type ProviderUsage,
 } from './protocol.js';
 
 const sandbox = {
@@ -99,7 +99,20 @@ class AppServer {
   }
 }
 
-async function codexTurn(client: AppServer, threadId: string, request: ProviderRequest, policy: JsonObject): Promise<ProviderResult> {
+// `thread/tokenUsage/updated` (Codex 0.179.0): the thread's running total, so a resumed thread counts its earlier turns.
+function tokenUsage(params: JsonObject, usage: ProviderUsage): void {
+  const total = object(object(params.tokenUsage)?.total);
+  if (!total) return;
+  usage.scope = 'thread';
+  usage.inputTokens = count(total.inputTokens);
+  usage.cachedInputTokens = count(total.cachedInputTokens);
+  usage.outputTokens = count(total.outputTokens);
+  usage.reasoningOutputTokens = count(total.reasoningOutputTokens);
+  usage.totalTokens = count(total.totalTokens);
+}
+
+async function codexTurn(client: AppServer, threadId: string, request: ProviderRequest, policy: JsonObject,
+  usage: ProviderUsage): Promise<ProviderResult> {
   const pending: JsonObject[] = [];
   const reply = await client.request('turn/start', {
     threadId,
@@ -108,8 +121,10 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
     approvalPolicy: 'never',
     sandboxPolicy: policy,
     outputSchema,
+    ...(request.model ? { model: request.model } : {}),
+    ...(request.effort ? { effort: request.effort } : {}),
   }, event => {
-    if (!['item/completed', 'turn/completed', 'error'].includes(String(event.method))) return;
+    if (!['item/completed', 'turn/completed', 'error', 'thread/tokenUsage/updated'].includes(String(event.method))) return;
     if (pending.length >= 64) throw new ProtocolFailure('blocked', 'Codex sent too many events before acknowledging its turn.');
     pending.push(event);
   });
@@ -131,7 +146,8 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
       return structuredResult(finalText ? decodeObject(finalText) : undefined);
     }
     if (params.turnId !== turnId) continue;
-    if (event.method === 'error') {
+    if (event.method === 'thread/tokenUsage/updated') tokenUsage(params, usage);
+    else if (event.method === 'error') {
       nonRetryingError = params.willRetry === false ? object(params.error)?.codexErrorInfo : undefined;
     } else if (event.method === 'item/completed') {
       const item = object(params.item);
@@ -162,6 +178,7 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
   const policy = { ...sandbox, writableRoots: [request.cwd] };
   let sessionId: string | undefined;
   let result: ProviderResult;
+  const usage: ProviderUsage = {};
   try {
     await client.request('initialize', { clientInfo: { name: 'neon-minimal', title: 'Neon minimal', version: '0.1.0' } });
     await client.notify('initialized', {});
@@ -184,7 +201,10 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
     if ((reply.modelProvider ?? thread?.modelProvider) !== 'openai' || object(reply.sandbox)?.type !== 'workspaceWrite') {
       throw new ProtocolFailure('blocked', 'Codex did not confirm the expected provider and sandbox.');
     }
-    result = await codexTurn(client, sessionId, request, policy);
+    // A turn override applies to this turn and the next ones; otherwise the thread's model and effort apply.
+    usage.model = label(request.model ?? reply.model);
+    usage.effort = label(request.effort ?? reply.reasoningEffort);
+    result = await codexTurn(client, sessionId, request, policy, usage);
     if (result.outcome === 'quota') {
       // The confirmed terminal event establishes quota. The snapshot only supplies an optional expiry.
       const resetAt = await quotaResetAt(client);
@@ -201,5 +221,6 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
   if (status.code !== 0 && result.outcome !== 'quota' && result.outcome !== 'retry' && result.outcome !== 'blocked') {
     return { outcome: 'interrupted', message: 'Codex CLI exited unexpectedly.', ...(sessionId ? { sessionId } : {}) };
   }
-  return { ...result, ...(sessionId ? { sessionId } : {}) };
+  const reported = Object.fromEntries(Object.entries(usage).filter(([, value]) => value !== undefined));
+  return { ...result, ...(sessionId ? { sessionId } : {}), ...(Object.keys(reported).length ? { usage: reported } : {}) };
 }
