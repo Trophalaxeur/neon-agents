@@ -1,8 +1,8 @@
 # Milestone 0 acceptance — neon VM, simulated mode
 
 Date: 2026-12-20. Runner built on the VM from neon-agents `350e0022fd58997782a00c76c8d537daf91f5d5c`; deployment
-from gallium-homelab `feat/neon-gallium-vm` (PR #58). Status: **simulated mode accepted**; hybrid mode (real Codex)
-pending the provider login.
+from gallium-homelab `feat/neon-gallium-vm` (PR #58). Status: **accepted in simulated and hybrid modes** (hybrid on
+2026-12-21, real Codex 0.179.0 on ChatGPT Pro).
 
 ## Host
 
@@ -42,6 +42,24 @@ Verification containers run with `--network none` (`runner/src/worker/runner.ts`
 
 Simulated GitHub counters at the end: 4 comment posts, 1 PR, 1 push, 1 label.
 
+## Hybrid mode (simulated GitHub, real Codex)
+
+Login: browser callback through `ssh -L 1455:127.0.0.1:1455` (`docs/neon.md` in gallium-homelab). The device-code
+login needs the ChatGPT setting "Enable device code login for Codex" (Security), left off. `codex login status`:
+logged in using ChatGPT; `auth.json` owned by `neon-worker`, mode 0600.
+
+| Case | Run | Result |
+|---|---|---|
+| Clear task (issue 5: set the status to Available) | `92f2e8fe-1572-461c-8588-90dea2563cea` | candidate in one turn → verified → PR 6, head `9b4656b402c8d72d3837cc8b57e557a4033c681c`; diff limited to `Status: Available` |
+| Open task (issue 7: "no longer pending") | `432cebfa-2d4a-4d09-a010-2392b4cd7157` | Codex asked `Q1` (Ready or Available, as the seed instructions require) → controller stopped, `/neon answer Q1 Ready`, restarted → candidate → verified → PR 8, head `5283bdd8c91528738b25e5cb2a2cfd1f20cdd6b5`; diff limited to `Status: Ready` |
+| Two concurrent sessions on one `auth.json` | — | two `codex exec` turns in parallel, both answered (about 2,300 tokens each); Codex locks its store (`auth.json.lock`). A concurrent token refresh was not forced |
+
+The runner's sandbox preflight (`command/exec /bin/true` under `workspace-write`) passed and the App Server confirmed
+`workspaceWrite`: Codex's native sandbox starts inside the rootless container. The POC does not record the model or
+token usage of a run (model routing and usage come with M1/M2). Codex keeps its session transcripts under
+`/var/lib/neon/codex/sessions`, inside the provider session store. A first `/neon start` posted on issue 7 while it
+was outside the POC allowlist was ignored, and stayed ignored once the allowlist grew (posted before activation).
+
 ## Evidence kinds
 
 - On the VM: everything above (journal of `neon-controller.service` and `neon-worker.service`, `neon sim show`, the
@@ -66,8 +84,8 @@ Simulated GitHub counters at the end: 4 comment posts, 1 PR, 1 push, 1 label.
 
 ## Pending
 
-- Hybrid mode: Codex device login in the worker store, one real Codex run per route, the Codex sandbox mode that
-  starts inside the rootless container, two concurrent sessions sharing one `auth.json`.
+- Claude as fallback provider (bonus, after M3).
+- A forced concurrent token refresh (to watch when parallel slots arrive, M2).
 
 Done after this note's first version (2026-12-20): guest agent enabled (VM reboot, `qm agent 109 ping` OK, runner back
 up on its own), no IPv6 address left on `eth0`, AdGuard rewrites `neon-vm.lan` / `neon-vm.flefevre.fr` → .69, PBS job
