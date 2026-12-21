@@ -26,6 +26,10 @@ export type Issue = {
 };
 export type Pull = { number: number; url: string; headSha: string; state: string };
 export type PullDraft = { head: string; base: string; marker: string; title: string; body: string };
+export type ListedIssue = Issue & { labels: string[]; authorId: number; authorType: string };
+/** The first label is the one reconciliation lists by: a lost acknowledgement finds the issue again there. */
+export type IssueDraft = { marker: string; title: string; body: string; labels: string[] };
+export type IssuePatch = { title?: string; body?: string; labels?: string[] };
 
 export interface GitHubPort {
   listComments(repo: Repo, since: string): Promise<Comment[]>;
@@ -36,6 +40,11 @@ export interface GitHubPort {
   getOrOpenPull(repo: Repo, pull: PullDraft, allowPost: boolean, beforeWrite?: () => void): Promise<Pull | null>;
   labelReview(repo: Repo, issue: number): Promise<void>;
   git(repo: Repo, args: string[], cwd: string): Promise<string>;
+  /** Issues (not pull requests), open and closed, carrying the label. Not the Search API, which lags. */
+  listIssuesByLabel(repo: Repo, label: string): Promise<ListedIssue[]>;
+  getOrCreateIssue(repo: Repo, draft: IssueDraft, allowPost: boolean, beforeWrite?: () => void): Promise<ListedIssue | null>;
+  /** Idempotent: the same patch twice leaves the same issue. `labels` replaces the whole set. */
+  updateIssue(repo: Repo, issue: number, patch: IssuePatch): Promise<ListedIssue>;
 }
 
 type GitHubOptions = { appId: number; installationId: number; privateKey: string };
@@ -104,6 +113,20 @@ export function checkBranch(branch: string): string {
   return branch;
 }
 
+export function checkLabel(label: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9:._ -]{0,49}$/.test(label)) throw new TypeError("Invalid label");
+  return label;
+}
+
+export function checkIssueDraft(draft: IssueDraft): string {
+  if (!draft.labels.length || draft.labels.length > 10) throw new TypeError("An issue draft needs one to ten labels");
+  draft.labels.forEach(checkLabel);
+  if (!draft.title.trim() || draft.title.length > 256) throw new TypeError("Invalid issue title");
+  const body = renderedBody(draft.body, draft.marker);
+  if (body.length > 60_000) throw new TypeError("Issue body too long");
+  return body;
+}
+
 export function checkWorkBranch(branch: string): string {
   if (!workBranchPattern.test(branch)) throw new TypeError("Invalid Neon branch");
   return branch;
@@ -132,6 +155,31 @@ function numericId(value: number | bigint): number {
   const id = Number(value);
   if (!Number.isSafeInteger(id) || id < 1) throw new GitHubConflictError("resource identity");
   return id;
+}
+
+type RawIssue = {
+  number: number;
+  state: string;
+  title: string;
+  body?: string | null;
+  html_url: string;
+  pull_request?: unknown;
+  user: { id: number | bigint; type: string } | null;
+  labels: (string | { name?: string })[];
+};
+
+function normalizeIssue(raw: RawIssue): ListedIssue {
+  return {
+    number: raw.number,
+    state: raw.state === "open" ? "open" : "closed",
+    title: raw.title,
+    body: raw.body ?? "",
+    isPullRequest: Boolean(raw.pull_request),
+    url: raw.html_url,
+    labels: raw.labels.map((label) => typeof label === "string" ? label : label.name ?? "").filter(Boolean),
+    authorId: raw.user ? numericId(raw.user.id) : 0,
+    authorType: raw.user?.type ?? "Unknown",
+  };
 }
 
 function normalizeComment(raw: RawComment, issue: number): Comment {
@@ -368,6 +416,48 @@ export class Github implements GitHubPort {
       data.head.ref !== head || data.base.ref !== base || !markerPresent(data.body ?? "", pull.marker)
     ) throw new GitHubConflictError("create pull request");
     return { number: data.number, url: data.html_url, headSha: data.head.sha, state: data.state };
+  }
+
+  async listIssuesByLabel(repo: Repo, label: string): Promise<ListedIssue[]> {
+    const client = await this.client(repo);
+    const rows = await this.request("list issues by label", () =>
+      client.paginate(client.rest.issues.listForRepo, { ...repoPath(repo), labels: checkLabel(label), state: "all", per_page: 100 }),
+    );
+    return rows.map((raw) => normalizeIssue(raw as RawIssue)).filter((issue) => !issue.isPullRequest)
+      .sort((left, right) => left.number - right.number);
+  }
+
+  async getOrCreateIssue(repo: Repo, draft: IssueDraft, allowPost: boolean, beforeWrite?: () => void): Promise<ListedIssue | null> {
+    const payload = checkIssueDraft(draft);
+    const client = await this.client(repo);
+    const botId = await this.appBotId(client);
+    const listed = await this.listIssuesByLabel(repo, draft.labels[0]!);
+    const matches = listed.filter((issue) => issue.authorId === botId && issue.authorType === "Bot" && markerPresent(issue.body, draft.marker));
+    if (matches.length > 1) throw new GitHubConflictError("reconcile issue");
+    if (matches[0] !== undefined || !allowPost) return matches[0] ?? null;
+    beforeWrite?.();
+    const { data } = await this.request("create issue", () =>
+      client.rest.issues.create({ ...repoPath(repo), title: draft.title, body: payload, labels: draft.labels }),
+    );
+    const created = normalizeIssue(data as RawIssue);
+    if (created.authorId !== botId || created.authorType !== "Bot" || !markerPresent(created.body, draft.marker)) {
+      throw new GitHubConflictError("create issue");
+    }
+    return created;
+  }
+
+  async updateIssue(repo: Repo, issue: number, patch: IssuePatch): Promise<ListedIssue> {
+    patch.labels?.forEach(checkLabel);
+    const client = await this.client(repo);
+    const { data } = await this.request("update issue", () =>
+      client.rest.issues.update({
+        ...repoPath(repo), issue_number: checkIssue(issue),
+        ...(patch.title === undefined ? {} : { title: patch.title }),
+        ...(patch.body === undefined ? {} : { body: patch.body }),
+        ...(patch.labels === undefined ? {} : { labels: patch.labels }),
+      }),
+    );
+    return normalizeIssue(data as RawIssue);
   }
 
   async labelReview(repo: Repo, issue: number): Promise<void> {

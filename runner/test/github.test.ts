@@ -145,3 +145,38 @@ test("rejects git commands that can write outside the Neon branch without fetchi
   await assert.rejects(github.git(repo, ["push", candidateSha, "neon/issue-9", "--force"], "/tmp"), TypeError);
   await assert.rejects(github.git(repo, ["fetch", "https://unknown.example/repo"], "/tmp"), TypeError);
 });
+
+test("creates a lot issue once: a lost acknowledgement is found again by label, bot and marker", async () => {
+  const issueMarker = "<!-- neon:lot:lot-pilote:story:US1 -->";
+  const rawIssue = (number: number, user: typeof appAuthor, body: string, extra: Record<string, unknown> = {}) => ({
+    number, user, body, title: "US1 · Reading statistics", state: "open", labels: [{ name: "neon:proposed" }],
+    html_url: `https://github.com/Owner/test-repo/issues/${number}`, ...extra,
+  });
+  const issues = [
+    rawIssue(40, humanAuthor, `Copied text\n\n${issueMarker}`),
+    rawIssue(41, appAuthor, `A pull request\n\n${issueMarker}`, { pull_request: { url: "x" } }),
+  ];
+  let creates = 0;
+  const github = mockGithub(async (request, url) => {
+    assert.equal(url.pathname, `${ownerPath}/issues`);
+    if (request.method === "GET") {
+      assert.equal(url.searchParams.get("labels"), "neon:proposed");
+      assert.equal(url.searchParams.get("state"), "all");
+      return response(issues);
+    }
+    assert.equal(request.method, "POST");
+    const payload = await request.json() as { title: string; body: string; labels: string[] };
+    assert.deepEqual(payload.labels, ["neon:proposed", "story"]);
+    creates++;
+    issues.push(rawIssue(43, appAuthor, payload.body));
+    throw new TypeError("Socket closed after remote acknowledgement");
+  });
+  const draft = { marker: issueMarker, title: "US1 · Reading statistics", body: "Criteria", labels: ["neon:proposed", "story"] };
+  assert.equal(await github.getOrCreateIssue(repo, draft, false), null, "a human copy of the marker is not ours");
+  await assert.rejects(github.getOrCreateIssue(repo, draft, true), GitHubTransportError);
+  const adopted = await github.getOrCreateIssue(repo, draft, true);
+  assert.equal(adopted?.number, 43);
+  assert.deepEqual(adopted?.labels, ["neon:proposed"]);
+  assert.equal(creates, 1);
+  await assert.rejects(github.getOrCreateIssue(repo, { ...draft, labels: [] }, true), TypeError);
+});

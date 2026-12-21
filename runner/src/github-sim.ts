@@ -8,12 +8,15 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import {
-  GitHubConflictError, GitHubTransportError, checkBranch, checkIssue, checkWorkBranch, markerPresent, orderedComments,
-  renderedBody, repoPath, type Comment, type GitHubPort, type Issue, type Pull, type PullDraft, type Repo,
+  GitHubConflictError, GitHubTransportError, checkBranch, checkIssue, checkIssueDraft, checkLabel, checkWorkBranch, markerPresent,
+  orderedComments, renderedBody, repoPath, type Comment, type GitHubPort, type Issue, type IssueDraft, type IssuePatch,
+  type ListedIssue, type Pull, type PullDraft, type Repo,
 } from './github.js';
 
 export const simBotId = 900;
-export type SimFault = 'comment' | 'pull' | 'push';
+export type SimFault = 'comment' | 'pull' | 'push' | 'issue';
+/** Author of the issues the scenario writes, standing for the maintainer or a teammate. */
+export const simHumanId = 17;
 
 interface SimIssue {
   number: number;
@@ -22,6 +25,9 @@ interface SimIssue {
   state: 'open' | 'closed';
   isPullRequest: boolean;
   labels: string[];
+  /** Absent in documents written before issues had authors: a human. */
+  authorId?: number;
+  authorType?: string;
 }
 
 interface SimPull {
@@ -42,6 +48,9 @@ export interface SimCounters {
   pullCreates: number;
   pushes: number;
   labels: number;
+  /** Absent in documents written before Neon created issues. */
+  issueCreates?: number;
+  issueUpdates?: number;
 }
 
 interface SimDocument {
@@ -206,6 +215,48 @@ export class SimulatedGithub implements GitHubPort {
     return this.toPull(repo, pull);
   }
 
+  async listIssuesByLabel(repo: Repo, label: string): Promise<ListedIssue[]> {
+    checkLabel(label);
+    return this.read(repo).issues.filter((item) => !item.isPullRequest && item.labels.includes(label))
+      .map((item) => this.toListed(repo, item)).sort((left, right) => left.number - right.number);
+  }
+
+  async getOrCreateIssue(repo: Repo, draft: IssueDraft, allowPost: boolean, beforeWrite?: () => void): Promise<ListedIssue | null> {
+    const payload = checkIssueDraft(draft);
+    const matches = (await this.listIssuesByLabel(repo, draft.labels[0]!)).filter((issue) =>
+      issue.authorId === simBotId && issue.authorType === 'Bot' && markerPresent(issue.body, draft.marker));
+    if (matches.length > 1) throw new GitHubConflictError('reconcile issue');
+    if (matches[0] !== undefined || !allowPost) return matches[0] ?? null;
+    beforeWrite?.();
+    const created = this.mutate((document) => {
+      const issue: SimIssue = {
+        number: document.nextNumber++, title: draft.title, body: payload, state: 'open', isPullRequest: false,
+        labels: [...new Set(draft.labels)], authorId: simBotId, authorType: 'Bot',
+      };
+      document.issues.push(issue);
+      document.counters.issueCreates = (document.counters.issueCreates ?? 0) + 1;
+      return issue;
+    });
+    this.lose('issue');
+    return this.toListed(repo, created);
+  }
+
+  async updateIssue(repo: Repo, number: number, patch: IssuePatch): Promise<ListedIssue> {
+    checkIssue(number);
+    patch.labels?.forEach(checkLabel);
+    this.read(repo);
+    const updated = this.mutate((document) => {
+      const issue = document.issues.find((item) => item.number === number && !item.isPullRequest);
+      if (!issue) throw new GitHubTransportError('update issue', 404);
+      if (patch.title !== undefined) issue.title = patch.title;
+      if (patch.body !== undefined) issue.body = patch.body;
+      if (patch.labels !== undefined) issue.labels = [...new Set(patch.labels)];
+      document.counters.issueUpdates = (document.counters.issueUpdates ?? 0) + 1;
+      return issue;
+    });
+    return this.toListed(repo, updated);
+  }
+
   async labelReview(repo: Repo, number: number): Promise<void> {
     this.read(repo);
     this.mutate((document) => {
@@ -248,11 +299,23 @@ export class SimulatedGithub implements GitHubPort {
 
   // The human and the test harness: actions a maintainer or another account takes on GitHub.
 
-  createIssue(title: string, body: string): number {
+  createIssue(title: string, body: string, labels: string[] = [], authorId = simHumanId): number {
+    labels.forEach(checkLabel);
     return this.mutate((document) => {
       const number = document.nextNumber++;
-      document.issues.push({ number, title, body, state: 'open', isPullRequest: false, labels: [] });
+      document.issues.push({ number, title, body, state: 'open', isPullRequest: false, labels: [...new Set(labels)], authorId, authorType: 'User' });
       return number;
+    });
+  }
+
+  /** A human edits an issue on GitHub (title, body or labels). */
+  editIssue(number: number, patch: IssuePatch): void {
+    this.mutate((document) => {
+      const issue = document.issues.find((item) => item.number === number && !item.isPullRequest);
+      if (!issue) throw new Error('Unknown issue #' + number);
+      if (patch.title !== undefined) issue.title = patch.title;
+      if (patch.body !== undefined) issue.body = patch.body;
+      if (patch.labels !== undefined) issue.labels = [...new Set(patch.labels)];
     });
   }
 
@@ -356,6 +419,14 @@ export class SimulatedGithub implements GitHubPort {
       return index >= 0;
     });
     if (armed) throw new GitHubTransportError('simulated lost acknowledgement after ' + kind, 502);
+  }
+
+  private toListed(repo: Repo, issue: SimIssue): ListedIssue {
+    return {
+      number: issue.number, state: issue.state, body: issue.body, title: issue.title, isPullRequest: issue.isPullRequest,
+      url: this.url(repo, 'issues/' + issue.number), labels: [...issue.labels],
+      authorId: issue.authorId ?? simHumanId, authorType: issue.authorType ?? 'User',
+    };
   }
 
   private toPull(repo: Repo, pull: SimPull): Pull {

@@ -103,6 +103,10 @@ class FixtureGithub implements GitHubPort {
   }
   async labelReview(_project: unknown, pull: number): Promise<void> { this.labels.push(pull); }
   async git(): Promise<string> { throw new Error('Tests must not use a remote Git transport'); }
+  // The POC flow never touches issues other than its own: these exist for the lot flow.
+  async listIssuesByLabel(): Promise<never> { throw new Error('Not used by the POC flow'); }
+  async getOrCreateIssue(): Promise<never> { throw new Error('Not used by the POC flow'); }
+  async updateIssue(): Promise<never> { throw new Error('Not used by the POC flow'); }
 }
 
 class FixtureWorker {
