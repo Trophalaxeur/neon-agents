@@ -21,16 +21,20 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const reply = result => write({ id, result });
   if (method === 'initialize') reply({});
   if (method === 'account/read') reply({ account: { type: scenario === 'api-key' ? 'apiKey' : 'chatgpt' } });
+  const read = scenario.startsWith('read');
+  const policy = read ? 'readOnly' : 'workspaceWrite';
   if (method === 'command/exec') {
-    if (params.sandboxPolicy.networkAccess !== false || params.sandboxPolicy.type !== 'workspaceWrite') process.exit(14);
+    if (params.sandboxPolicy.networkAccess !== false || params.sandboxPolicy.type !== policy) process.exit(14);
     reply({ exitCode: 0 });
   }
   if (method === 'thread/start' || method === 'thread/resume') {
     if (method === 'thread/resume') threadId = params.threadId;
-    reply({ thread: { id: threadId }, model: 'gpt-thread-default', reasoningEffort: 'medium', modelProvider: 'openai', sandbox: { type: 'workspaceWrite' } });
+    if (params.sandbox !== (read ? 'read-only' : 'workspace-write')) process.exit(17);
+    reply({ thread: { id: threadId }, model: 'gpt-thread-default', reasoningEffort: 'medium', modelProvider: 'openai', sandbox: { type: policy } });
   }
   if (method === 'turn/start') {
-    if (params.approvalPolicy !== 'never' || !params.outputSchema) process.exit(15);
+    if (params.approvalPolicy !== 'never' || !params.outputSchema || params.sandboxPolicy.type !== policy) process.exit(15);
+    if (read && !params.outputSchema.properties.route) process.exit(18);
     fs.writeFileSync('turn-route', JSON.stringify({ model: params.model, effort: params.effort }));
     reply({ turn: { id: turnId, status: 'inProgress' } });
     const total = { inputTokens: 1200, cachedInputTokens: 800, outputTokens: 90, reasoningOutputTokens: 40, totalTokens: 1290 };
@@ -47,6 +51,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       notice('error', { turnId: 'stale-turn', willRetry: false, error: quota });
       notice('error', { willRetry: true, error: quota });
       complete('failed', { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } } });
+    } else if (scenario === 'read') {
+      notice('item/completed', { item: { type: 'agentMessage', text: '{"route":"fix","reason":"One bug.","refs":["src/a.ts"],"question":""}' } });
+      complete('completed', null);
+    } else if (scenario === 'read-invalid') {
+      notice('item/completed', { item: { type: 'agentMessage', text: '["not an object"]' } });
+      complete('completed', null);
     } else if (scenario === 'model-quota') {
       notice('item/completed', { item: { type: 'agentMessage', text: '{"outcome":"quota","message":"quota reached"}' } });
       complete('completed', null);
@@ -147,6 +157,16 @@ test('Codex applies the routed model and effort and reports the thread usage', a
   assert.deepEqual(JSON.parse(await readFile(join(cwd, 'turn-route'), 'utf8')), {});
   assert.equal(defaults.usage?.model, 'gpt-thread-default');
   assert.equal(defaults.usage?.effort, 'medium');
+});
+
+test('a read-only role runs Codex in the read-only sandbox and returns its structured output unvalidated', async t => {
+  const cwd = await fixture(t, 'read');
+  const result = await runProvider({ provider: 'codex', cwd, prompt: 'Triage the request.', output: 'triage@1' });
+  assert.equal(result.outcome, 'output');
+  assert.deepEqual(result.output, { route: 'fix', reason: 'One bug.', refs: ['src/a.ts'], question: '' });
+  const invalid = await runProvider({ provider: 'codex', cwd: await fixture(t, 'read-invalid'), prompt: 'Triage.', output: 'triage@1' });
+  assert.equal(invalid.outcome, 'blocked');
+  assert.equal(invalid.output, undefined);
 });
 
 for (const [scenario, outcome] of [['quota', 'quota'], ['foreign-quota', 'retry']] as const) {

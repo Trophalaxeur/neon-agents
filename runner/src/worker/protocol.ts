@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readOutputs } from "../outputs.js";
 
 export const identifier = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/);
 export const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -6,6 +7,7 @@ export const provider = z.enum(["codex", "claude"]);
 const attempt = { runId: identifier, attemptId: identifier };
 export const modelLabel = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/);
 const tokens = z.number().int().nonnegative().safe();
+export const outputId = z.enum(Object.keys(readOutputs) as [keyof typeof readOutputs, ...(keyof typeof readOutputs)[]]);
 
 export const usageSchema = z.strictObject({
   model: modelLabel.optional(),
@@ -29,7 +31,10 @@ export const requestSchema = z.discriminatedUnion("op", [
     model: modelLabel.optional(),
     effort: modelLabel.optional(),
     quotaFixture: z.boolean().optional(),
-  }),
+    /** Read-only attempt: checkout mounted read-only, the role's structured output instead of a candidate. */
+    output: outputId.optional(),
+  }).refine((value) => value.output === undefined || (!value.quotaFixture && value.resumeId === undefined),
+    "A read-only attempt starts a fresh session without the quota fixture"),
   z.strictObject({ op: z.literal("verifyStart"), ...attempt, sha }),
   z.strictObject({ op: z.literal("status"), ...attempt }),
   z.strictObject({ op: z.literal("stop"), ...attempt }),
@@ -38,7 +43,7 @@ export const requestSchema = z.discriminatedUnion("op", [
 ]);
 
 export const providerResultSchema = z.strictObject({
-  outcome: z.enum(["candidate", "needs_input", "blocked", "quota", "retry", "interrupted"]),
+  outcome: z.enum(["candidate", "needs_input", "blocked", "quota", "retry", "interrupted", "output"]),
   message: z.string().max(8000),
   sessionId: z.string().min(1).max(128).optional(),
   resetAt: z.number().int().positive().optional(),
@@ -46,7 +51,9 @@ export const providerResultSchema = z.strictObject({
   hypotheses: z.array(z.strictObject({
     choice: z.string().max(300), reason: z.string().max(500), alternatives: z.array(z.string().max(200)).max(3),
   })).max(5).optional(),
-});
+  /** Unvalidated structured output of a read-only role: the controller parses it with the role's schema. */
+  output: z.record(z.string(), z.unknown()).optional(),
+}).refine((value) => (value.outcome === "output") === (value.output !== undefined), "An output goes with outcome output, and only with it");
 
 const verificationResult = z.strictObject({ outcome: z.literal("verification"), sha, passed: z.boolean() });
 export const resultSchema = z.union([providerResultSchema, verificationResult]);
@@ -81,11 +88,18 @@ export const workerConfigSchema = z.strictObject({
   image,
   quotaFixtureImage: image.optional(),
   attemptTimeoutMs: z.number().int().min(5000).max(3_600_000),
+  /** Concurrent containers per kind; the controller holds the same caps. */
+  slots: z.strictObject({
+    write: z.number().int().min(1).max(4),
+    read: z.number().int().min(1).max(4),
+    check: z.number().int().min(1).max(8),
+  }).default({ write: 1, read: 1, check: 2 }),
   verifyTimeoutMs: z.number().int().min(1000).max(600_000),
 });
 
 export type WorkerRequest = z.infer<typeof requestSchema>;
 export type WorkerResponse = z.infer<typeof responseSchema>;
-export type WorkerConfig = z.infer<typeof workerConfigSchema>;
+export type WorkerConfig = z.input<typeof workerConfigSchema>;
+export type ResolvedWorkerConfig = z.output<typeof workerConfigSchema>;
 export type Change = z.infer<typeof changeSchema>;
 export type Result = z.infer<typeof resultSchema>;

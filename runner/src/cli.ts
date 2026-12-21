@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { stdin, stdout } from 'node:process';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -13,6 +13,7 @@ import { adminCommand, traceCommand } from './ops.js';
 import { simCommand } from './sim/cli.js';
 import { State } from './state.js';
 import { requestWorker, startWorker } from './worker/index.js';
+import { outputId } from './worker/protocol.js';
 import { Controller } from './workflow.js';
 
 function log(event: string, fields: Record<string, unknown> = {}) {
@@ -34,7 +35,11 @@ const providerInput = z.strictObject({
   resumeId: z.string().max(512).optional(),
   model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/).optional(),
   effort: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/).optional(),
+  output: outputId.optional(),
 });
+
+/** A read-only role writes its result to the separate `/out` mount: its output exceeds the log cap. */
+const readResultPath = '/out/result.json';
 
 async function provider(): Promise<void> {
   const chunks: Buffer[] = [];
@@ -47,7 +52,8 @@ async function provider(): Promise<void> {
   }
   const input = providerInput.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
   const result = await runProvider(input);
-  stdout.write(JSON.stringify(result) + '\n');
+  if (input.output) writeFileSync(readResultPath, JSON.stringify(result) + '\n', { flag: 'wx', mode: 0o600 });
+  else stdout.write(JSON.stringify(result) + '\n');
 }
 
 function githubPort(cfg: ControlConfig): GitHubPort {

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorkerRequest, WorkerResponse } from '../worker/index.js';
 import type { Change } from '../worker/protocol.js';
-import { scriptedTurn } from './script.js';
+import { scriptedRole, scriptedTurn } from './script.js';
 
 type Finished = Extract<WorkerResponse, { state: 'finished' }>;
 
@@ -36,6 +36,13 @@ export class InProcessWorker {
       case 'candidate':
         return { ok: true, files: this.candidates.get(request.runId) ?? [] };
       case 'start': {
+        if (request.output) {
+          const output = scriptedRole(request.prompt);
+          this.finish(request.attemptId, output
+            ? { outcome: 'output', message: '', output, sessionId: 'sim-thread' }
+            : { outcome: 'blocked', message: 'No scripted output for this role.' });
+          return { ok: true, state: 'running' };
+        }
         const turn = scriptedTurn(request.prompt);
         this.candidates.set(request.runId, Object.entries(turn.files).map(([path, text]) => {
           const bytes = Buffer.from(text);

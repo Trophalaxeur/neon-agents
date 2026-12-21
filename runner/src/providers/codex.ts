@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   closeProvider, count, decodeObject, failureResult, identifier, jsonEvents, label, launch, object,
-  outputSchema, ProtocolFailure, structuredResult, timestampMs,
+  ProtocolFailure, schemaFor, structuredResult, timestampMs,
   type JsonObject, type ProviderRequest, type ProviderResult, type ProviderUsage,
 } from './protocol.js';
 
@@ -11,6 +11,8 @@ const sandbox = {
   excludeTmpdirEnvVar: true,
   excludeSlashTmp: true,
 };
+// Codex 0.179.0 App Server: `readOnly` takes only `networkAccess`.
+const readOnlySandbox = { type: 'readOnly', networkAccess: false };
 
 function codexArgs(cwd: string): string[] {
   return [
@@ -120,7 +122,7 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
     cwd: request.cwd,
     approvalPolicy: 'never',
     sandboxPolicy: policy,
-    outputSchema,
+    outputSchema: schemaFor(request),
     ...(request.model ? { model: request.model } : {}),
     ...(request.effort ? { effort: request.effort } : {}),
   }, event => {
@@ -143,7 +145,7 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
       if (turn.status === 'interrupted') return { outcome: 'interrupted', message: 'Codex turn was interrupted.' };
       if (turn.status === 'failed') return failedCodexTurn(object(turn.error)?.codexErrorInfo ?? nonRetryingError);
       if (turn.status !== 'completed') throw new ProtocolFailure('blocked', 'Codex sent an invalid terminal turn status.');
-      return structuredResult(finalText ? decodeObject(finalText) : undefined);
+      return structuredResult(finalText ? decodeObject(finalText) : undefined, request.output);
     }
     if (params.turnId !== turnId) continue;
     if (event.method === 'thread/tokenUsage/updated') tokenUsage(params, usage);
@@ -175,7 +177,8 @@ async function quotaResetAt(client: AppServer): Promise<number | undefined> {
 export async function runCodex(request: ProviderRequest): Promise<ProviderResult> {
   const process = launch('codex', codexArgs(request.cwd), request.cwd);
   const client = new AppServer(process);
-  const policy = { ...sandbox, writableRoots: [request.cwd] };
+  const readOnly = request.output !== undefined;
+  const policy = readOnly ? readOnlySandbox : { ...sandbox, writableRoots: [request.cwd] };
   let sessionId: string | undefined;
   let result: ProviderResult;
   const usage: ProviderUsage = {};
@@ -189,7 +192,7 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
     const check = await client.request('command/exec', { command: ['/bin/true'], cwd: request.cwd, sandboxPolicy: policy, timeoutMs: 5000 });
     if (check.exitCode !== 0) throw new ProtocolFailure('blocked', 'Codex native sandbox preflight failed.');
 
-    const params = { cwd: request.cwd, approvalPolicy: 'never', sandbox: 'workspace-write', modelProvider: 'openai' };
+    const params = { cwd: request.cwd, approvalPolicy: 'never', sandbox: readOnly ? 'read-only' : 'workspace-write', modelProvider: 'openai' };
     const reply = request.resumeId
       ? await client.request('thread/resume', { ...params, threadId: request.resumeId, excludeTurns: true })
       : await client.request('thread/start', params);
@@ -198,7 +201,7 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
     if (!sessionId || (request.resumeId && sessionId !== request.resumeId)) {
       throw new ProtocolFailure('blocked', 'Codex returned an unexpected thread identifier.');
     }
-    if ((reply.modelProvider ?? thread?.modelProvider) !== 'openai' || object(reply.sandbox)?.type !== 'workspaceWrite') {
+    if ((reply.modelProvider ?? thread?.modelProvider) !== 'openai' || object(reply.sandbox)?.type !== policy.type) {
       throw new ProtocolFailure('blocked', 'Codex did not confirm the expected provider and sandbox.');
     }
     // A turn override applies to this turn and the next ones; otherwise the thread's model and effort apply.

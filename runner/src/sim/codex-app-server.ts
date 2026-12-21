@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
-import { scriptedTurn } from './script.js';
+import { scriptedRole, scriptedTurn } from './script.js';
 
 const threadId = 'sim-thread';
 let turns = 0;
@@ -27,20 +27,24 @@ function turn(id: unknown, params: Record<string, unknown>): void {
   const input = Array.isArray(params.input) ? params.input as { text?: unknown }[] : [];
   const text = input.map((item) => typeof item.text === 'string' ? item.text : '').join('\n');
   const cwd = typeof params.cwd === 'string' ? params.cwd : process.cwd();
-  const result = scriptedTurn(text);
-  applyFiles(cwd, result.files);
+  const output = scriptedRole(text);
+  let final: unknown = output;
+  if (!output) {
+    const result = scriptedTurn(text);
+    applyFiles(cwd, result.files);
+    final = { outcome: result.outcome, message: result.message, hypotheses: result.hypotheses ?? [] };
+  }
   const turnId = 'sim-turn-' + ++turns;
   emit({ id, result: { turn: { id: turnId } } });
-  emit({ method: 'item/completed', params: { threadId, turnId, item: {
-    type: 'agentMessage', phase: 'final_answer', text: JSON.stringify({ outcome: result.outcome, message: result.message, hypotheses: result.hypotheses ?? [] }),
-  } } });
+  emit({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', phase: 'final_answer', text: JSON.stringify(final) } } });
   emit({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
 }
 
 createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line) as { id?: unknown; method?: string; params?: Record<string, unknown> };
   const reply = (result: Record<string, unknown>) => emit({ id: message.id, result });
-  const thread = { thread: { id: threadId, modelProvider: 'openai' }, modelProvider: 'openai', sandbox: { type: 'workspaceWrite' } };
+  const mode = message.params?.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite';
+  const thread = { thread: { id: threadId, modelProvider: 'openai' }, modelProvider: 'openai', sandbox: { type: mode } };
   switch (message.method) {
     case 'initialize':
       reply({});

@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import {
   closeProvider, count, decodeObject, failureResult, identifier, jsonEvents, label, launch, object,
-  outputSchema, ProtocolFailure, structuredResult, timestampMs,
+  ProtocolFailure, schemaFor, structuredResult, timestampMs,
   type JsonObject, type ProviderRequest, type ProviderResult, type ProviderUsage,
 } from './protocol.js';
 
@@ -18,18 +18,21 @@ function claudeUsage(terminal: JsonObject, model?: string): ProviderUsage | unde
   return Object.keys(defined).length > 1 ? defined : undefined;
 }
 
-function claudeArgs(resumeId?: string, model?: string): string[] {
+function claudeArgs(request: ProviderRequest): string[] {
+  const { resumeId, model } = request;
+  const readOnly = request.output !== undefined;
   const config = process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME ?? '/tmp', '.claude');
   const settings = {
     permissions: { deny: ['Read(./.git/**)', `Read(/${config}/**)`, `Edit(/${config}/**)`] },
     sandbox: { enabled: true, allowUnsandboxedCommands: false },
   };
   return [
-    '-p', '--output-format', 'stream-json', '--verbose', '--json-schema', JSON.stringify(outputSchema),
+    '-p', '--output-format', 'stream-json', '--verbose', '--json-schema', JSON.stringify(schemaFor(request)),
     '--restricted', '--safe-mode', '--permission-mode', 'dontAsk',
-    '--tools', 'Read,Glob,Grep,Edit,Write,StructuredOutput',
+    // A read-only role gets no write tool at all; the checkout is also mounted read-only.
+    '--tools', readOnly ? 'Read,Glob,Grep,StructuredOutput' : 'Read,Glob,Grep,Edit,Write,StructuredOutput',
     // Both Write and Edit match the file scope in an Edit(path) permission rule.
-    '--allowedTools', 'Read,Glob,Grep,Edit(./docs/neon-poc/**)',
+    '--allowedTools', readOnly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit(./docs/neon-poc/**)',
     '--disallowedTools', 'mcp__*', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--settings', JSON.stringify(settings), '--max-turns', '12',
     ...(resumeId ? ['--resume', resumeId] : []),
@@ -105,7 +108,7 @@ export async function runClaude(request: ProviderRequest): Promise<ProviderResul
   } catch (error) {
     return failureResult(error);
   }
-  const process = launch('claude', claudeArgs(request.resumeId, request.model), request.cwd);
+  const process = launch('claude', claudeArgs(request), request.cwd);
   process.child.stdin.end(request.prompt);
   let terminal: JsonObject | undefined;
   const signalsBySession = new Map<string, ClaudeSignals>();
@@ -142,5 +145,5 @@ export async function runClaude(request: ProviderRequest): Promise<ProviderResul
     return { outcome: 'blocked', message: 'Claude did not confirm a successful terminal result.', sessionId };
   }
   const usage = claudeUsage(terminal, request.model);
-  return { ...structuredResult(terminal.structured_output), sessionId, ...(usage ? { usage } : {}) };
+  return { ...structuredResult(terminal.structured_output, request.output), sessionId, ...(usage ? { usage } : {}) };
 }

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { z } from 'zod';
+import { outputJsonSchemas, type ReadOutputId } from '../outputs.js';
 
 export type ProviderRequest = {
   provider: 'codex' | 'claude';
@@ -10,6 +11,8 @@ export type ProviderRequest = {
   /** Unset: the provider's configured default, reported back in `usage` when the CLI exposes it. */
   model?: string;
   effort?: string;
+  /** Read-only role: no write sandbox, and its structured output instead of the dev envelope. */
+  output?: ReadOutputId;
 };
 
 /** What the provider CLI reported. Codex token counts are the thread's running total. */
@@ -28,12 +31,14 @@ export type ProviderUsage = {
 export type Hypothesis = { choice: string; reason: string; alternatives: string[] };
 
 export type ProviderResult = {
-  outcome: 'candidate' | 'needs_input' | 'blocked' | 'quota' | 'retry' | 'interrupted';
+  outcome: 'candidate' | 'needs_input' | 'blocked' | 'quota' | 'retry' | 'interrupted' | 'output';
   message: string;
   sessionId?: string;
   resetAt?: number;
   usage?: ProviderUsage;
   hypotheses?: Hypothesis[];
+  /** Structured output of a read-only role, validated by the controller against the role's schema. */
+  output?: JsonObject;
 };
 
 export function count(value: unknown): number | undefined {
@@ -95,7 +100,15 @@ export const outputSchema = {
   additionalProperties: false,
 };
 
-export function structuredResult(value: unknown): ProviderResult {
+export function schemaFor(request: Pick<ProviderRequest, 'output'>): Record<string, unknown> {
+  return request.output ? outputJsonSchemas[request.output] : outputSchema;
+}
+
+export function structuredResult(value: unknown, output?: ReadOutputId): ProviderResult {
+  if (output) {
+    const parsed = object(value);
+    return parsed ? { outcome: 'output', message: '', output: parsed } : { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
+  }
   const parsed = modelResult.safeParse(value);
   if (!parsed.success) return { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
   const { hypotheses, ...result } = parsed.data;

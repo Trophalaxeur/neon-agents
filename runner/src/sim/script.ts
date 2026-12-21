@@ -72,3 +72,91 @@ export function scriptedTurn(prompt: string): ScriptedTurn {
       return { outcome: 'candidate', message: 'Status set to ' + chosen + '.', files: { [statusPath]: statusFile(chosen) } };
   }
 }
+
+// Read-only roles (M2). The behaviour comes from a `neon-sim:` line in the steering issue; issue numbers
+// come from the snapshot in the brief, so a scripted plan references what the controller gave it.
+
+interface RoleBrief {
+  role?: unknown;
+  steering?: { body?: unknown };
+  answers?: { answer?: unknown }[];
+  issues?: { number?: unknown; title?: unknown }[];
+  feedback?: unknown;
+}
+
+interface ScriptedStory {
+  key: string;
+  title: string;
+  summary: string;
+  criteria: string[];
+  deps: string[];
+  refs: string[];
+  reuse: number;
+  update: boolean;
+  size: 'S' | 'M' | 'L';
+  introduces: ('dependency' | 'service' | 'contract')[];
+}
+
+function story(index: number, title: string, deps: string[], refs: string[], extra: Partial<ScriptedStory> = {}): ScriptedStory {
+  return {
+    key: 'US' + index, title, summary: title + '.', criteria: [title + ' as the specification describes.'], deps, refs,
+    reuse: 0, update: false, size: 'S', introduces: [], ...extra,
+  };
+}
+
+function directives(brief: RoleBrief): Set<string> {
+  const body = typeof brief.steering?.body === 'string' ? brief.steering.body : '';
+  return new Set([...body.matchAll(/^neon-sim: *([a-z-]+) *$/gm)].map((match) => match[1]!));
+}
+
+function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
+  if (script.has('flood')) {
+    return Array.from({ length: 1000 }, (_, index) => story(index + 1, 'Statistic ' + (index + 1), [], ['docs/spec.md']));
+  }
+  if (script.has('backlog')) {
+    // Pantry: the first listed story issue is valid and reused, the second is vague and updated, one is new.
+    const existing = (brief.issues ?? []).map((issue) => Number(issue.number)).filter((number) => Number.isSafeInteger(number) && number > 0);
+    return [
+      story(1, 'Store an expiry date per item', [], ['docs/spec.md#expiry'], { reuse: existing[0] ?? 0 }),
+      story(2, 'List items expiring within a week', ['US1'], ['docs/spec.md#alerts'], { reuse: existing[1] ?? 0, update: true }),
+      story(3, 'Print an alert line per expiring item', ['US2'], ['docs/spec.md#alerts']),
+    ];
+  }
+  const stories = [
+    story(1, 'Count books read per year', [], ['docs/spec.md#statistics', 'src/shelf.ts']),
+    story(2, 'Average pages per book', ['US1'], ['docs/spec.md#statistics']),
+    story(3, 'Show the statistics with shelf stats', ['US1', 'US2'], ['docs/spec.md#commands']),
+  ];
+  if (script.has('bad-ref')) stories[1]!.refs = ['docs/missing.md'];
+  if (script.has('cycle')) stories[0]!.deps = ['US3'];
+  if (script.has('overbuilt') && !brief.feedback) {
+    stories.push(story(4, 'Plugin system for statistics', ['US3'], ['docs/spec.md#statistics'], { introduces: ['dependency', 'service'], size: 'L' }));
+  }
+  return stories;
+}
+
+/** Structured output of a scripted read-only role, or undefined when the brief names no such role. */
+export function scriptedRole(prompt: string): Record<string, unknown> | undefined {
+  const value = brief(prompt) as RoleBrief;
+  const script = directives(value);
+  const answered = (value.answers ?? []).length > 0;
+  switch (value.role) {
+    case 'triage': {
+      if (script.has('question') && !answered) {
+        return { route: 'needs_input', reason: 'The request leaves the scope open.', refs: [], question: 'Should the statistics cover the current year only?' };
+      }
+      const route = script.has('fix') ? 'fix' : script.has('story') ? 'story' : 'prepare-backlog';
+      return { route, reason: 'Scripted triage.', refs: ['docs/spec.md'], question: '' };
+    }
+    case 'planner':
+      if (script.has('planner-blocked')) return { outcome: 'blocked', message: 'The scripted planner cannot plan.', stories: [], justification: '' };
+      return { outcome: 'plan', message: 'Scripted plan.', stories: plan(value, script), justification: 'One story per statistic, then the command.' };
+    case 'proportionality':
+      if (script.has('overbuilt') && !value.feedback) {
+        return { verdict: 'simplify', criterion: 'No new dependency or service for a solo CLI.', alternative: 'Compute the statistics in src/shelf.ts.', reason: 'A plugin system is not needed.' };
+      }
+      return { verdict: 'pass', criterion: 'Scope matches the request.', alternative: '', reason: 'Scripted review.' };
+    default:
+      return undefined;
+  }
+}
