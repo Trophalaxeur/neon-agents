@@ -5,10 +5,12 @@ import type { NeonEvent, Run, State } from '../state.js';
 
 export const traceSchemaVersion = 1;
 
+// Fallback for events written before step.started carried the persona (roles/personas.yml is the source).
 const personas: Record<string, string> = {
   dev: 'Gérard', verifier: 'Banc d’essai', controller: 'Marcel', maintainer: 'Patron',
+  triage: 'Josiane', planner: 'Martine', proportionality: 'Jean-Michel', qa: 'Odette', 'prepare-graph': 'Marcel',
 };
-const plannedSteps: Record<string, string[]> = { 'poc-docs': ['dev', 'verify', 'publish'] };
+const plannedSteps: Record<string, string[]> = { 'poc-docs': ['dev', 'verify', 'publish'], prepare: ['prepare', 'triage', 'planner'] };
 
 export interface Segment {
   kind: 'attempt' | 'wait' | 'queue' | 'publish';
@@ -200,7 +202,7 @@ export function traceRun(state: State, runId: string, now: number = Date.now()):
     const reported = finished?.data.usage as Record<string, unknown> | undefined;
     const nextStart = events.find((event) => event.type === 'step.started' && event.at > attempt.startedAt && event.attemptId !== attempt.attemptId)?.at;
     return {
-      attemptId: attempt.attemptId, stepId: attempt.stage, role, persona: personas[role] ?? role,
+      attemptId: attempt.attemptId, stepId: attempt.stage, role, persona: text(started?.data.persona) ?? personas[role] ?? role,
       roleVersion: text(started?.data.roleVersion), provider: attempt.provider,
       model: text(reported?.model) ?? text(route?.data.model), effort: text(reported?.effort) ?? text(route?.data.effort),
       routeRule: text(route?.data.rule),
@@ -249,7 +251,7 @@ export function traceRun(state: State, runId: string, now: number = Date.now()):
       current: {
         stage: run.stage, status: run.status,
         blocker: run.status === 'blocked' ? run.feedback && redact(run.feedback)
-          : ['waiting_input', 'waiting_quota', 'pr_open'].includes(run.status) ? 'waiting: ' + String(waiting?.data.reason) : undefined,
+          : ['waiting_input', 'waiting_quota', 'pr_open', 'waiting_approval'].includes(run.status) ? 'waiting: ' + String(waiting?.data.reason) : undefined,
       },
     },
     timeline: segments,

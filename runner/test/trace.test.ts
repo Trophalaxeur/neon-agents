@@ -129,3 +129,31 @@ test('neon trace and neon admin work from the controller configuration', (t) => 
   assert.deepEqual(reader.listEvents({ runless: true }).filter((event) => event.type.startsWith('control.')).map((event) => [event.type, event.data.cause]),
     [['control.paused', undefined], ['control.resumed', undefined], ['control.resumed', 'freeze']]);
 });
+
+test('a preparation trace names the personas and waits for the lot approval', () => {
+  const state = new State(':memory:');
+  try {
+    const prepare: Run = { ...run, runId: 'run-prepare', profile: 'prepare', stage: 'approval', status: 'waiting_approval', branch: 'neon/lot/lot-pilote' };
+    state.initRepo(run.repoId, t0);
+    state.addRun(prepare);
+    const at = (seconds: number) => t0 + seconds * second;
+    state.addAttempt({ attemptId: 'run-prepare-p1', runId: prepare.runId, stage: 'prepare', startedAt: at(1), endedAt: at(30), outcome: 'plan' });
+    state.appendEvent({ type: 'step.started', at: at(1), actor: 'controller', runId: prepare.runId, attemptId: 'run-prepare-p1', stepId: 'prepare',
+      data: { role: 'prepare-graph', graph: 'prepare' } });
+    for (const [index, role] of ['triage', 'planner'].entries()) {
+      const attemptId = 'run-prepare-p1-' + role + '-1';
+      state.addAttempt({ attemptId, runId: prepare.runId, stage: role, provider: 'codex', startedAt: at(2 + index * 10), endedAt: at(10 + index * 10),
+        outcome: 'output', parentId: 'run-prepare-p1' });
+      state.appendEvent({ type: 'step.started', at: at(2 + index * 10), actor: 'role:' + role, runId: prepare.runId, attemptId, stepId: role,
+        data: { role, roleVersion: role + '@1.0.0', persona: role === 'triage' ? 'Josiane' : 'Martine', provider: 'codex' } });
+    }
+    state.appendEvent({ type: 'run.waiting', at: at(40), actor: 'controller', runId: prepare.runId, data: { reason: 'approval', lot: 'lot-pilote', version: 1 } });
+    const trace = traceRun(state, prepare.runId, at(100));
+    assert.deepEqual(trace.steps.map((step) => [step.role, step.persona]),
+      [['prepare-graph', 'Marcel'], ['triage', 'Josiane'], ['planner', 'Martine']]);
+    assert.equal(trace.path.current.blocker, 'waiting: approval');
+    assert.match(renderRunHtml(trace), /Josiane/);
+  } finally {
+    state.close();
+  }
+});

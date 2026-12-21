@@ -32,9 +32,10 @@ export function badge(label: string, tone: string): string {
 
 export function tone(state: string | undefined): string {
   if (!state) return 'neutral';
-  if (['allowed', 'applied', 'verified', 'candidate', 'pr_open', 'closed', 'passed'].includes(state)) return 'ok';
+  if (['allowed', 'applied', 'verified', 'candidate', 'pr_open', 'closed', 'passed', 'output', 'plan', 'single'].includes(state)) return 'ok';
   if (['refused', 'blocked', 'checks_failed', 'candidate_refused'].includes(state)) return 'bad';
-  if (['uncertain', 'deferred', 'interrupted', 'retry', 'quota', 'waiting_input', 'waiting_quota', 'needs_input'].includes(state)) return 'warn';
+  if (['uncertain', 'deferred', 'interrupted', 'retry', 'quota', 'waiting_input', 'waiting_quota', 'needs_input', 'waiting_approval',
+    'invalid_output'].includes(state)) return 'warn';
   return 'neutral';
 }
 
