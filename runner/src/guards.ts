@@ -7,7 +7,7 @@ import type { Run } from './state.js';
 export type Verdict = 'allowed' | 'refused' | 'deferred';
 
 export interface GateDecision {
-  gate: 'admission' | 'answer' | 'publication' | 'effect' | 'breaker';
+  gate: 'admission' | 'answer' | 'publication' | 'effect' | 'breaker' | 'plan' | 'budget';
   rule: string;
   verdict: Verdict;
   reason: string;

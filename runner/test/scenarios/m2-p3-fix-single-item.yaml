@@ -1,0 +1,19 @@
+id: m2-p3-fix-single-item
+title: A bounded fix is triaged as fix and proposed as a one-item lot on the steering issue, with no issue created
+covers: [P3]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: fix-empty-list }]
+steps:
+  - issue: { title: shelf list crashes on an empty file, body: "Running shelf list with an empty shelf.json throws.\n\nneon-sim: fix" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval } }
+  lots:
+    fix-empty-list: { version: 1, status: proposed, stories: 1, issuesLinked: true }
+  counters: { issueCreates: 0, issueUpdates: 0, commentPosts: 1 }
+  labelled: { "neon:proposed": 0 }
+  events:
+    "1": [run.admitted, step.started, step.finished, step.finished, decision.recorded, effect.intent, effect.confirmed, run.waiting]

@@ -1,0 +1,23 @@
+id: m2-triage-question
+title: Triage asks a question on the steering issue; the answer resumes the same run, which then proposes the lot
+covers: [P4]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: question" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - check:
+      runs: { "1": { status: waiting_input, question: Q1 } }
+      counters: { issueCreates: 0, commentPosts: 1 }
+  - comment: { issue: 1, author: maintainer, body: "/neon answer Q1 Every year, not only the current one." }
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval } }
+  lots:
+    lot-pilote: { version: 1, status: proposed, stories: 3 }
+  counters: { issueCreates: 3, commentPosts: 2 }
+  events:
+    "1": [run.admitted, step.finished, run.waiting, effect.confirmed, run.resumed, step.started, step.finished, decision.recorded, run.waiting]

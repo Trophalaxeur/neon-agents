@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 2,
+  "refs": { "spec": ["docs/spec.md"], "code": ["src/"] },
+  "stories": { "source": "issues", "label": "story" },
+  "checks": [{ "name": "lint", "run": "node scripts/lint.mjs", "blocking": true }],
+  "writePaths": ["src/", "docs/"]
+}

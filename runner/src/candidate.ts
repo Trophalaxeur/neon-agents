@@ -4,8 +4,8 @@ import {
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { TextDecoder } from 'node:util';
-import type { Project } from './config.js';
-import { repoContractSchema, sha } from './config.js';
+import type { Project, RepoContractV2 } from './config.js';
+import { repoContractSchema, repoContractV2Schema, repoPath, sha } from './config.js';
 import type { GitHubPort } from './github.js';
 
 export interface ChangedFile {
@@ -15,8 +15,17 @@ export interface ChangedFile {
   bytes: number;
 }
 
+/** Inputs of a read-only preparation: the repository contract v2 and the project's role files, at `policySha`. */
+export interface ReadMaterial {
+  contract: RepoContractV2;
+  projectRoles: Record<string, string>;
+}
+
 export interface CandidateWork {
   prepare(project: Project, runId: string, baseSha: string): Promise<{ instructions: string }>;
+  prepareRead(project: Project, runId: string, baseSha: string): Promise<ReadMaterial>;
+  /** Whether a repository path exists in a commit already fetched for the run. */
+  pathExists(runId: string, commit: string, path: string): boolean;
   create(runId: string, baseSha: string, files: ChangedFile[]): string;
   stageVerification(runId: string, candidateSha: string): void;
   push(project: Project, runId: string, candidateSha: string, branch: string): Promise<void>;
@@ -110,7 +119,8 @@ export class GitCandidateWork implements CandidateWork {
     return { local: join(this.workspace, runId), spool: join(this.spool, runId) };
   }
 
-  async prepare(project: Project, runId: string, baseSha: string): Promise<{ instructions: string }> {
+  /** Fetches the base and the policy commit into the run's local repository, once. */
+  private async materialize(project: Project, runId: string, baseSha: string) {
     sha.parse(baseSha);
     const paths = this.paths(runId);
     if (!existsSync(paths.local)) {
@@ -130,20 +140,55 @@ export class GitCandidateWork implements CandidateWork {
     }
     const localBase = git(paths.local, ['rev-parse', 'refs/heads/neon-base']).toString().trim();
     if (localBase !== baseSha) throw new Error('Persistent base SHA mismatch');
-    const contract = repoContractSchema.parse(JSON.parse(git(paths.local, ['show', project.policySha + ':.neon/config.json']).toString()));
-    const instructions = git(paths.local, ['show', project.policySha + ':' + contract.instructions]);
-    const verifier = git(paths.local, ['show', project.policySha + ':scripts/neon-verify.sh']);
-    if (!instructions.length || instructions.length > 32_768 || !verifier.length || verifier.length > 32_768) {
-      throw new Error('Project policy files are empty or too large');
-    }
+    return paths;
+  }
+
+  private exportBase(paths: { local: string; spool: string }, baseSha: string): void {
     mkdirSync(paths.spool, { recursive: true, mode: 0o750 });
     if (!existsSync(join(paths.spool, 'base.bundle'))) {
       this.exportTree(paths.local, baseSha);
       const bundle = git(paths.local, ['bundle', 'create', '-', 'refs/heads/neon-base']);
       exportAtomically(join(paths.spool, 'base.bundle'), bundle);
     }
+  }
+
+  async prepare(project: Project, runId: string, baseSha: string): Promise<{ instructions: string }> {
+    const paths = await this.materialize(project, runId, baseSha);
+    const contract = repoContractSchema.parse(JSON.parse(git(paths.local, ['show', project.policySha + ':.neon/config.json']).toString()));
+    const instructions = git(paths.local, ['show', project.policySha + ':' + contract.instructions]);
+    const verifier = git(paths.local, ['show', project.policySha + ':scripts/neon-verify.sh']);
+    if (!instructions.length || instructions.length > 32_768 || !verifier.length || verifier.length > 32_768) {
+      throw new Error('Project policy files are empty or too large');
+    }
+    this.exportBase(paths, baseSha);
     exportAtomically(join(paths.spool, 'verify.sh'), verifier);
     return { instructions: decoder.decode(instructions) };
+  }
+
+  async prepareRead(project: Project, runId: string, baseSha: string): Promise<ReadMaterial> {
+    const paths = await this.materialize(project, runId, baseSha);
+    const policy = (path: string) => {
+      const data = git(paths.local, ['show', project.policySha + ':' + path]);
+      if (!data.length || data.length > 32_768) throw new Error('Project policy file is empty or too large: ' + path);
+      return decoder.decode(data);
+    };
+    const contract = repoContractV2Schema.parse(JSON.parse(policy('.neon/config.json')));
+    const projectRoles: Record<string, string> = {};
+    for (const name of contract.roles) projectRoles[name] = policy('.neon/roles/' + name + '/ROLE.md');
+    this.exportBase(paths, baseSha);
+    return { contract, projectRoles };
+  }
+
+  pathExists(runId: string, commit: string, path: string): boolean {
+    sha.parse(commit);
+    repoPath.parse(path);
+    try {
+      git(this.paths(runId).local, ['cat-file', '-e', commit + ':' + path]);
+      return true;
+    } catch {
+      // cat-file exits non-zero for a missing path: that is the answer, not a failure.
+      return false;
+    }
   }
 
   create(runId: string, baseSha: string, files: ChangedFile[]): string {

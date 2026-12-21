@@ -10,7 +10,11 @@ import type { ProviderResult } from './providers/index.js';
 import {
   answerGate, blockedRunsBreaker, commandGate, issueGate, mentionsCommand, publicationGate, type GateDecision,
 } from './guards.js';
+import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
+import { issueDraft, updatedBody } from './lot.js';
+import { PrepareFlow, prepareProfile } from './prepare-flow.js';
 import { redact } from './redact.js';
+import { loadRoles, type Role } from './roles.js';
 import { frozenMarker, type Attempt, type Effect, type EventInput, type EventType, type InboxItem, type Provider, type Run, type State } from './state.js';
 import type { WorkerRequest, WorkerResponse } from './worker/index.js';
 
@@ -57,6 +61,8 @@ function effectTarget(run: Run, type: string, payload: Record<string, unknown>):
   if (type === 'push') return 'branch:' + run.branch;
   if (type === 'pull') return 'pull:' + run.branch + '->' + run.baseRef;
   if (type === 'label') return 'pull:#' + String(payload.pr);
+  if (type === 'issue') return 'issue:new:' + String(payload.key);
+  if (type === 'issue-update') return 'issue:story:' + String(payload.key);
   return 'issue:#' + run.issueNumber;
 }
 
@@ -98,9 +104,27 @@ function providerMessage(run: Run, state: State): string {
   ].join('\n');
 }
 
+export interface ControllerOptions {
+  roles?: Map<string, Role>;
+  /** Waits between worker polls inside a graph; tests resolve it at once. */
+  pause?: (ms: number) => Promise<void>;
+  saver?: BaseCheckpointSaver;
+}
+
+function owns(project: Project, run: Run): boolean {
+  return project.id === run.repoId && (run.profile === prepareProfile
+    ? project.steeringIssues.some((item) => item.number === run.issueNumber)
+    : project.issueNumbers.includes(run.issueNumber));
+}
+
+function watched(project: Project): number[] {
+  return [...project.issueNumbers, ...project.steeringIssues.map((item) => item.number)];
+}
+
 export class Controller {
   private booted = false;
   private githubAvailableAt = 0;
+  private readonly prepare: PrepareFlow;
 
   constructor(
     private readonly cfg: ControlConfig,
@@ -111,7 +135,30 @@ export class Controller {
     private readonly log: Log,
     private readonly now: () => number = Date.now,
     private readonly alerts: Alerts = silentAlerts,
-  ) {}
+    options: ControllerOptions = {},
+  ) {
+    const usesLots = cfg.projects.some((project) => project.steeringIssues.length > 0);
+    this.prepare = new PrepareFlow({
+      cfg, state, gh, worker, work, now, log,
+      roles: options.roles ?? (usesLots ? loadRoles() : new Map()),
+      pause: options.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+      ...(options.saver ? { saver: options.saver } : {}),
+      event: (type, run, fields) => this.event(type, run, fields),
+      gate: (decision, run, fields) => this.gate(decision, run, fields),
+      effect: (run, actionKey, type, payload) => this.effect(run, actionKey, type, payload),
+      block: (run, reason) => this.block(run, reason),
+      storageFailed: async (error) => {
+        if (!storageFailure(error)) return false;
+        await this.freeze(error);
+        return true;
+      },
+    });
+  }
+
+  /** Resolves once the preparations running in the background have recorded their outcome. */
+  async settle(): Promise<void> {
+    await this.prepare.settle();
+  }
 
   private get frozenMarker(): string {
     return frozenMarker(this.cfg.statePath);
@@ -149,42 +196,49 @@ export class Controller {
   }
 
   private async step(): Promise<void> {
-    const project = this.cfg.projects[0]!;
-    if (!project.publish) {
+    const projects = this.cfg.projects.filter((project) => project.publish);
+    for (const project of this.cfg.projects.filter((item) => !item.publish)) {
       await this.githubGuard(async () => {
-        for (const issue of project.issueNumbers) await this.gh.listIssueComments(project, issue);
+        for (const issue of watched(project)) await this.gh.listIssueComments(project, issue);
         this.log('github_read_only', { repoId: project.id });
       });
-      return;
     }
+    if (!projects.length) return;
     const control = this.state.getControl();
     if (!this.booted) {
-      this.state.initRepo(project.id, this.now());
+      for (const project of projects) this.state.initRepo(project.id, this.now());
       const reconciled = await this.worker({ op: 'reconcile' });
       if (!reconciled.ok) throw new Error('Worker reconciliation failed; releases remain disabled.');
       if (!control.paused) {
         if (this.now() < this.githubAvailableAt) return;
-        const backfilled = await this.githubGuard(() => this.backfill(project));
-        if (!backfilled) return;
+        for (const project of projects) {
+          if (!await this.githubGuard(() => this.backfill(project))) return;
+        }
         this.booted = true;
       }
     }
 
-    await this.finishWorker(project);
+    await this.finishWorker();
     if (control.paused) {
       // Paused: no new run and no new effect. Effects already sent are reconciled, and the poll
       // cursor stays put so the commands posted meanwhile are read on resume.
-      await this.githubGuard(() => this.flush(project, true));
+      for (const project of projects) await this.githubGuard(() => this.flush(project, true));
       const byBreaker = control.actor === 'controller';
       await this.alerts.heartbeat(byBreaker ? 'down' : 'up', 'Neon paused: ' + (control.reason ?? 'no reason given'));
       return;
     }
     this.lastPollAt ??= this.now();
-    if (await this.githubGuard(() => this.poll(project))) this.lastPollAt = this.now();
-    await this.githubGuard(() => this.flush(project));
-    await this.githubGuard(() => this.checkOpenPulls(project));
-    if (await this.breaker(project, control.changedAt)) return;
-    if (this.now() >= this.githubAvailableAt) await this.githubGuard(() => this.dispatch(project));
+    let polled = true;
+    for (const project of projects) {
+      polled = await this.githubGuard(() => this.poll(project)) && polled;
+      await this.githubGuard(() => this.flush(project));
+      await this.githubGuard(() => this.checkOpenPulls(project));
+    }
+    if (polled) this.lastPollAt = this.now();
+    if (await this.breaker(projects[0]!, control.changedAt)) return;
+    for (const project of projects) {
+      if (this.now() >= this.githubAvailableAt) await this.githubGuard(() => this.dispatch(project));
+    }
     const stale = this.now() - this.lastPollAt > pollStaleAfter;
     await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'GitHub poll stale since ' + new Date(this.lastPollAt).toISOString() : 'OK');
   }
@@ -235,7 +289,7 @@ export class Controller {
 
   private async backfill(project: Project): Promise<void> {
     const comments: Comment[] = [];
-    for (const issue of project.issueNumbers) comments.push(...await this.gh.listIssueComments(project, issue));
+    for (const issue of watched(project)) comments.push(...await this.gh.listIssueComments(project, issue));
     await this.ingest(project, comments);
   }
 
@@ -258,7 +312,7 @@ export class Controller {
 
   private async checkOpenPulls(project: Project): Promise<void> {
     for (const run of this.state.listRuns(['pr_open'])) {
-      if (project.id !== run.repoId || !project.issueNumbers.includes(run.issueNumber)) continue;
+      if (!owns(project, run)) continue;
       try {
         const pull = await this.gh.getOrOpenPull(project, this.pullDraft(run), false);
         if (!pull || pull.headSha !== run.verifiedSha || pull.number !== run.prNumber) {
@@ -279,7 +333,8 @@ export class Controller {
 
   private async ingest(project: Project, comments: Comment[]): Promise<void> {
     const cursor = this.state.getCursor(project.id)!;
-    const sorted = comments.filter((item) => project.issueNumbers.includes(item.issueNumber))
+    const issues = watched(project);
+    const sorted = comments.filter((item) => issues.includes(item.issueNumber))
       .sort((a, b) => timing(a) - timing(b) || a.id - b.id);
 
     for (const comment of sorted) {
@@ -327,7 +382,7 @@ export class Controller {
       }
       const base = await this.gh.branchSha(project, project.baseRef);
       if (!base) throw new GitHubTransportError('read configured base');
-      const run: Run = {
+      const run: Run = this.prepare.steering(project, comment.issueNumber) ? this.prepare.newRun(project, issue, sha.parse(base)) : {
         runId: randomUUID(), repoId: project.id, issueNumber: comment.issueNumber,
         profile: 'poc-docs', stage: 'dev', status: 'queued', baseRef: project.baseRef,
         baseSha: sha.parse(base), specificationsRef: project.policySha, promptVersion: 'poc-docs-1',
@@ -392,13 +447,17 @@ export class Controller {
     this.log('run_blocked', { runId: run.runId, reason });
   }
 
-  private async finishWorker(project: Project): Promise<void> {
-    const attempt = this.state.listAttempts().find((item) => item.endedAt === undefined);
+  /** The open dev or verification attempt of the POC flow; graph threads and their agent calls are driven apart. */
+  private openPocAttempt(): Attempt | undefined {
+    return this.state.listAttempts().find((item) => item.endedAt === undefined && item.slot !== undefined && item.parentId === undefined);
+  }
+
+  private async finishWorker(): Promise<void> {
+    const attempt = this.openPocAttempt();
     if (!attempt) return;
     const run = this.state.getRun(attempt.runId)!;
-    if (project.id !== run.repoId || !project.issueNumbers.includes(run.issueNumber)) {
-      throw new Error('Active attempt is outside the configured project');
-    }
+    const project = this.cfg.projects.find((item) => owns(item, run));
+    if (!project) throw new Error('Active attempt is outside the configured projects');
     const response = await this.worker({ op: 'status', runId: run.runId, attemptId: attempt.attemptId });
     if (!response.ok || !('state' in response)) throw new Error('Worker status unavailable');
     if (response.state === 'running') return;
@@ -556,9 +615,10 @@ export class Controller {
   }
 
   private async dispatch(project: Project): Promise<void> {
-    if (this.state.listAttempts().some((item) => item.endedAt === undefined)) return;
+    this.prepare.dispatch(project);
+    if (this.openPocAttempt()) return;
     const run = this.state.listRuns(['queued', 'waiting_quota']).find((entry) =>
-      (!entry.nextAt || entry.nextAt <= this.now()) && entry.repoId === project.id && project.issueNumbers.includes(entry.issueNumber),
+      (!entry.nextAt || entry.nextAt <= this.now()) && entry.profile !== prepareProfile && owns(project, entry),
     );
     if (!run) return;
     const issue = await this.gh.issue(project, run.issueNumber);
@@ -650,9 +710,10 @@ export class Controller {
   private async flush(project: Project, inFlightOnly = false): Promise<void> {
     for (const effect of this.state.listEffects(this.now())) {
       const run = this.state.getRun(effect.runId)!;
-      if (project.id !== run.repoId || !project.issueNumbers.includes(run.issueNumber)) continue;
+      if (!owns(project, run)) continue;
       if (inFlightOnly && effect.status === 'pending') continue;
       if ((effect.type === 'push' || effect.type === 'pull') && run.status !== 'publishing') continue;
+      if ((effect.type === 'issue' || effect.type === 'issue-update') && run.status !== 'proposing') continue;
       const pending = effect.status === 'pending';
       const effectInFlight: Effect = { ...effect, status: 'sending', attempts: effect.attempts + 1 };
       let writeStarted = !pending;
@@ -716,6 +777,30 @@ export class Controller {
         } else if (effect.type === 'label') {
           if (permit) await this.gh.labelReview(project, Number(effect.payload.pr));
           done();
+        } else if (effect.type === 'issue') {
+          const { lot, story } = this.prepare.target(run, String(effect.payload.key));
+          const created = await this.gh.getOrCreateIssue(project, issueDraft(lot, story), pending && permit, beforeWrite);
+          if (!created) {
+            this.defer(effectInFlight, run);
+            continue;
+          }
+          this.state.tx(() => {
+            done(created.number);
+            this.prepare.effectDone(run, effectInFlight, created.number);
+          });
+        } else if (effect.type === 'issue-update') {
+          const { lot, story } = this.prepare.target(run, String(effect.payload.key));
+          const current = await this.gh.issue(project, story.issue!);
+          const body = updatedBody(lot, story, current.body);
+          if (current.body !== body) {
+            if (!permit) throw new GitHubConflictError('update a story issue after the steering issue closed');
+            beforeWrite();
+            await this.gh.updateIssue(project, story.issue!, { body });
+          }
+          this.state.tx(() => {
+            done(story.issue);
+            this.prepare.effectDone(run, effectInFlight, story.issue);
+          });
         } else {
           const result = await this.gh.getOrPostComment(project, run.issueNumber, marker(run, effect.actionKey),
             String(effect.payload.body), pending && permit, beforeWrite);
@@ -725,6 +810,7 @@ export class Controller {
           }
           this.state.tx(() => {
             done(result.id);
+            this.prepare.effectDone(run, effectInFlight, result.id);
             if (effect.type === 'question') {
               this.state.recordQuestionPublication(run.runId, String(effect.payload.id), result.id, timing(result));
               for (const item of this.state.listInbox('deferred_answer')) {
@@ -760,7 +846,7 @@ export class Controller {
       this.event(failed ? 'effect.blocked' : 'effect.uncertain', run, {
         data: { actionKey: effect.actionKey, type: effect.type, attempts: effect.attempts, conflict, nextAt: failed ? undefined : nextAt },
       });
-      if (failed && ['push', 'pull', 'question'].includes(effect.type)) {
+      if (failed && ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(effect.type)) {
         this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.');
       }
     });

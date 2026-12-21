@@ -79,6 +79,8 @@ export interface Attempt {
   slot?: string
   /** Graph thread that started this worker call. */
   parentId?: string
+  /** Failed drives of a graph thread, retried with a backoff. */
+  failures?: number
 }
 
 export type SlotKind = 'write' | 'read' | 'check'
@@ -422,7 +424,7 @@ const migration3 = `
 /** Schema migrations in order: entry n brings `user_version` n to n + 1. */
 export const stateMigrations: readonly string[] = [migration1, migration2, migration3]
 
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
   if (value !== null && typeof value === 'object') {
     return '{' + Object.keys(value).sort().map(key =>
@@ -936,6 +938,25 @@ export class State {
       `).run(request.repoId, request.kind, request.key, request.lot ?? null, request.runId ?? null, request.at)
       return { granted, existing: false, inWindow: inWindow + 1, inLot: request.lot !== undefined ? inLot + 1 : 0 }
     })
+  }
+
+  /** Reserves every unit or none: the first refusal rolls back the units reserved before it and is returned. */
+  reserveBudgets(requests: BudgetRequest[]): BudgetDecision | undefined {
+    let refusal: BudgetDecision | undefined
+    try {
+      this.tx(() => {
+        for (const request of requests) {
+          const decision = this.reserveBudget(request)
+          if (!decision.granted) {
+            refusal = decision
+            throw new Error('budget refused')
+          }
+        }
+      })
+    } catch (error) {
+      if (!refusal) throw error
+    }
+    return refusal
   }
 
   settleBudget(repoId: number, kind: string, key: string, status: Exclude<BudgetStatus, 'reserved'>): void {

@@ -130,7 +130,7 @@ function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
   if (script.has('bad-ref')) stories[1]!.refs = ['docs/missing.md'];
   if (script.has('cycle')) stories[0]!.deps = ['US3'];
   if (script.has('overbuilt') && !brief.feedback) {
-    stories.push(story(4, 'Plugin system for statistics', ['US3'], ['docs/spec.md#statistics'], { introduces: ['dependency', 'service'], size: 'L' }));
+    stories[2] = story(3, 'Plugin system for statistics', ['US1', 'US2'], ['docs/spec.md#statistics'], { introduces: ['dependency', 'service'], size: 'L' });
   }
   return stories;
 }

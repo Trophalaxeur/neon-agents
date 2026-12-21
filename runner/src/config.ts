@@ -33,7 +33,8 @@ export const projectSchema = z.strictObject({
   baseRef: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9/_-]{0,127}$/)
     .refine((value) => !value.includes('//') && !value.endsWith('/')),
   policySha: sha,
-  issueNumbers: z.array(positiveId).min(1).max(10),
+  /** POC flow: one issue, one documentation PR. Empty for a project driven only by steering issues. */
+  issueNumbers: z.array(positiveId).max(10).default([]),
   actorIds: z.array(positiveId).min(1).max(20),
   publish: z.boolean().default(false),
   quotaFixtureIssue: positiveId.optional(),
@@ -43,7 +44,9 @@ export const projectSchema = z.strictObject({
   /** Operator bound on what Neon may write in this repository, intersected with the repository contract. */
   writePaths: z.array(repoPath).min(1).max(32).default(['docs/']),
   budgets: budgetsSchema.default(budgetsSchema.parse({})),
-}).refine((project) => project.quotaFixtureIssue === undefined || project.issueNumbers.includes(project.quotaFixtureIssue),
+}).refine((project) => project.issueNumbers.length + project.steeringIssues.length > 0,
+  'A project needs a POC issue or a steering issue')
+  .refine((project) => project.quotaFixtureIssue === undefined || project.issueNumbers.includes(project.quotaFixtureIssue),
   'The quota fixture must be an allowlisted issue')
   .refine((project) => project.steeringIssues.every((item) => !project.issueNumbers.includes(item.number)),
     'A steering issue cannot also be a POC issue')
@@ -63,7 +66,8 @@ const configSchema = z.strictObject({
   installationId: positiveId.optional(),
   privateKeyPath: path.optional(),
   pollMs: z.number().int().min(5000).max(300000).default(45000),
-  projects: z.array(projectSchema).length(1),
+  projects: z.array(projectSchema).min(1).max(5)
+    .refine((projects) => new Set(projects.map((project) => project.id)).size === projects.length, 'Project ids must be unique'),
   // Model and reasoning effort per provider; unset keeps the provider's default (per-role routing comes with M2).
   models: z.strictObject({
     codex: z.strictObject({ model: modelLabel.optional(), effort: modelLabel.optional() }).optional(),

@@ -93,10 +93,12 @@ async function main(): Promise<void> {
   const cfg = loadControlConfig(values.config);
   const gh = githubPort(cfg);
   const state = new State(cfg.statePath);
-  const controller = new Controller(cfg, state, gh, (request) => requestWorker(cfg.workerSocket, request),
-    new GitCandidateWork(gh, cfg.workspacePath, cfg.spoolPath), log, Date.now, alertsFrom(cfg.alerts, log));
   const stop = signalHandler();
-  log('controller_started', { mode: cfg.mode, repo: cfg.projects[0]?.id, publish: cfg.projects[0]?.publish });
+  // A stop interrupts the waits of background preparations; their threads resume after the restart.
+  const controller = new Controller(cfg, state, gh, (request) => requestWorker(cfg.workerSocket, request),
+    new GitCandidateWork(gh, cfg.workspacePath, cfg.spoolPath), log, Date.now, alertsFrom(cfg.alerts, log),
+    { pause: (ms) => pause(ms, undefined, { signal: stop.signal }) });
+  log('controller_started', { mode: cfg.mode, repos: cfg.projects.map((project) => ({ id: project.id, publish: project.publish })) });
   try {
     do {
       try {
@@ -111,6 +113,7 @@ async function main(): Promise<void> {
       }
     } while (!values.once && !stop.signal.aborted);
   } finally {
+    await controller.settle().catch(() => undefined);
     state.close();
   }
 }

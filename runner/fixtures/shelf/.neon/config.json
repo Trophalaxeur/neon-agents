@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 2,
+  "refs": { "spec": ["docs/spec.md"], "code": ["src/"] },
+  "stories": { "source": "markdown" },
+  "checks": [{ "name": "test", "run": "node --test test/shelf.test.mjs", "blocking": true }],
+  "writePaths": ["src/", "test/", "docs/"],
+  "roles": ["planner"]
+}

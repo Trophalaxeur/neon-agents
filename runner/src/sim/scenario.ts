@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { Alerts } from '../alerts.js';
 import { GitCandidateWork } from '../candidate.js';
 import { parseControlConfig, type ControlConfig } from '../config.js';
+import type { GitHubPort, Repo } from '../github.js';
 import { SimulatedGithub, type SimSnapshot } from '../github-sim.js';
 import { resume } from '../ops.js';
 import { frozenMarker, State, type Run } from '../state.js';
@@ -28,9 +29,13 @@ const issueNumber = z.number().int().positive();
 const issueKey = z.string().regex(/^[1-9]\d*$/);
 const author = z.union([z.literal('maintainer'), z.literal('bot'), z.number().int().positive()]);
 const botAuthorId = 49_000_001;
-const runStatus = z.enum(['queued', 'running', 'waiting_input', 'waiting_quota', 'verifying', 'publishing', 'pr_open', 'blocked', 'closed']);
+const runStatus = z.enum(['queued', 'running', 'waiting_input', 'waiting_quota', 'verifying', 'publishing', 'pr_open', 'blocked', 'closed',
+  'preparing', 'proposing', 'waiting_approval']);
+const projectKey = z.string().regex(/^[a-z][a-z0-9-]{0,20}$/);
 
 const expectationSchema = z.strictObject({
+  /** The project these expectations are about; the first one when absent. */
+  project: projectKey.optional(),
   runs: z.record(issueKey, z.strictObject({
     status: runStatus.optional(),
     question: z.string().regex(/^Q[1-9]\d*$/).optional(),
@@ -40,7 +45,18 @@ const expectationSchema = z.strictObject({
   counters: z.strictObject({
     commentPosts: z.number().int().nonnegative(), pullCreates: z.number().int().nonnegative(),
     pushes: z.number().int().nonnegative(), labels: z.number().int().nonnegative(),
+    issueCreates: z.number().int().nonnegative(), issueUpdates: z.number().int().nonnegative(),
   }).partial().default({}),
+  /** Label → number of issues carrying it. */
+  labelled: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
+  /** Lot name → its latest version in the Neon state. */
+  lots: z.record(z.string().min(1), z.strictObject({
+    version: z.number().int().positive().optional(),
+    status: z.enum(['proposing', 'proposed']).optional(),
+    stories: z.number().int().nonnegative().optional(),
+    /** Each story points at a distinct issue that exists and carries its marker, or is the steering issue. */
+    issuesLinked: z.literal(true).optional(),
+  }).nullable()).default({}),
   branches: z.record(z.string(), z.enum(['present', 'absent'])).default({}),
   mainUnchanged: z.literal(true).optional(),
   botComments: z.record(issueKey, z.number().int().nonnegative()).default({}),
@@ -52,6 +68,8 @@ const expectationSchema = z.strictObject({
   gates: z.array(z.strictObject({
     issue: issueNumber.optional(), rule: z.string().min(1), verdict: z.enum(['allowed', 'refused', 'deferred']),
   })).default([]),
+  /** Role → version recorded when its agent started (`planner@1.0.0+project@1.1.0` with a project role). */
+  roleVersions: z.record(z.string().min(1), z.string().min(1)).default({}),
   paused: z.boolean().optional(),
   frozen: z.boolean().optional(),
   heartbeat: z.enum(['up', 'down']).optional(),
@@ -61,14 +79,16 @@ const expectationSchema = z.strictObject({
 });
 
 const stepSchema = z.union([
-  z.strictObject({ issue: z.strictObject({ title: z.string().min(1), body: z.string() }) }),
-  z.strictObject({ comment: z.strictObject({ issue: issueNumber, author, body: z.string().min(1) }) }),
+  z.strictObject({ issue: z.strictObject({
+    title: z.string().min(1), body: z.string(), labels: z.array(z.string().min(1)).max(5).default([]), project: projectKey.optional(),
+  }) }),
+  z.strictObject({ comment: z.strictObject({ issue: issueNumber, author, body: z.string().min(1), project: projectKey.optional() }) }),
   /** Edits the last comment posted by the scenario. */
   z.strictObject({ edit: z.strictObject({ body: z.string().min(1) }) }),
   z.strictObject({ tick: z.number().int().positive().max(100) }),
   z.strictObject({ settle: z.literal(true) }),
   z.strictObject({ restart: z.literal(true) }),
-  z.strictObject({ fault: z.enum(['comment', 'pull', 'push']) }),
+  z.strictObject({ fault: z.enum(['comment', 'pull', 'push', 'issue']), project: projectKey.optional() }),
   z.strictObject({ merge: z.strictObject({ pr: issueNumber, squash: z.boolean().default(false) }) }),
   /** The operator runs `neon admin pause|resume`. */
   z.strictObject({ admin: z.enum(['pause', 'resume']) }),
@@ -78,14 +98,25 @@ const stepSchema = z.union([
   z.strictObject({ check: expectationSchema }),
 ]);
 
+const simProjectSchema = z.strictObject({
+  key: projectKey,
+  seed: z.string().regex(/^[a-z0-9-]+$/),
+  issueNumbers: z.array(issueNumber).max(10).default([]),
+  steeringIssues: z.array(z.strictObject({ number: issueNumber, lot: z.string().min(1) })).max(5).default([]),
+  /** Overrides of the project budgets, validated by the project schema. */
+  budgets: z.record(z.string(), z.number()).optional(),
+});
+
 export const scenarioSchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9-]+$/),
   title: z.string().min(1),
   covers: z.array(z.string()).default([]),
   seed: z.string().regex(/^[a-z0-9-]+$/).default('recette'),
   issueNumbers: z.array(issueNumber).min(1).max(10).default([1, 2, 3]),
+  /** Several projects driven by one controller; without it, one project from `seed` and `issueNumbers`. */
+  projects: z.array(simProjectSchema).min(1).max(3).optional(),
   steps: z.array(stepSchema).min(1),
-  expect: expectationSchema,
+  expect: z.union([expectationSchema, z.array(expectationSchema).min(1)]),
 });
 
 export type Scenario = z.infer<typeof scenarioSchema>;
@@ -117,19 +148,61 @@ export function loadScenarios(paths: string[]): Scenario[] {
   });
 }
 
+/** One GitHub port over the simulated repositories of a scenario, routed by repository id. */
+class RoutedGithub implements GitHubPort {
+  constructor(private readonly repos: Map<number, SimulatedGithub>) {}
+
+  private of(repo: Repo): SimulatedGithub {
+    const gh = this.repos.get(repo.id);
+    if (!gh) throw new Error('No simulated repository ' + repo.id);
+    return gh;
+  }
+
+  listComments(repo: Repo, since: string) { return this.of(repo).listComments(repo, since); }
+  listIssueComments(repo: Repo, issue: number) { return this.of(repo).listIssueComments(repo, issue); }
+  issue(repo: Repo, issue: number) { return this.of(repo).issue(repo, issue); }
+  branchSha(repo: Repo, branch: string) { return this.of(repo).branchSha(repo, branch); }
+  getOrPostComment(...args: Parameters<GitHubPort['getOrPostComment']>) { return this.of(args[0]).getOrPostComment(...args); }
+  getOrOpenPull(...args: Parameters<GitHubPort['getOrOpenPull']>) { return this.of(args[0]).getOrOpenPull(...args); }
+  labelReview(repo: Repo, issue: number) { return this.of(repo).labelReview(repo, issue); }
+  git(repo: Repo, args: string[], cwd: string) { return this.of(repo).git(repo, args, cwd); }
+  listIssuesByLabel(repo: Repo, label: string) { return this.of(repo).listIssuesByLabel(repo, label); }
+  getOrCreateIssue(...args: Parameters<GitHubPort['getOrCreateIssue']>) { return this.of(args[0]).getOrCreateIssue(...args); }
+  updateIssue(...args: Parameters<GitHubPort['updateIssue']>) { return this.of(args[0]).updateIssue(...args); }
+}
+
+interface SimProject {
+  key: string;
+  repo: Repo;
+  gh: SimulatedGithub;
+  baseSha: string;
+}
+
 export async function runScenario(scenario: Scenario, fixtures = fixturesDir): Promise<ScenarioReport> {
   const root = mkdtempSync(join(tmpdir(), 'neon-scenario-'));
-  const repo = { owner: 'neon-sim', name: 'shelf', id: 4242 };
-  const simPath = join(root, 'github');
   let time = startTime;
   const now = () => time;
-  const baseSha = SimulatedGithub.init(simPath, repo, join(fixtures, scenario.seed));
-  const gh = new SimulatedGithub(simPath, now);
+  const declared = scenario.projects ?? [{ key: 'shelf', seed: scenario.seed, issueNumbers: scenario.issueNumbers, steeringIssues: [] }];
+  const projects: SimProject[] = declared.map((item, index) => {
+    const repo = { owner: 'neon-sim', name: item.key, id: 4242 + index };
+    const dir = join(root, 'github', item.key);
+    const baseSha = SimulatedGithub.init(dir, repo, join(fixtures, item.seed));
+    return { key: item.key, repo, gh: new SimulatedGithub(dir, now), baseSha };
+  });
+  const byKey = (key?: string) => {
+    const found = key === undefined ? projects[0] : projects.find((item) => item.key === key);
+    if (!found) throw new Error('Unknown scenario project ' + key);
+    return found;
+  };
+  const primary = projects[0]!;
+  const gh = new RoutedGithub(new Map(projects.map((item) => [item.repo.id, item.gh])));
   const config: ControlConfig = parseControlConfig({
-    mode: 'sim', simPath, statePath: join(root, 'state.sqlite3'), spoolPath: join(root, 'spool'),
+    mode: 'sim', simPath: join(root, 'github', primary.key), statePath: join(root, 'state.sqlite3'), spoolPath: join(root, 'spool'),
     workspacePath: join(root, 'workspace'), workerSocket: join(root, 'worker.sock'), pollMs,
-    projects: [{ ...repo, baseRef: 'main', policySha: baseSha, issueNumbers: scenario.issueNumbers,
-      actorIds: [maintainerId], publish: true }],
+    projects: declared.map((item, index) => ({
+      ...projects[index]!.repo, baseRef: 'main', policySha: projects[index]!.baseSha, issueNumbers: item.issueNumbers,
+      steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, ...(item.budgets ? { budgets: item.budgets } : {}),
+    })),
   });
   mkdirSync(config.spoolPath, { mode: 0o750 });
   mkdirSync(config.workspacePath, { mode: 0o700 });
@@ -143,10 +216,12 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   };
   let state = new State(config.statePath);
   const controller = () => new Controller(config, state, gh, (request) => worker.handle(request), work,
-    (event, fields) => { events.push({ at: new Date(time).toISOString(), event, ...fields }); }, now, alerts);
+    (event, fields) => { events.push({ at: new Date(time).toISOString(), event, ...fields }); }, now, alerts,
+    { pause: () => new Promise((resolve) => setImmediate(resolve)) });
   let control = controller();
   let ticks = 0;
-  const reopen = (readOnly: boolean) => {
+  const reopen = async (readOnly: boolean) => {
+    await control.settle();
     state.close();
     state = new State(config.statePath, { readOnly });
     control = controller();
@@ -155,6 +230,8 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   const tick = async () => {
     try {
       await control.tick();
+      // Preparations run in the background in the service; a scenario waits for them, to stay deterministic.
+      await control.settle();
     } catch (error) {
       // The service logs a failed tick and keeps polling; the scenario does the same.
       events.push({ at: new Date(time).toISOString(), event: 'tick_failed', type: error instanceof Error ? error.name : 'unknown' });
@@ -162,7 +239,8 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     ticks++;
     time += pollMs;
   };
-  const fingerprint = () => JSON.stringify([gh.snapshot(), state.listRuns(), state.listAttempts(), state.listEffects(Number.MAX_SAFE_INTEGER)]);
+  const fingerprint = () => JSON.stringify([projects.map((item) => item.gh.snapshot()), state.listRuns(), state.listAttempts(),
+    state.listEffects(Number.MAX_SAFE_INTEGER)]);
   const settle = async () => {
     let idle = 0;
     for (let count = 0; idle < idleTicks; count++) {
@@ -172,40 +250,46 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
       idle = fingerprint() === before ? idle + 1 : 0;
     }
   };
-  const verify = (expect: Expectation) => check(expect, {
-    gh, state, baseSha, alerts: alertLog, frozen: existsSync(frozenMarker(config.statePath)), now: time,
-  });
+  const verify = (expect: Expectation) => {
+    const project = byKey(expect.project);
+    return check(expect, {
+      gh: project.gh, repoId: project.repo.id, state, baseSha: project.baseSha, alerts: alertLog,
+      frozen: existsSync(frozenMarker(config.statePath)), now: time,
+    }).map((failure) => (scenario.projects ? project.key + ': ' : '') + failure);
+  };
 
   try {
     await tick(); // Activation: commands older than the controller's activation are ignored.
     const failures: string[] = [];
-    let lastComment: number | undefined;
+    let lastComment: { project: SimProject; id: number } | undefined;
     for (const [index, step] of scenario.steps.entries()) {
-      if ('issue' in step) gh.createIssue(step.issue.title, step.issue.body);
+      if ('issue' in step) byKey(step.issue.project).gh.createIssue(step.issue.title, step.issue.body, step.issue.labels);
       else if ('comment' in step) {
         const { issue, author: by, body } = step.comment;
-        lastComment = (by === 'bot' ? gh.comment(issue, botAuthorId, body, 'Bot')
-          : gh.comment(issue, by === 'maintainer' ? maintainerId : by, body)).id;
+        const project = byKey(step.comment.project);
+        lastComment = { project, id: (by === 'bot' ? project.gh.comment(issue, botAuthorId, body, 'Bot')
+          : project.gh.comment(issue, by === 'maintainer' ? maintainerId : by, body)).id };
       } else if ('edit' in step) {
         if (lastComment === undefined) throw new Error('edit: no comment posted yet');
-        gh.editComment(lastComment, step.edit.body);
+        lastComment.project.gh.editComment(lastComment.id, step.edit.body);
       } else if ('tick' in step) for (let count = 0; count < step.tick; count++) await tick();
       else if ('settle' in step) await settle();
-      else if ('restart' in step) reopen(false);
-      else if ('fault' in step) gh.armFault(step.fault);
+      else if ('restart' in step) await reopen(false);
+      else if ('fault' in step) byKey(step.project).gh.armFault(step.fault);
       else if ('admin' in step) {
-        if (step.admin === 'pause') state.setPaused(true, time, 'operator', 'scenario pause', repo.id);
-        else resume(state, config.statePath, repo.id, 'scenario resume', time);
-      } else if ('storage' in step) reopen(step.storage === 'readonly');
+        if (step.admin === 'pause') state.setPaused(true, time, 'operator', 'scenario pause', primary.repo.id);
+        else resume(state, config.statePath, primary.repo.id, 'scenario resume', time);
+      } else if ('storage' in step) await reopen(step.storage === 'readonly');
       else if ('check' in step) failures.push(...verify(step.check).map((failure) => 'step ' + (index + 1) + ': ' + failure));
-      else gh.merge(step.merge.pr, step.merge.squash);
+      else primary.gh.merge(step.merge.pr, step.merge.squash);
       time += 1000;
     }
-    failures.push(...verify(scenario.expect));
-    const snapshot = gh.snapshot();
+    for (const expect of Array.isArray(scenario.expect) ? scenario.expect : [scenario.expect]) failures.push(...verify(expect));
+    await control.settle();
+    const snapshot = primary.gh.snapshot();
     const runs = state.listRuns();
     return {
-      id: scenario.id, title: scenario.title, ticks, baseSha, failures, passed: failures.length === 0,
+      id: scenario.id, title: scenario.title, ticks, baseSha: primary.baseSha, failures, passed: failures.length === 0,
       runs: runs.map((run) => ({ issue: run.issueNumber, runId: run.runId, status: run.status, stage: run.stage,
         verifiedSha: run.verifiedSha, prNumber: run.prNumber })),
       github: { counters: snapshot.counters, branches: snapshot.branches,
@@ -213,14 +297,16 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
       events, alerts: alertLog,
     };
   } finally {
+    await control.settle().catch(() => undefined);
     state.close();
-    gh.close();
+    for (const project of projects) project.gh.close();
     rmSync(root, { recursive: true, force: true });
   }
 }
 
 interface CheckContext {
   gh: SimulatedGithub;
+  repoId: number;
   state: State;
   baseSha: string;
   alerts: ScenarioReport['alerts'];
@@ -229,9 +315,9 @@ interface CheckContext {
 }
 
 function check(expect: Expectation, context: CheckContext): string[] {
-  const { gh, state, baseSha } = context;
+  const { gh, state, baseSha, repoId } = context;
   const snapshot = gh.snapshot();
-  const runs = state.listRuns();
+  const runs = state.listRuns().filter((run) => run.repoId === repoId);
   const failures: string[] = [];
   const latest = (issue: number) => runs.filter((run) => run.issueNumber === issue).at(-1);
   for (const [key, expected] of Object.entries(expect.runs)) {
@@ -251,7 +337,7 @@ function check(expect: Expectation, context: CheckContext): string[] {
   }
   for (const issue of expect.noRun) if (latest(issue)) failures.push('issue #' + issue + ': unexpected run');
   for (const [name, value] of Object.entries(expect.counters)) {
-    const actual = snapshot.counters[name as keyof SimSnapshot['counters']];
+    const actual = snapshot.counters[name as keyof SimSnapshot['counters']] ?? 0;
     if (actual !== value) failures.push('counter ' + name + ': ' + actual + ', expected ' + value);
   }
   for (const [branch, presence] of Object.entries(expect.branches)) {
@@ -275,11 +361,47 @@ function check(expect: Expectation, context: CheckContext): string[] {
       failures.push('issue #' + key + ': missing event ' + types[position] + ' (in order) in [' + journal.join(', ') + ']');
     }
   }
-  const gates = state.listEvents().filter((event) => event.type === 'gate.decided');
+  for (const [label, count] of Object.entries(expect.labelled)) {
+    const actual = snapshot.issues.filter((issue) => issue.labels.includes(label)).length;
+    if (actual !== count) failures.push('label ' + label + ': ' + actual + ' issues, expected ' + count);
+  }
+  for (const [name, expected] of Object.entries(expect.lots)) {
+    const lot = state.latestLot(repoId, name);
+    if (expected === null) {
+      if (lot) failures.push('lot ' + name + ': unexpected v' + lot.version);
+      continue;
+    }
+    if (!lot) {
+      failures.push('lot ' + name + ': absent');
+      continue;
+    }
+    if (expected.version !== undefined && lot.version !== expected.version) failures.push('lot ' + name + ': v' + lot.version + ', expected v' + expected.version);
+    if (expected.status !== undefined && lot.status !== expected.status) failures.push('lot ' + name + ': ' + lot.status + ', expected ' + expected.status);
+    if (expected.stories !== undefined && lot.stories.length !== expected.stories) {
+      failures.push('lot ' + name + ': ' + lot.stories.length + ' stories, expected ' + expected.stories);
+    }
+    if (expected.issuesLinked) {
+      const numbers = lot.stories.map((story) => story.issue);
+      if (numbers.some((number) => number === undefined) || new Set(numbers).size !== numbers.length) {
+        failures.push('lot ' + name + ': stories without a distinct issue');
+      }
+      for (const story of lot.stories) {
+        const issue = snapshot.issues.find((item) => item.number === story.issue);
+        const marked = story.action === 'reuse' || story.action === 'steering' || issue?.body.includes('<!-- neon:lot:' + name + ':story:' + story.key + ' -->');
+        if (!issue || !marked) failures.push('lot ' + name + ': ' + story.key + ' does not point at its issue');
+      }
+    }
+  }
+  const gates = state.listEvents().filter((event) => event.type === 'gate.decided' && (event.repoId === undefined || event.repoId === repoId));
   for (const expected of expect.gates) {
     const found = gates.some((event) => event.data.rule === expected.rule && event.data.verdict === expected.verdict
       && (expected.issue === undefined || event.issueNumber === expected.issue));
     if (!found) failures.push('no gate ' + expected.rule + '=' + expected.verdict + (expected.issue ? ' on issue #' + expected.issue : ''));
+  }
+  const started = runs.flatMap((run) => state.listEvents({ runId: run.runId })).filter((event) => event.type === 'step.started');
+  for (const [role, version] of Object.entries(expect.roleVersions)) {
+    const versions = new Set(started.filter((event) => event.data.role === role).map((event) => String(event.data.roleVersion)));
+    if (versions.size !== 1 || !versions.has(version)) failures.push('role ' + role + ': versions [' + [...versions].join(', ') + '], expected ' + version);
   }
   if (expect.paused !== undefined && state.getControl().paused !== expect.paused) failures.push('paused: expected ' + expect.paused);
   if (expect.frozen !== undefined && context.frozen !== expect.frozen) failures.push('frozen: expected ' + expect.frozen);
