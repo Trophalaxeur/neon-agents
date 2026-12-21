@@ -1,0 +1,21 @@
+# Who holds which post. One first name = one person = one post with several skills; the technical role
+# ids stay stable in profiles, events and code, the persona is display metadata (trace, dashboard).
+personas:
+  Josiane:
+    post: Front desk and switchboard
+    skills: [triage]
+  Martine:
+    post: Executive assistant, planning
+    skills: [planner]
+  Jean-Michel:
+    post: Tech lead
+    skills: [proportionality]
+  Gérard:
+    post: In-house IT
+    skills: [dev]
+  Odette:
+    post: Quality control
+    skills: [qa]
+  Marcel:
+    post: Caretaker (controller and guards, code only, never a model)
+    skills: []

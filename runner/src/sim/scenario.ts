@@ -9,7 +9,7 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 import type { Alerts } from '../alerts.js';
 import { GitCandidateWork } from '../candidate.js';
-import type { ControlConfig } from '../config.js';
+import { parseControlConfig, type ControlConfig } from '../config.js';
 import { SimulatedGithub, type SimSnapshot } from '../github-sim.js';
 import { resume } from '../ops.js';
 import { frozenMarker, State, type Run } from '../state.js';
@@ -125,12 +125,12 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   const now = () => time;
   const baseSha = SimulatedGithub.init(simPath, repo, join(fixtures, scenario.seed));
   const gh = new SimulatedGithub(simPath, now);
-  const config: ControlConfig = {
+  const config: ControlConfig = parseControlConfig({
     mode: 'sim', simPath, statePath: join(root, 'state.sqlite3'), spoolPath: join(root, 'spool'),
     workspacePath: join(root, 'workspace'), workerSocket: join(root, 'worker.sock'), pollMs,
     projects: [{ ...repo, baseRef: 'main', policySha: baseSha, issueNumbers: scenario.issueNumbers,
       actorIds: [maintainerId], publish: true }],
-  };
+  });
   mkdirSync(config.spoolPath, { mode: 0o750 });
   mkdirSync(config.workspacePath, { mode: 0o700 });
   const worker = new InProcessWorker(config.spoolPath);

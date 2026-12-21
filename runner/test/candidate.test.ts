@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { GitCandidateWork, checkChanges, type ChangedFile } from '../src/candidate.js';
-import type { Project } from '../src/config.js';
+import { projectSchema, type Project } from '../src/config.js';
 import type { GitHubPort } from '../src/github.js';
 
 const runId = 'c0d29bea-1d3c-4c28-9a7a-f4a4b4823114';
@@ -36,10 +36,10 @@ function fixture(t: TestContext, attributes?: string) {
   command(origin, 'git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org',
     '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Fixture');
   const baseSha = command(origin, 'git', 'rev-parse', 'HEAD');
-  const project: Project = {
+  const project: Project = projectSchema.parse({
     owner: 'Example', name: 'example-app', id: 21, baseRef: 'main', policySha: baseSha,
     issueNumbers: [7], actorIds: [9], publish: true,
-  };
+  });
   const localTransport: Pick<GitHubPort, 'git'> = {
     async git(_repo, args, cwd) {
       if (args[0] === 'fetch') return command(cwd, 'git', 'fetch', origin, args[1]!);

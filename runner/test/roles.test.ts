@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { parseControlConfig, projectSchema, repoContractV2Schema } from '../src/config.js'
+import { parseOutput } from '../src/outputs.js'
+import { checkFiles, intersectPaths, mayWrite, rightsFor } from '../src/policy.js'
+import { buildPrompt, loadRoles, parseRole, resolveRole } from '../src/roles.js'
+import { selectRoute } from '../src/routing.js'
+
+const contract = repoContractV2Schema.parse({
+  schemaVersion: 2,
+  refs: { spec: ['docs/spec.md'], code: ['src/'] },
+  stories: { source: 'markdown' },
+  checks: [
+    { name: 'lint', run: 'bash scripts/lint.sh --strict' },
+    { name: 'test', run: 'node ./test/run.mjs', blocking: true },
+    { name: 'types', run: 'npx tsc --noEmit', blocking: false },
+  ],
+  writePaths: ['src/', 'test/', 'docs/', 'scripts/'],
+})
+
+test('effective rights are profile, contract and operator together, minus what Neon never writes', () => {
+  assert.deepEqual(intersectPaths(['src/', 'docs/'], ['docs/guide/', 'src/', 'README.md']), ['docs/guide/', 'src/'])
+  assert.deepEqual(checkFiles(contract.checks), ['scripts/lint.sh', 'test/run.mjs'])
+
+  const story = rightsFor('story', contract, ['src/', 'docs/', 'test/run.mjs', '.github/'])
+  assert.deepEqual(story.write, ['docs/', 'src/'])
+  assert.ok(mayWrite(story, 'src/cli.ts'))
+  assert.ok(!mayWrite(story, 'test/run.mjs'), 'a check runs this file')
+  assert.ok(!mayWrite(story, 'scripts/lint.sh'), 'outside the operator bound and run by a check')
+  assert.ok(!mayWrite(story, '.github/workflows/ci.yml'))
+  assert.ok(!mayWrite(story, 'src'), 'a directory entry covers its content, not the bare name')
+
+  const prepare = rightsFor('prepare-backlog', contract, ['src/'])
+  assert.deepEqual(prepare.write, [])
+  assert.ok(!mayWrite(prepare, 'src/cli.ts'))
+
+  const wide = rightsFor('fix', { ...contract, writePaths: ['.neon/', 'src/'] }, ['.neon/', 'src/'])
+  assert.deepEqual(wide.write, ['src/'], 'the contract cannot grant itself')
+})
+
+test('the repository contract v2 refuses unsafe paths and duplicate checks', () => {
+  const base = { schemaVersion: 2, refs: { spec: ['docs/spec.md'] }, stories: { source: 'issues', label: 'story' }, writePaths: ['src/'] }
+  assert.ok(repoContractV2Schema.safeParse(base).success)
+  for (const path of ['../etc/passwd', '/etc/passwd', 'src/../x', './src/']) {
+    assert.ok(!repoContractV2Schema.safeParse({ ...base, writePaths: [path] }).success, path)
+  }
+  const twice = { ...base, checks: [{ name: 'lint', run: 'a' }, { name: 'lint', run: 'b' }] }
+  assert.ok(!repoContractV2Schema.safeParse(twice).success)
+  assert.ok(!repoContractV2Schema.safeParse({ ...base, checks: [{ name: 'lint', run: 'a\nrm -rf /' }] }).success)
+})
+
+test('operator projects take lot defaults and keep steering issues apart from POC issues', () => {
+  const project = projectSchema.parse({
+    owner: 'o', name: 'n', id: 1, baseRef: 'main', policySha: 'a'.repeat(40), issueNumbers: [1], actorIds: [17],
+    steeringIssues: [{ number: 40, lot: 'lot-pilote' }],
+  })
+  assert.deepEqual(project.budgets, { issuesPerLot: 3, issuesPer24h: 10, targetsPerLot: 3, prPerStory: 1, fixCycles: 2 })
+  assert.deepEqual(project.writePaths, ['docs/'])
+  const clash = { ...project, steeringIssues: [{ number: 1, lot: 'lot-pilote' }] }
+  assert.ok(!projectSchema.safeParse(clash).success)
+  const sameLot = { ...project, steeringIssues: [{ number: 40, lot: 'a' }, { number: 41, lot: 'a' }] }
+  assert.ok(!projectSchema.safeParse(sameLot).success)
+})
+
+test('built-in roles load with their persona and a project role only adds guidance', () => {
+  const roles = loadRoles()
+  assert.deepEqual([...roles.keys()], ['dev', 'planner', 'proportionality', 'qa', 'triage'])
+  assert.equal(roles.get('triage')!.header.persona, 'Josiane')
+  assert.equal(roles.get('planner')!.header.access, 'read')
+
+  const plain = resolveRole(roles, 'planner')
+  assert.equal(plain.version, 'planner@1.0.0')
+  const extended = resolveRole(roles, 'planner', {
+    text: '---\nname: planner\nversion: 1.1.0\n---\nKeep every story under one CLI command.\n', policySha: 'b'.repeat(40),
+  })
+  assert.equal(extended.version, 'planner@1.0.0+project@1.1.0')
+  assert.equal(extended.header.access, 'read')
+  assert.throws(() => resolveRole(roles, 'planner', {
+    text: '---\nname: planner\nversion: 1.1.0\naccess: write\n---\nWrite.\n', policySha: 'b'.repeat(40),
+  }), /sets only name and version/)
+  assert.throws(() => resolveRole(roles, 'planner', { text: '---\nname: dev\nversion: 1.0.0\n---\nx\n', policySha: 'c'.repeat(40) }),
+    /must be planner/)
+
+  const prompt = buildPrompt(extended, { request: { title: 'Stats' } })
+  assert.match(prompt, /read-only/)
+  assert.match(prompt, /Project guidance \(planner 1\.1\.0\)/)
+  const brief = JSON.parse(prompt.split('\n').at(-1)!)
+  assert.deepEqual(brief, { role: 'planner', roleVersion: 'planner@1.0.0+project@1.1.0', request: { title: 'Stats' } })
+  assert.throws(() => parseRole('no header', 'x'), /YAML header/)
+})
+
+test('routes come from rules: role default, project override, escalation, operator defaults and allowlist', () => {
+  const roles = loadRoles()
+  const triage = roles.get('triage')!
+  const dev = roles.get('dev')!
+  const operator = parseControlConfig({
+    mode: 'live', statePath: '/s', spoolPath: '/p', workspacePath: '/w', workerSocket: '/k', appId: 1, installationId: 2,
+    privateKeyPath: '/key', projects: [{ owner: 'o', name: 'n', id: 1, baseRef: 'main', policySha: 'a'.repeat(40), issueNumbers: [1], actorIds: [1] }],
+    models: { codex: { model: 'gpt-main' } }, allowedModels: { codex: ['gpt-main', 'gpt-fast'] },
+  })
+  assert.deepEqual(selectRoute(triage, { retries: 0 }, operator),
+    { provider: 'codex', model: 'gpt-main', effort: 'low', rule: 'role-default+operator-model' })
+  assert.deepEqual(selectRoute(triage, { retries: 1 }, operator, { model: 'gpt-fast' }),
+    { provider: 'codex', model: 'gpt-fast', effort: 'medium', rule: 'project-override+escalation:retry' })
+  assert.deepEqual(selectRoute(dev, { retries: 0, size: 'L' }, operator, { model: 'gpt-huge' }),
+    { provider: 'codex', model: 'gpt-main', effort: 'high', rule: 'project-override+escalation:size-l+operator-allowlist' })
+  assert.deepEqual(selectRoute(dev, { retries: 0 }, operator, { provider: 'claude', model: 'claude-x' }),
+    { provider: 'claude', model: 'claude-x', effort: undefined, rule: 'project-override' })
+})
+
+test('role outputs are validated by shape; size limits are left to the gates', () => {
+  const story = { key: 'US1', title: 'T', summary: '', criteria: ['c'], deps: [], refs: ['docs/spec.md'], reuse: 0, update: false, size: 'S', introduces: [] }
+  const many = Array.from({ length: 1000 }, (_, index) => ({ ...story, key: 'US' + (index + 1) }))
+  assert.ok(parseOutput('planner@1', { outcome: 'plan', message: 'm', stories: many, justification: 'j' }).ok)
+  assert.ok(!parseOutput('planner@1', { outcome: 'plan', message: 'm', stories: [{ ...story, key: 'X1' }], justification: 'j' }).ok)
+  assert.ok(parseOutput('triage@1', { route: 'needs_input', reason: 'r', refs: [], question: 'Which?' }).ok)
+  assert.ok(!parseOutput('triage@1', { route: 'fix', reason: 'r', refs: [], question: 'Which?' }).ok)
+})

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { checkChanges, type CandidateWork } from '../src/candidate.js';
-import type { ControlConfig } from '../src/config.js';
+import { parseControlConfig, type ControlConfig } from '../src/config.js';
 import {
   GitHubTransportError, type Comment, type GitHubPort, type Pull, type PullDraft,
 } from '../src/github.js';
@@ -150,7 +150,7 @@ class FixtureWorker {
 
 function harness(t: TestContext, fixture = false) {
   const directory = mkdtempSync(join(tmpdir(), 'neon-controller-'));
-  const config: ControlConfig = {
+  const config: ControlConfig = parseControlConfig({
     mode: 'live', statePath: join(directory, 'state.sqlite3'), spoolPath: join(directory, 'spool'),
     workerSocket: join(directory, 'worker.sock'), workspacePath: join(directory, 'workspace'),
     appId: 1, installationId: 2, privateKeyPath: join(directory, 'unused.pem'), pollMs: 5000,
@@ -159,7 +159,7 @@ function harness(t: TestContext, fixture = false) {
       issueNumbers: [issueNumber], actorIds: [operator], publish: true,
       ...(fixture ? { quotaFixtureIssue: issueNumber } : {}),
     }],
-  };
+  });
   let time = Date.parse('2026-01-02T00:00:00Z');
   const now = () => time;
   const advance = (ms = 1000) => { time += ms; };

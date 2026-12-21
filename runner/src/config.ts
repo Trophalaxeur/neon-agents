@@ -6,8 +6,27 @@ const path = z.string().refine(isAbsolute, 'Expected an absolute path');
 const positiveId = z.number().int().positive().safe();
 export const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const modelLabel = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/);
+export const lotName = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
+export const roleName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+export const labelName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:._ -]{0,49}$/);
+/** A repository path: a file, or a directory prefix ending with `/`. Never absolute, never `..`. */
+export const repoPath = z.string().max(200)
+  .regex(/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*(?:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$/)
+  .refine((value) => value.length > 0 && !value.split('/').some((part) => part === '..' || part === '.'), 'Invalid repository path');
+export const profileName = z.enum(['prepare-backlog', 'fix', 'story']);
 
-const projectSchema = z.strictObject({
+const budgetsSchema = z.strictObject({
+  /** Issues created for one lot. */
+  issuesPerLot: z.number().int().min(1).max(50).default(3),
+  /** Issues created for the repository in a rolling 24 hours. */
+  issuesPer24h: z.number().int().min(1).max(200).default(10),
+  /** Created plus updated issues in one lot. */
+  targetsPerLot: z.number().int().min(1).max(50).default(3),
+  prPerStory: z.number().int().min(1).max(3).default(1),
+  fixCycles: z.number().int().min(0).max(5).default(2),
+});
+
+export const projectSchema = z.strictObject({
   owner: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/),
   name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/),
   id: positiveId,
@@ -18,8 +37,19 @@ const projectSchema = z.strictObject({
   actorIds: z.array(positiveId).min(1).max(20),
   publish: z.boolean().default(false),
   quotaFixtureIssue: positiveId.optional(),
+  /** Issues that steer a lot: `/neon start` there prepares the lot, every lot command lives there. */
+  steeringIssues: z.array(z.strictObject({ number: positiveId, lot: lotName })).max(10).default([]),
+  profiles: z.array(profileName).min(1).default(['prepare-backlog', 'fix', 'story']),
+  /** Operator bound on what Neon may write in this repository, intersected with the repository contract. */
+  writePaths: z.array(repoPath).min(1).max(32).default(['docs/']),
+  budgets: budgetsSchema.default(budgetsSchema.parse({})),
 }).refine((project) => project.quotaFixtureIssue === undefined || project.issueNumbers.includes(project.quotaFixtureIssue),
-  'The quota fixture must be an allowlisted issue');
+  'The quota fixture must be an allowlisted issue')
+  .refine((project) => project.steeringIssues.every((item) => !project.issueNumbers.includes(item.number)),
+    'A steering issue cannot also be a POC issue')
+  .refine((project) => new Set(project.steeringIssues.map((item) => item.number)).size === project.steeringIssues.length
+    && new Set(project.steeringIssues.map((item) => item.lot)).size === project.steeringIssues.length,
+  'Steering issues and their lots must be unique');
 
 // sim and hybrid both talk to the simulated GitHub; they differ by the worker image (scripted or real providers).
 const configSchema = z.strictObject({
@@ -39,6 +69,17 @@ const configSchema = z.strictObject({
     codex: z.strictObject({ model: modelLabel.optional(), effort: modelLabel.optional() }).optional(),
     claude: z.strictObject({ model: modelLabel.optional() }).optional(),
   }).optional(),
+  /** Models a role or a project may select; unset allows any. The subscription decides what exists. */
+  allowedModels: z.strictObject({
+    codex: z.array(modelLabel).max(20).optional(),
+    claude: z.array(modelLabel).max(20).optional(),
+  }).optional(),
+  /** Concurrent worker attempts per kind: dev turns write, agent reviews read, project checks run. */
+  workerSlots: z.strictObject({
+    write: z.number().int().min(1).max(2).default(1),
+    read: z.number().int().min(1).max(4).default(1),
+    check: z.number().int().min(1).max(4).default(2),
+  }).default({ write: 1, read: 1, check: 2 }),
   // Uptime Kuma push monitor (the URL holds its token) and msmtp heads-up mails.
   alerts: z.strictObject({
     kumaPushUrl: z.url({ protocol: /^https?$/ }).optional(),
@@ -63,9 +104,52 @@ export const repoContractSchema = z.strictObject({
   verification: z.literal('docs-poc'),
 });
 
+const checkSchema = z.strictObject({
+  name: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+  run: z.string().min(1).max(500).refine((value) => !/[\x00-\x1f]/.test(value), 'One command line'),
+  blocking: z.boolean().default(true),
+});
+
+const routeOverride = z.strictObject({
+  provider: z.enum(['codex', 'claude']).optional(),
+  model: modelLabel.optional(),
+  effort: modelLabel.optional(),
+});
+
+/** `.neon/config.json` v2, read at the approved policy commit: what the agents read, may write and must pass. */
+export const repoContractV2Schema = z.strictObject({
+  schemaVersion: z.literal(2),
+  refs: z.strictObject({
+    spec: z.array(repoPath).min(1).max(20),
+    code: z.array(repoPath).max(20).default([]),
+  }),
+  stories: z.discriminatedUnion('source', [
+    z.strictObject({ source: z.literal('markdown') }),
+    z.strictObject({ source: z.literal('issues'), label: labelName }),
+    z.strictObject({ source: z.literal('bmad'), path: repoPath }),
+  ]),
+  checks: z.array(checkSchema).max(10).default([]),
+  writePaths: z.array(repoPath).min(1).max(32),
+  fixtures: z.array(repoPath).max(20).default([]),
+  /** Project roles under `.neon/roles/<name>/ROLE.md`; each extends the built-in role of the same name. */
+  roles: z.array(roleName).max(10).default([]),
+  /** Stories whose PR waits for the maintainer's merge before Neon merges on its own (M3). */
+  calibration: z.number().int().min(0).max(10).default(3),
+  /** Per-role route, bounded by the operator's allowed models. */
+  models: z.record(roleName, routeOverride).default({}),
+}).refine((contract) => new Set(contract.checks.map((check) => check.name)).size === contract.checks.length,
+  'Check names must be unique');
+
 export type Project = z.infer<typeof projectSchema>;
+export type RepoContractV2 = z.infer<typeof repoContractV2Schema>;
+export type Check = z.infer<typeof checkSchema>;
+export type RouteOverride = z.infer<typeof routeOverride>;
 export type ControlConfig = z.infer<typeof configSchema>;
 
+export function parseControlConfig(input: unknown): ControlConfig {
+  return configSchema.parse(input);
+}
+
 export function loadControlConfig(file: string): ControlConfig {
-  return configSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
+  return parseControlConfig(JSON.parse(readFileSync(file, 'utf8')));
 }
