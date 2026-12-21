@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -108,6 +108,12 @@ test('neon trace and neon admin work from the controller configuration', (t) => 
   const out = join(path, '..', 'run.html');
   neon('trace', 'show', run.runId, '--out', out);
   assert.equal(existsSync(out), true);
+  const site = join(path, '..', 'site');
+  assert.deepEqual(JSON.parse(neon('trace', 'site', '--out', site)), { runs: 1 });
+  const index = readFileSync(join(site, 'index.html'), 'utf8');
+  assert.match(index, new RegExp('href="runs/' + run.runId + '.html"'));
+  assert.match(index, /maintainer-id/);
+  assert.match(readFileSync(join(site, 'runs', run.runId + '.html'), 'utf8'), /href="..\/index.html"/);
 
   assert.deepEqual(JSON.parse(neon('admin', 'pause', '--reason', 'maintenance')), { changed: true });
   assert.equal((JSON.parse(neon('admin', 'status')) as { control: { paused: boolean } }).control.paused, true);

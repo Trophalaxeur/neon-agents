@@ -4,15 +4,19 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { loadControlConfig } from './config.js';
 import { frozenMarker, State } from './state.js';
+import { alertsFrom } from './alerts.js';
 import { renderRunHtml } from './trace/html.js';
 import { listTraces, traceRun } from './trace/projection.js';
+import { writeSite } from './trace/site.js';
 
 const usage = [
   'neon trace list --config <file> [--issue <n>]',
   'neon trace show <run id> --config <file> [--format html|json] [--out <file>]',
+  'neon trace site --config <file> --out <dir>',
   'neon admin status --config <file>',
   'neon admin pause --config <file> --reason <text>',
   'neon admin resume --config <file> --reason <text>',
+  'neon admin alert --config <file> --reason <text>',
 ].join('\n');
 
 function options(argv: string[]) {
@@ -51,6 +55,11 @@ export async function traceCommand(argv: string[]): Promise<void> {
       const output = format === 'html' ? renderRunHtml(trace) : JSON.stringify(trace, null, 2) + '\n';
       if (values.out) writeFileSync(values.out, output, { mode: 0o640 });
       else process.stdout.write(output);
+    } else if (command === 'site') {
+      if (!values.out) throw new Error('Missing --out\n' + usage);
+      const marker = frozenMarker(cfg.statePath);
+      const frozen = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : undefined;
+      print(writeSite(state, values.out, { id: project.id, label: project.owner + '/' + project.name }, frozen));
     } else {
       throw new Error('Unknown trace command\n' + usage);
     }
@@ -73,9 +82,17 @@ export async function adminCommand(argv: string[], now: () => number = Date.now)
     }
     return;
   }
-  if (command !== 'pause' && command !== 'resume') throw new Error('Unknown admin command\n' + usage);
+  if (command !== 'pause' && command !== 'resume' && command !== 'alert') throw new Error('Unknown admin command\n' + usage);
   const reason = values.reason?.trim();
   if (!reason) throw new Error('Missing --reason\n' + usage);
+  if (command === 'alert') {
+    // Called by systemd OnFailure= when a Neon unit fails: the state may be the cause, so it is not opened.
+    const alerts = alertsFrom(cfg.alerts, (event) => process.stderr.write(event + '\n'));
+    await alerts.heartbeat('down', reason);
+    await alerts.mail('failure: ' + reason, reason + '\nSee `journalctl -u neon-controller -u neon-worker` on the Neon host.\n');
+    print({ alerted: true });
+    return;
+  }
   const state = new State(cfg.statePath);
   try {
     if (command === 'pause') {

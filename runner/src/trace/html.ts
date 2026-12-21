@@ -18,19 +18,19 @@ export function duration(ms: number | undefined): string {
   return rest + ' s';
 }
 
-function time(ms: number | undefined): string {
+export function time(ms: number | undefined): string {
   return ms === undefined ? '—' : new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + 'Z';
 }
 
-function e(value: unknown): string {
+export function e(value: unknown): string {
   return escapeHtml(value === undefined || value === null ? '—' : String(value));
 }
 
-function badge(label: string, tone: string): string {
+export function badge(label: string, tone: string): string {
   return '<span class="badge ' + escapeHtml(tone) + '">' + escapeHtml(label) + '</span>';
 }
 
-function tone(state: string | undefined): string {
+export function tone(state: string | undefined): string {
   if (!state) return 'neutral';
   if (['allowed', 'applied', 'verified', 'candidate', 'pr_open', 'closed', 'passed'].includes(state)) return 'ok';
   if (['refused', 'blocked', 'checks_failed', 'candidate_refused'].includes(state)) return 'bad';
@@ -53,7 +53,7 @@ function segmentRole(segment: Segment): string {
   return 'controller';
 }
 
-const style = `
+export const style = `
 :root { color-scheme: light dark; --bg: #fbfbfa; --fg: #1d1f21; --muted: #5d6166; --line: #d9dbde; --card: #ffffff;
   --dev: #2f6fdb; --verifier: #0f8a7e; --controller: #8a5a00; --maintainer: #7a3fc2;
   --ok: #1f7a3a; --bad: #b42318; --warn: #9a6700; --neutral: #5d6166; }
@@ -89,7 +89,7 @@ details summary { cursor: pointer; color: var(--muted); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 `;
 
-export function renderRunHtml(trace: RunTrace): string {
+export function renderRunHtml(trace: RunTrace, options: { backHref?: string } = {}): string {
   const { run } = trace;
   const longest = Math.max(1, ...trace.timeline.map((segment) => segment.durationMs));
   const cardId = (attemptId: string | undefined) => 'step-' + escapeHtml(attemptId ?? '');
@@ -121,8 +121,8 @@ export function renderRunHtml(trace: RunTrace): string {
     + badge(step.outcome ?? 'running', tone(step.outcome)) + (step.partial ? badge('partial duration', 'warn') : '') + '</h3>'
     + '<dl><dt>Step</dt><dd>' + e(step.stepId) + ' <span class="muted mono">' + e(step.attemptId) + '</span></dd>'
     + '<dt>Role version</dt><dd>' + e(step.roleVersion) + '</dd>'
-    + '<dt>Provider / model</dt><dd>' + e(step.provider) + ' · ' + e(step.model) + ' · effort ' + e(step.effort)
-    + (step.routeRule ? ' <span class="muted">(rule ' + e(step.routeRule) + ')</span>' : '') + '</dd>'
+    + '<dt>Provider / model</dt><dd>' + (step.provider ? e(step.provider) + ' · ' + e(step.model) + ' · effort ' + e(step.effort)
+      + (step.routeRule ? ' <span class="muted">(rule ' + e(step.routeRule) + ')</span>' : '') : 'not applicable (deterministic step)') + '</dd>'
     + '<dt>Started</dt><dd class="mono">' + e(time(step.startedAt)) + '</dd>'
     + '<dt>Duration</dt><dd>' + e(duration(step.durationMs)) + '</dd>'
     + '<dt>Usage</dt><dd>' + e(step.usage) + '</dd>'
@@ -151,6 +151,7 @@ export function renderRunHtml(trace: RunTrace): string {
 
   return '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
     + '<title>Neon run ' + e(run.runId.slice(0, 8)) + ' · issue #' + e(run.issueNumber) + '</title><style>' + style + '</style></head><body>'
+    + (options.backHref ? '<p><a href="' + e(options.backHref) + '">← All runs</a></p>' : '')
     + '<header><h1>Issue #' + e(run.issueNumber) + ' · ' + e(run.title) + '</h1>'
     + '<p class="muted">Run <code>' + e(run.runId) + '</code> · profile ' + e(run.profile) + ' · ' + badge(run.status, tone(run.status))
     + ' · generated ' + e(trace.generatedAt) + ' from the local journal (no GitHub or model call)</p></header>'
