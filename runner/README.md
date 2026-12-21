@@ -88,3 +88,48 @@ once, and starts nothing until `neon admin resume`. More than three runs blocked
 trip the circuit breaker, which pauses Neon. `alerts.kumaPushUrl` and `alerts.mail {from, to}` in
 `config.json` enable the alerts; `models.codex {model, effort}` and `models.claude {model}` set the
 provider defaults (Codex 0.179.0 accepts both on `turn/start` and reports `thread/tokenUsage/updated`).
+
+## Lot preparation (M2)
+
+State schema 3 adds the lot statuses of a run (`preparing`, `proposing`, `waiting_approval`), worker slots per kind
+on attempts and the `lots` table (one manifest per lot version). A version 2 state migrates when the controller starts.
+
+**Operator configuration.** `projects` takes up to five entries; one controller polls them all. A project gains:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `steeringIssues` | `[]` | `[{number, lot}]`: `/neon start` there prepares the lot; every lot command lives on that issue. |
+| `issueNumbers` | `[]` | POC issues (one issue, one documentation PR); a project needs these or steering issues. |
+| `profiles` | all | Allowed profiles: `prepare-backlog`, `fix`, `story`. |
+| `writePaths` | `["docs/"]` | Operator bound on writes, intersected with the repository contract. |
+| `budgets` | `3 / 10 / 3 / 1 / 2` | `issuesPerLot`, `issuesPer24h`, `targetsPerLot` (created plus updated), `prPerStory`, `fixCycles`. |
+
+At the top level, `workerSlots {write, read, check}` (default 1 / 1 / 2) caps concurrent attempts per kind, and
+`allowedModels {codex, claude}` bounds what roles and projects may select. `worker.json` takes the same caps as `slots`.
+
+**Repository contract.** `.neon/config.json` with `schemaVersion: 2`, read at `policySha`: `refs {spec, code}`,
+`stories` (`markdown`, `issues` with a label, or `bmad` with a path), `checks [{name, run, blocking}]`, `writePaths`,
+`fixtures`, `roles` (project roles under `.neon/roles/<name>/ROLE.md`), `calibration` and `models` (route per role).
+Neon never writes `.neon/`, `.github/` or a file a check runs (`src/policy.ts`). Checks run with the story graph (M3).
+
+**Roles.** Built-in roles live in `roles/<name>/ROLE.md` (YAML header: version, persona, access, output, model default
+and escalation, timeout) and `roles/personas.yml`. A project role adds guidance only; its version is recorded as
+`planner@1.0.0+project@1.1.0`. Every agent turn runs on a route chosen by rules (`src/routing.ts`: role default,
+project override, escalation on retries, operator defaults and allowlist), journaled as `route.selected`.
+
+**Flow.** `/neon start` by the maintainer on a steering issue queues a run. The `prepare` graph (`src/graphs/prepare.ts`)
+runs triage (Josiane), the planner (Martine), pure plan gates (size, keys, dependencies, reuse, references at the pinned
+commit) and, when a story adds a dependency, service or contract or is large, the proportionality review (Jean-Michel,
+one revision at most). Agents run read-only: checkout mounted read-only, Codex `readOnly` sandbox, Claude without write
+tools, structured output written to `/out` and validated by the controller. The outcome is recorded in one transaction:
+gates, an all-or-nothing reservation in the 24-hour issue budget, the manifest `lot@vN` (hash of the approved fields),
+then outbox effects that create the story issues (label `neon:proposed`, marker `<!-- neon:lot:<lot>:story:<key> -->`)
+or update reused ones, and finally post the preview on the steering issue. The run then waits for approval
+(`/neon execute <lot>@v<N>`, M3). A `fix` or `story` route proposes a one-item lot on the steering issue without creating
+an issue; a missing decision becomes `Q<n>` on the steering issue. A lost acknowledgement is reconciled by listing the
+`neon:proposed` issues of the bot and matching the marker (no Search API).
+
+In simulation, a `neon-sim:` line on the steering issue scripts the roles: `question`, `fix`, `story`, `backlog` (reuse
+and update listed story issues), `flood` (1,000 stories), `bad-ref`, `cycle`, `overbuilt` (triggers a `simplify`),
+`planner-blocked`. Fixtures: `fixtures/shelf/` (Markdown specification and a project planner role) and
+`fixtures/pantry/` (backlog in issues labelled `story`).
