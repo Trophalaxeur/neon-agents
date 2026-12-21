@@ -59,7 +59,8 @@ above; admission after a pause is covered by the scenario `m1-freeze-and-pause` 
   or GitHub call.
 - `neon-dashboard.timer` rewrites `/var/lib/neon/dashboard` every minute (`neon-control`, mode 2750/0640): index plus
   six run reports. Not served yet: Caddy, certificate and access control wait for a decision.
-- `neon admin alert --reason "M1 acceptance test mail"`: msmtp to Gmail SMTP, `250 2.0.0 OK`, `EX_OK` at 11:02:31.
+- `neon admin alert --reason "M1 acceptance test mail"`: msmtp to Gmail SMTP, `250 2.0.0 OK`, `EX_OK` at 11:02:31;
+  received by the admin as "[neon] failure: M1 acceptance test mail".
   The command does not open the state (it is also the `OnFailure=` hook, when the state may be the cause), so it
   leaves no `alert.sent` event; alerts raised by the controller do.
 - Kuma heartbeat: not configured (`vault_kuma_push_neon` absent), so the controller sends no push.
