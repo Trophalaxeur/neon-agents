@@ -60,7 +60,9 @@ Simulated GitHub counters at the end: 4 comment posts, 1 PR, 1 push, 1 label.
 - Rootless Podman keeps one pause process per user, in the mount namespace of the first podman call. Started at boot
   by `neon-worker.service` with `PrivateTmp=yes`, it kept a deleted `/tmp` after the next service restart, and every
   container network (slirp4netns, pasta) then failed under AppArmor ("Failed name lookup - deleted entry"). The worker
-  unit no longer uses `PrivateTmp`; networking checked after a worker restart and after a VM reboot (2026-12-21).
+  unit no longer uses `PrivateTmp`. `ProtectSystem=strict` froze a read-only `/tmp` the same way and broke conmon's
+  console socket (`podman run -t`): the worker unit has no mount sandboxing any more. Interactive and networked
+  containers checked after a worker restart and after a VM reboot (2026-12-21).
 
 ## Pending
 
