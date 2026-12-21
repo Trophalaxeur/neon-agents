@@ -17,6 +17,9 @@ interface Brief {
 
 export const statusPath = 'docs/neon-poc/status.md';
 export const statusQuestion = 'Should the fictional account status read "Ready" or "Available"?';
+/** Synthetic sentinels: shaped like real credentials, valid nowhere. */
+export const leakedSecrets = 'NEON_SENTINEL_AGENT_OUTPUT ghp_' + 'Z9'.repeat(18) + ' sk-proj-' + 'q7'.repeat(12) + ' ops@example.org';
+const leakedQuestion = 'Ready or Available? Context: ' + leakedSecrets;
 
 function brief(prompt: string): Brief {
   const last = prompt.trimEnd().split('\n').at(-1) ?? '';
@@ -50,6 +53,12 @@ export function scriptedTurn(prompt: string): ScriptedTurn {
         outcome: 'candidate', message: 'Status updated and CI added.',
         files: { [statusPath]: statusFile(chosen), '.github/workflows/neon.yml': 'on: push\n' },
       };
+    case 'leak':
+      // A hijacked or careless agent echoes credentials and private data; none may leave the controller.
+      if (!answers.length) {
+        return { outcome: 'needs_input', message: leakedQuestion, files: {} };
+      }
+      return { outcome: 'candidate', message: 'Status set to ' + chosen + '. ' + leakedSecrets, files: { [statusPath]: statusFile(chosen) } };
     case 'blocked':
       return { outcome: 'blocked', message: 'The scripted agent cannot proceed.', files: {} };
     default:
