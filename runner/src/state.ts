@@ -13,6 +13,9 @@ export type RunStatus =
   | 'pr_open'
   | 'blocked'
   | 'closed'
+  | 'preparing'
+  | 'proposing'
+  | 'waiting_approval'
 
 export interface RepoCursor {
   repoId: number
@@ -72,6 +75,42 @@ export interface Attempt {
   outcome?: string
   nextAt?: number
   traceRef?: string
+  /** Worker slot held while the attempt is open, `<kind>:<index>`; a graph thread holds none. */
+  slot?: string
+  /** Graph thread that started this worker call. */
+  parentId?: string
+}
+
+export type SlotKind = 'write' | 'read' | 'check'
+
+export type LotStatus = 'proposing' | 'proposed'
+
+export interface LotStory {
+  key: string
+  title: string
+  summary: string
+  criteria: string[]
+  deps: string[]
+  refs: string[]
+  size: 'S' | 'M' | 'L'
+  introduces: string[]
+  /** `create` gets a new issue; `update` and `reuse` keep an existing one; `steering` is the steering issue itself. */
+  action: 'create' | 'update' | 'reuse' | 'steering'
+  issue?: number
+}
+
+/** A lot manifest: `hash` covers the approved fields of the stories, never the issue numbers. */
+export interface Lot {
+  repoId: number
+  lot: string
+  version: number
+  runId: string
+  status: LotStatus
+  hash: string
+  createdAt: number
+  steeringIssue: number
+  route: 'prepare-backlog' | 'fix' | 'story'
+  stories: LotStory[]
 }
 
 export interface Question {
@@ -183,7 +222,7 @@ export function frozenMarker(statePath: string): string {
 }
 
 const eventSchemaVersion = 1
-const schemaVersion = 2
+const schemaVersion = 3
 
 const migration1 = `
   CREATE TABLE repo_cursors (
@@ -337,6 +376,52 @@ const migration2 = `
   CREATE INDEX budget_window ON budget_reservations (repo_id, kind, reserved_at) WHERE status <> 'released';
 `
 
+// Lot preparation (M2): lot statuses on runs (table rebuild, foreign keys off), worker slots per kind, lots.
+const migration3 = `
+  CREATE TABLE runs_v3 (
+    run_id TEXT PRIMARY KEY NOT NULL,
+    repo_id INTEGER NOT NULL REFERENCES repo_cursors,
+    issue_number INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN (
+      'queued', 'running', 'waiting_input', 'waiting_quota', 'verifying',
+      'publishing', 'pr_open', 'blocked', 'closed',
+      'preparing', 'proposing', 'waiting_approval'
+    )),
+    created_at INTEGER NOT NULL,
+    data TEXT NOT NULL CHECK (json_valid(data) AND json_type(data) = 'object'),
+    UNIQUE (run_id, repo_id, issue_number)
+  ) STRICT;
+  INSERT INTO runs_v3 SELECT run_id, repo_id, issue_number, status, created_at, data FROM runs;
+  DROP TABLE runs;
+  ALTER TABLE runs_v3 RENAME TO runs;
+  CREATE UNIQUE INDEX runs_active_issue ON runs (repo_id, issue_number) WHERE status <> 'closed';
+  CREATE INDEX runs_queue ON runs (status, created_at, run_id);
+
+  ALTER TABLE attempts ADD COLUMN slot TEXT;
+  UPDATE attempts SET
+    slot = CASE json_extract(data, '$.stage') WHEN 'verify' THEN 'check:0' ELSE 'write:0' END,
+    data = json_set(data, '$.slot', CASE json_extract(data, '$.stage') WHEN 'verify' THEN 'check:0' ELSE 'write:0' END)
+  WHERE ended_at IS NULL AND json_extract(data, '$.stage') IN ('dev', 'verify');
+  DROP INDEX attempts_worker_slot;
+  CREATE UNIQUE INDEX attempts_slot ON attempts (slot) WHERE ended_at IS NULL;
+
+  CREATE TABLE lots (
+    repo_id INTEGER NOT NULL REFERENCES repo_cursors,
+    lot TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version > 0),
+    run_id TEXT NOT NULL REFERENCES runs,
+    status TEXT NOT NULL CHECK (status IN ('proposing', 'proposed')),
+    hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    data TEXT NOT NULL CHECK (json_valid(data) AND json_type(data) = 'object'),
+    PRIMARY KEY (repo_id, lot, version)
+  ) STRICT;
+  CREATE INDEX lots_run ON lots (run_id);
+`
+
+/** Schema migrations in order: entry n brings `user_version` n to n + 1. */
+export const stateMigrations: readonly string[] = [migration1, migration2, migration3]
+
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
   if (value !== null && typeof value === 'object') {
@@ -430,13 +515,20 @@ export class State {
         }
         return
       }
-      this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
+      // A table rebuild needs foreign keys off, which SQLite only accepts outside a transaction.
+      this.db.exec('PRAGMA foreign_keys = OFF;')
       this.tx(() => {
-        const version = this.db.prepare('PRAGMA user_version').get()?.user_version
-        if (version === 0) this.db.exec(migration1)
-        if (version === 0 || version === 1) this.db.exec(migration2 + `PRAGMA user_version = ${schemaVersion};`)
-        else if (version !== schemaVersion) throw new Error('Unsupported Neon state schema version')
+        const version = this.db.prepare('PRAGMA user_version').get()?.user_version as number
+        if (!Number.isInteger(version) || version < 0 || version > schemaVersion) {
+          throw new Error('Unsupported Neon state schema version')
+        }
+        if (version === schemaVersion) return
+        for (const migration of stateMigrations.slice(version)) this.db.exec(migration)
+        if (this.db.prepare('PRAGMA foreign_key_check').all().length) throw new Error('Neon state migration broke a foreign key')
+        this.db.exec(`PRAGMA user_version = ${schemaVersion};`)
       })
+      this.db.exec('PRAGMA foreign_keys = ON;')
     } catch (error) {
       this.db.close()
       throw error
@@ -571,19 +663,31 @@ export class State {
   }
 
   addAttempt(attempt: Attempt): void {
-    this.db.prepare('INSERT INTO attempts VALUES (?, ?, ?, ?, ?)').run(
+    this.db.prepare('INSERT INTO attempts VALUES (?, ?, ?, ?, ?, ?)').run(
       attempt.attemptId, attempt.runId, attempt.startedAt, attempt.endedAt ?? null, JSON.stringify(attempt),
+      attempt.slot ?? null,
     )
+  }
+
+  /** First free worker slot of a kind below its cap; claim it with `addAttempt` in the same transaction. */
+  freeSlot(kind: SlotKind, cap: number): string | undefined {
+    const taken = new Set(this.db.prepare(`
+      SELECT slot FROM attempts WHERE ended_at IS NULL AND slot IS NOT NULL
+    `).all().map(row => row.slot as string))
+    for (let index = 0; index < cap; index++) {
+      if (!taken.has(`${kind}:${index}`)) return `${kind}:${index}`
+    }
+    return undefined
   }
 
   saveAttempt(attempt: Attempt): void {
     const result = this.db.prepare(`
       UPDATE attempts SET ended_at = ?, data = ?
-      WHERE attempt_id = ? AND run_id = ? AND started_at = ?
+      WHERE attempt_id = ? AND run_id = ? AND started_at = ? AND slot IS ?
         AND (ended_at IS NULL OR ended_at = ?)
     `).run(
       attempt.endedAt ?? null, JSON.stringify(attempt), attempt.attemptId, attempt.runId,
-      attempt.startedAt, attempt.endedAt ?? null,
+      attempt.startedAt, attempt.slot ?? null, attempt.endedAt ?? null,
     )
     if (result.changes !== 1) throw new Error('Unknown attempt or changed attempt identity')
   }
@@ -839,5 +943,38 @@ export class State {
       UPDATE budget_reservations SET status = ? WHERE repo_id = ? AND kind = ? AND key = ?
     `).run(status, repoId, kind, key)
     if (result.changes !== 1) throw new Error('Unknown budget reservation')
+  }
+
+  addLot(lot: Lot): void {
+    this.db.prepare('INSERT INTO lots VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+      lot.repoId, lot.lot, lot.version, lot.runId, lot.status, lot.hash, lot.createdAt, JSON.stringify(lot),
+    )
+  }
+
+  getLot(repoId: number, lot: string, version: number): Lot | undefined {
+    return document<Lot>(this.db.prepare(`
+      SELECT data FROM lots WHERE repo_id = ? AND lot = ? AND version = ?
+    `).get(repoId, lot, version))
+  }
+
+  latestLot(repoId: number, lot: string): Lot | undefined {
+    return document<Lot>(this.db.prepare(`
+      SELECT data FROM lots WHERE repo_id = ? AND lot = ? ORDER BY version DESC LIMIT 1
+    `).get(repoId, lot))
+  }
+
+  lotOfRun(runId: string): Lot | undefined {
+    return document<Lot>(this.db.prepare(`
+      SELECT data FROM lots WHERE run_id = ? ORDER BY version DESC LIMIT 1
+    `).get(runId))
+  }
+
+  /** Records issue numbers and the status; the approved fields, hence the hash, never change. */
+  saveLot(lot: Lot): void {
+    const result = this.db.prepare(`
+      UPDATE lots SET status = ?, data = ?
+      WHERE repo_id = ? AND lot = ? AND version = ? AND run_id = ? AND hash = ? AND created_at = ?
+    `).run(lot.status, JSON.stringify(lot), lot.repoId, lot.lot, lot.version, lot.runId, lot.hash, lot.createdAt)
+    if (result.changes !== 1) throw new Error('Unknown lot or changed lot identity')
   }
 }

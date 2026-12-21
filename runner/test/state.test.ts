@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { State, type Effect, type InboxItem, type Run } from '../src/state.js'
+import { State, type Effect, type InboxItem, type Lot, type Run } from '../src/state.js'
 
 const initialRun: Run = {
   runId: 'run-1',
@@ -111,7 +111,7 @@ test('an unpublished question buffers its answer and a reconciled publication ad
   }
 })
 
-test('the executor slot is exclusive until the current attempt has ended', () => {
+test('a worker slot is exclusive until the current attempt has ended', () => {
   const state = new State(':memory:')
   try {
     state.initRepo(initialRun.repoId, 1000)
@@ -119,7 +119,7 @@ test('the executor slot is exclusive until the current attempt has ended', () =>
     state.addRun({ ...initialRun, runId: 'run-2', issueNumber: 22 })
     const active = {
       attemptId: 'codex-1', runId: initialRun.runId, stage: 'implementation',
-      provider: 'codex' as const, startedAt: 2500,
+      provider: 'codex' as const, startedAt: 2500, slot: 'write:0',
     }
     const successor = { ...active, attemptId: 'claude-1', provider: 'claude' as const, startedAt: 3500 }
     state.addAttempt(active)
@@ -133,6 +133,55 @@ test('the executor slot is exclusive until the current attempt has ended', () =>
     assert.equal(state.listAttempts(initialRun.runId).filter(attempt => !attempt.endedAt).length, 1)
     state.holdProvider('codex', 4000, 2900)
     assert.equal(state.providerHold('codex')?.until, 5000)
+  } finally {
+    state.close()
+  }
+})
+
+test('worker slots are counted per kind up to their cap; graph threads hold none', () => {
+  const state = new State(':memory:')
+  try {
+    state.initRepo(initialRun.repoId, 1000)
+    state.addRun(initialRun)
+    const attempt = (attemptId: string, slot?: string) => ({ attemptId, runId: initialRun.runId, stage: 'triage', startedAt: 2000, ...(slot ? { slot } : {}) })
+    state.addAttempt(attempt('thread-1'))
+    state.addAttempt(attempt('thread-2'))
+    assert.equal(state.freeSlot('read', 1), 'read:0')
+    state.addAttempt(attempt('read-1', 'read:0'))
+    assert.equal(state.freeSlot('read', 1), undefined)
+    assert.equal(state.freeSlot('write', 1), 'write:0')
+    state.addAttempt(attempt('check-1', 'check:0'))
+    assert.equal(state.freeSlot('check', 2), 'check:1')
+    state.addAttempt(attempt('check-2', 'check:1'))
+    assert.equal(state.freeSlot('check', 2), undefined)
+    assert.throws(() => state.addAttempt(attempt('check-3', 'check:1')), /UNIQUE/)
+    state.saveAttempt({ ...attempt('check-1', 'check:0'), endedAt: 3000, outcome: 'passed' })
+    assert.equal(state.freeSlot('check', 2), 'check:0')
+    assert.throws(() => state.saveAttempt({ ...attempt('check-2'), endedAt: 3000 }), /changed attempt identity/)
+  } finally {
+    state.close()
+  }
+})
+
+test('a lot manifest keeps its identity and approved fields; only issue numbers and status change', () => {
+  const state = new State(':memory:')
+  try {
+    state.initRepo(initialRun.repoId, 1000)
+    state.addRun({ ...initialRun, profile: 'prepare', status: 'proposing' })
+    const lot: Lot = {
+      repoId: initialRun.repoId, lot: 'lot-pilote', version: 1, runId: initialRun.runId, status: 'proposing', hash: 'h1',
+      createdAt: 3000, steeringIssue: 21, route: 'prepare-backlog',
+      stories: [{ key: 'US1', title: 'Stats', summary: 's', criteria: ['c'], deps: [], refs: ['docs/spec.md'], size: 'S', introduces: [], action: 'create' }],
+    }
+    state.addLot(lot)
+    assert.throws(() => state.addLot(lot), /UNIQUE|PRIMARY/)
+    const proposed = { ...lot, status: 'proposed' as const, stories: lot.stories.map((story) => ({ ...story, issue: 43 })) }
+    state.saveLot(proposed)
+    assert.deepEqual(state.getLot(lot.repoId, 'lot-pilote', 1), proposed)
+    assert.deepEqual(state.latestLot(lot.repoId, 'lot-pilote'), proposed)
+    assert.deepEqual(state.lotOfRun(initialRun.runId), proposed)
+    assert.throws(() => state.saveLot({ ...proposed, hash: 'h2' }), /changed lot identity/)
+    assert.equal(state.latestLot(lot.repoId, 'other'), undefined)
   } finally {
     state.close()
   }

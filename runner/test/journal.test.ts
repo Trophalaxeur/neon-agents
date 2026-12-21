@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
 import { escapeHtml, redact, redactValue } from '../src/redact.js'
-import { State, type Run } from '../src/state.js'
+import { State, stateMigrations, type Run } from '../src/state.js'
 
 const run: Run = {
   runId: 'run-1', repoId: 7, issueNumber: 21, profile: 'poc-docs', stage: 'dev', status: 'queued',
@@ -58,12 +58,7 @@ test('the journal refuses updates and deletes, even from another connection', (t
 test('a version 1 state migrates in place and a read-only handle reads it', (t) => {
   const path = database(t)
   const legacy = new DatabaseSync(path)
-  legacy.exec(`
-    CREATE TABLE repo_cursors (repo_id INTEGER PRIMARY KEY, activated_at INTEGER NOT NULL,
-      high_watermark INTEGER NOT NULL CHECK (high_watermark >= activated_at)) STRICT;
-    CREATE TABLE runs (run_id TEXT PRIMARY KEY NOT NULL, repo_id INTEGER NOT NULL REFERENCES repo_cursors,
-      issue_number INTEGER NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL,
-      UNIQUE (run_id, repo_id, issue_number)) STRICT;
+  legacy.exec(stateMigrations.slice(0, 1).join('') + `
     INSERT INTO repo_cursors VALUES (7, 1000, 1000);
     PRAGMA user_version = 1;
   `)
@@ -79,6 +74,36 @@ test('a version 1 state migrates in place and a read-only handle reads it', (t) 
   assert.equal(reader.getRun('run-1')?.issueNumber, 21)
   assert.equal(reader.listEvents({ runId: 'run-1' }).length, 1)
   assert.throws(() => reader.appendEvent({ type: 'run.finished', at: 3000, actor: 'controller', runId: 'run-1' }), /readonly/)
+})
+
+test('a version 2 state migrates to lot statuses, worker slots and lots without losing a reference', (t) => {
+  const path = database(t)
+  const legacy = new DatabaseSync(path)
+  legacy.exec(stateMigrations.slice(0, 2).join('') + `
+    INSERT INTO repo_cursors VALUES (7, 1000, 1000);
+    PRAGMA user_version = 2;
+  `)
+  legacy.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)').run('run-1', 7, 21, 'running', 2000, JSON.stringify({ ...run, status: 'running' }))
+  legacy.prepare('INSERT INTO attempts VALUES (?, ?, ?, ?, ?)').run('a-1', 'run-1', 2100, null,
+    JSON.stringify({ attemptId: 'a-1', runId: 'run-1', stage: 'dev', provider: 'codex', startedAt: 2100 }))
+  legacy.prepare(`INSERT INTO questions (run_id, repo_id, issue_number, ordinal, text, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run('run-1', 7, 21, 1, 'Which date format?', 2050)
+  legacy.prepare('INSERT INTO outbox VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('run-1', 'question-Q1', 'question', '{}', 'done', 1, 2060, 99)
+  legacy.close()
+
+  const state = new State(path)
+  t.after(() => state.close())
+  assert.equal(state.getRun('run-1')?.status, 'running')
+  assert.equal(state.getAttempt('a-1')?.slot, 'write:0')
+  assert.equal(state.freeSlot('write', 1), undefined)
+  assert.equal(state.listQuestions('run-1')[0]?.text, 'Which date format?')
+  assert.equal(state.getEffect('run-1', 'question-Q1')?.remoteId, 99)
+  state.saveRun({ ...state.getRun('run-1')!, status: 'waiting_approval' })
+  assert.throws(() => state.addAttempt({ attemptId: 'a-2', runId: 'missing', stage: 'dev', startedAt: 1 }), /FOREIGN KEY/)
+  const raw = new DatabaseSync(path, { readOnly: true })
+  t.after(() => raw.close())
+  assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 3)
+  assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(), [])
 })
 
 test('redaction runs before the journal and the artifacts are written', (t) => {

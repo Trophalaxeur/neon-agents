@@ -623,7 +623,7 @@ export class Controller {
         ...run, provider: provider ?? run.provider, status: run.stage === 'verify' ? 'verifying' : 'running',
         nextAt: undefined, updatedAt: this.now(),
       });
-      this.state.addAttempt({ attemptId, runId: run.runId, stage: run.stage, provider, startedAt: this.now() });
+      this.state.addAttempt({ attemptId, runId: run.runId, stage: run.stage, provider, startedAt: this.now(), slot: run.stage === 'verify' ? 'check:0' : 'write:0' });
       if (run.status === 'waiting_quota' || run.nextAt !== undefined) {
         this.event('run.resumed', run, { data: { cause: run.status === 'waiting_quota' ? 'quota-available' : 'retry-due' } });
       }
