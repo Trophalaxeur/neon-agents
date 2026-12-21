@@ -57,6 +57,10 @@ Simulated GitHub counters at the end: 4 comment posts, 1 PR, 1 push, 1 label.
 - `nftables.service` is absent in check mode on a fresh VM.
 - The IPv6 sysctl alone left IPv6 on `eth0`: systemd-networkd re-enables it on the links it manages. A netplan
   override (`link-local: []`, `accept-ra: false`) removes every IPv6 address from `eth0`.
+- Rootless Podman keeps one pause process per user, in the mount namespace of the first podman call. Started at boot
+  by `neon-worker.service` with `PrivateTmp=yes`, it kept a deleted `/tmp` after the next service restart, and every
+  container network (slirp4netns, pasta) then failed under AppArmor ("Failed name lookup - deleted entry"). The worker
+  unit no longer uses `PrivateTmp`; networking checked after a worker restart and after a VM reboot (2026-12-21).
 
 ## Pending
 
