@@ -1,4 +1,6 @@
+import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import { redactValue } from './redact.js'
 
 export type Provider = 'codex' | 'claude'
 export type RunStatus =
@@ -101,7 +103,82 @@ export interface ProviderHold {
   until?: number
 }
 
+export type EventType =
+  | 'run.admitted' | 'route.selected' | 'step.started' | 'step.finished' | 'decision.recorded'
+  | 'gate.decided' | 'effect.intent' | 'effect.confirmed' | 'effect.uncertain' | 'effect.blocked'
+  | 'run.waiting' | 'approval.recorded' | 'run.resumed' | 'run.blocked' | 'run.finished'
+  | 'control.paused' | 'control.resumed' | 'alert.sent' | 'hypothesis.recorded'
+
+export interface EventInput {
+  type: EventType
+  at: number
+  /** `controller`, `operator`, `github:<user id>` or `role:<name>`. */
+  actor: string
+  repoId?: number
+  issueNumber?: number
+  runId?: string
+  parentRunId?: string
+  stepId?: string
+  attemptId?: string
+  /** Stable key of the input that caused the event: a replayed input finds its event again. */
+  sourceKey?: string
+  data?: Record<string, unknown>
+}
+
+export interface NeonEvent extends EventInput {
+  id: number
+  eventId: string
+  schemaVersion: number
+  seq: number
+  data: Record<string, unknown>
+}
+
+export interface Control {
+  paused: boolean
+  changedAt: number
+  reason?: string
+  actor?: string
+}
+
+export interface Artifact {
+  artifactId: string
+  runId: string
+  stepId: string
+  attemptId?: string
+  role: string
+  roleVersion: string
+  schema: string
+  contentHash: string
+  createdAt: number
+  content: unknown
+}
+
+export type BudgetStatus = 'reserved' | 'confirmed' | 'uncertain' | 'released'
+
+export interface BudgetRequest {
+  repoId: number
+  kind: string
+  key: string
+  at: number
+  lot?: string
+  runId?: string
+  /** At most `max` active reservations of this kind in the last `ms` for the repository. */
+  window?: { ms: number; max: number }
+  /** At most `max` active reservations of this kind in the lot. */
+  lotMax?: number
+}
+
+export interface BudgetDecision {
+  granted: boolean
+  existing: boolean
+  inWindow: number
+  inLot: number
+}
+
 type Row = Record<string, SQLOutputValue>
+
+const eventSchemaVersion = 1
+const schemaVersion = 2
 
 const migration1 = `
   CREATE TABLE repo_cursors (
@@ -191,6 +268,104 @@ const migration1 = `
   ) STRICT;
 `
 
+// Journal, operator control, typed step outputs and effect budgets (M1).
+const migration2 = `
+  CREATE TABLE events (
+    id INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    schema_version INTEGER NOT NULL,
+    stream TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq > 0),
+    repo_id INTEGER,
+    issue_number INTEGER,
+    run_id TEXT,
+    parent_run_id TEXT,
+    step_id TEXT,
+    attempt_id TEXT,
+    actor TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    source_key TEXT UNIQUE,
+    data TEXT NOT NULL CHECK (json_valid(data) AND json_type(data) = 'object'),
+    UNIQUE (stream, seq)
+  ) STRICT;
+  CREATE INDEX events_run ON events (run_id, seq) WHERE run_id IS NOT NULL;
+  CREATE INDEX events_issue ON events (repo_id, issue_number, id);
+  CREATE TRIGGER events_append_only_update BEFORE UPDATE ON events
+    BEGIN SELECT RAISE(ABORT, 'Neon events are append-only'); END;
+  CREATE TRIGGER events_append_only_delete BEFORE DELETE ON events
+    BEGIN SELECT RAISE(ABORT, 'Neon events are append-only'); END;
+
+  CREATE TABLE control (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    paused INTEGER NOT NULL CHECK (paused IN (0, 1)),
+    changed_at INTEGER NOT NULL,
+    reason TEXT,
+    actor TEXT
+  ) STRICT;
+  INSERT INTO control (id, paused, changed_at) VALUES (1, 0, 0);
+
+  CREATE TABLE artifacts (
+    artifact_id TEXT PRIMARY KEY NOT NULL,
+    run_id TEXT NOT NULL REFERENCES runs,
+    step_id TEXT NOT NULL,
+    attempt_id TEXT,
+    role TEXT NOT NULL,
+    role_version TEXT NOT NULL,
+    schema TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    content TEXT NOT NULL CHECK (json_valid(content))
+  ) STRICT;
+  CREATE INDEX artifacts_run ON artifacts (run_id, created_at, artifact_id);
+
+  CREATE TABLE budget_reservations (
+    repo_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    lot TEXT,
+    run_id TEXT,
+    reserved_at INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('reserved', 'confirmed', 'uncertain', 'released')),
+    PRIMARY KEY (repo_id, kind, key)
+  ) STRICT;
+  CREATE INDEX budget_window ON budget_reservations (repo_id, kind, reserved_at) WHERE status <> 'released';
+`
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
+  if (value !== null && typeof value === 'object') {
+    return '{' + Object.keys(value).sort().map(key =>
+      JSON.stringify(key) + ':' + canonical((value as Record<string, unknown>)[key])).join(',') + '}'
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function optional<T>(value: SQLOutputValue | undefined): T | undefined {
+  return value === null || value === undefined ? undefined : value as T
+}
+
+function eventFromRow(row: Row): NeonEvent {
+  const event: NeonEvent = {
+    id: row.id as number,
+    eventId: row.event_id as string,
+    schemaVersion: row.schema_version as number,
+    seq: row.seq as number,
+    type: row.type as EventType,
+    at: row.at as number,
+    actor: row.actor as string,
+    data: JSON.parse(row.data as string) as Record<string, unknown>,
+  }
+  const fields = {
+    repoId: optional<number>(row.repo_id), issueNumber: optional<number>(row.issue_number),
+    runId: optional<string>(row.run_id), parentRunId: optional<string>(row.parent_run_id),
+    stepId: optional<string>(row.step_id), attemptId: optional<string>(row.attempt_id),
+    sourceKey: optional<string>(row.source_key),
+  }
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined) Object.assign(event, { [key]: value })
+  return event
+}
+
 function document<T>(row: Row | undefined): T | undefined {
   return row && JSON.parse(row.data as string) as T
 }
@@ -239,14 +414,23 @@ export class State {
   private readonly db: DatabaseSync
   private transactionDepth = 0
 
-  constructor(path: string) {
-    this.db = new DatabaseSync(path, { timeout: 5000 })
+  /** A read-only handle never migrates: it serves `neon trace` next to a running controller. */
+  constructor(path: string, options: { readOnly?: boolean } = {}) {
+    this.db = new DatabaseSync(path, { timeout: 5000, readOnly: options.readOnly === true })
     try {
+      if (options.readOnly) {
+        this.db.exec('PRAGMA foreign_keys = ON;')
+        if (this.db.prepare('PRAGMA user_version').get()?.user_version !== schemaVersion) {
+          throw new Error('Neon state is missing or needs a migration by the controller')
+        }
+        return
+      }
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
       this.tx(() => {
-        const row = this.db.prepare('PRAGMA user_version').get()
-        if (row?.user_version === 0) this.db.exec(migration1 + 'PRAGMA user_version = 1;')
-        else if (row?.user_version !== 1) throw new Error('Unsupported Neon state schema version')
+        const version = this.db.prepare('PRAGMA user_version').get()?.user_version
+        if (version === 0) this.db.exec(migration1)
+        if (version === 0 || version === 1) this.db.exec(migration2 + `PRAGMA user_version = ${schemaVersion};`)
+        else if (version !== schemaVersion) throw new Error('Unsupported Neon state schema version')
       })
     } catch (error) {
       this.db.close()
@@ -344,6 +528,12 @@ export class State {
     return this.db.prepare(`
       SELECT data FROM runs ${filter} ORDER BY created_at, run_id
     `).all(...(statuses ?? [])).map(row => document<Run>(row)!)
+  }
+
+  listRunsForIssue(repoId: number, issueNumber: number): Run[] {
+    return this.db.prepare(`
+      SELECT data FROM runs WHERE repo_id = ? AND issue_number = ? ORDER BY created_at, run_id
+    `).all(repoId, issueNumber).map(row => document<Run>(row)!)
   }
 
   addRun(run: Run): void {
@@ -509,5 +699,140 @@ export class State {
     const hold: ProviderHold = { provider, observedAt: row.observed_at as number }
     if (row.until_at !== null) hold.until = row.until_at as number
     return hold
+  }
+
+  /**
+   * Appends one journal event. Data is redacted before it is written. With a source key already
+   * recorded, the existing event is returned and nothing is written: a replayed input is idempotent.
+   */
+  appendEvent(input: EventInput): NeonEvent {
+    return this.tx(() => {
+      if (input.sourceKey !== undefined) {
+        const existing = this.db.prepare('SELECT * FROM events WHERE source_key = ?').get(input.sourceKey)
+        if (existing) return eventFromRow(existing)
+      }
+      const stream = input.runId !== undefined ? 'run:' + input.runId
+        : input.repoId !== undefined ? 'repo:' + input.repoId : 'global'
+      const last = this.db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM events WHERE stream = ?').get(stream)
+      const seq = (last?.seq as number) + 1
+      const data = redactValue(input.data ?? {})
+      const eventId = randomUUID()
+      const result = this.db.prepare(`
+        INSERT INTO events (event_id, schema_version, stream, seq, repo_id, issue_number, run_id, parent_run_id,
+          step_id, attempt_id, actor, at, type, source_key, data)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        eventId, eventSchemaVersion, stream, seq, input.repoId ?? null, input.issueNumber ?? null,
+        input.runId ?? null, input.parentRunId ?? null, input.stepId ?? null, input.attemptId ?? null,
+        input.actor, input.at, input.type, input.sourceKey ?? null, JSON.stringify(data),
+      )
+      return eventFromRow(this.db.prepare('SELECT * FROM events WHERE id = ?').get(result.lastInsertRowid)!)
+    })
+  }
+
+  listEvents(filter: { runId?: string; repoId?: number; issueNumber?: number; runless?: boolean } = {}): NeonEvent[] {
+    const clauses: string[] = []
+    const values: (string | number)[] = []
+    if (filter.runId !== undefined) {
+      clauses.push('run_id = ?')
+      values.push(filter.runId)
+    }
+    if (filter.repoId !== undefined) {
+      clauses.push('repo_id = ?')
+      values.push(filter.repoId)
+    }
+    if (filter.issueNumber !== undefined) {
+      clauses.push('issue_number = ?')
+      values.push(filter.issueNumber)
+    }
+    if (filter.runless) clauses.push('run_id IS NULL')
+    const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : ''
+    return this.db.prepare(`SELECT * FROM events ${where} ORDER BY id`).all(...values).map(eventFromRow)
+  }
+
+  getControl(): Control {
+    const row = this.db.prepare('SELECT * FROM control WHERE id = 1').get()!
+    const control: Control = { paused: row.paused === 1, changedAt: row.changed_at as number }
+    if (row.reason !== null) control.reason = row.reason as string
+    if (row.actor !== null) control.actor = row.actor as string
+    return control
+  }
+
+  /** Changes the operator pause and journals it; returns false when it was already in that state. */
+  setPaused(paused: boolean, at: number, actor: string, reason: string, repoId?: number): boolean {
+    return this.tx(() => {
+      if (this.getControl().paused === paused) return false
+      this.db.prepare('UPDATE control SET paused = ?, changed_at = ?, reason = ?, actor = ? WHERE id = 1')
+        .run(paused ? 1 : 0, at, reason, actor)
+      this.appendEvent({ type: paused ? 'control.paused' : 'control.resumed', at, actor, repoId, data: { reason } })
+      return true
+    })
+  }
+
+  /** Records a typed step output (redacted); a replay of the same content returns the same identifier. */
+  addArtifact(input: Omit<Artifact, 'artifactId' | 'contentHash'>): string {
+    const content = redactValue(input.content)
+    const contentHash = createHash('sha256').update(canonical(content)).digest('hex')
+    const artifactId = [input.runId, input.stepId, input.attemptId ?? '-', input.schema, contentHash.slice(0, 16)].join(':')
+    this.db.prepare(`
+      INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (artifact_id) DO NOTHING
+    `).run(
+      artifactId, input.runId, input.stepId, input.attemptId ?? null, input.role, input.roleVersion,
+      input.schema, contentHash, input.createdAt, JSON.stringify(content),
+    )
+    return artifactId
+  }
+
+  listArtifacts(runId: string): Artifact[] {
+    return this.db.prepare('SELECT * FROM artifacts WHERE run_id = ? ORDER BY created_at, artifact_id').all(runId)
+      .map(row => {
+        const artifact: Artifact = {
+          artifactId: row.artifact_id as string, runId: row.run_id as string, stepId: row.step_id as string,
+          role: row.role as string, roleVersion: row.role_version as string, schema: row.schema as string,
+          contentHash: row.content_hash as string, createdAt: row.created_at as number,
+          content: JSON.parse(row.content as string) as unknown,
+        }
+        if (row.attempt_id !== null) artifact.attemptId = row.attempt_id as string
+        return artifact
+      })
+  }
+
+  /**
+   * Reserves one unit of an effect budget atomically (BEGIN IMMEDIATE serializes every writer, other
+   * processes included). Uncertain effects keep counting; only a release frees the unit.
+   */
+  reserveBudget(request: BudgetRequest): BudgetDecision {
+    return this.tx(() => {
+      const existing = this.db.prepare(`
+        SELECT status FROM budget_reservations WHERE repo_id = ? AND kind = ? AND key = ?
+      `).get(request.repoId, request.kind, request.key)
+      const count = (sql: string, ...values: (string | number)[]) =>
+        this.db.prepare(sql).get(...values)?.total as number
+      const inWindow = request.window ? count(`
+        SELECT count(*) AS total FROM budget_reservations
+        WHERE repo_id = ? AND kind = ? AND status <> 'released' AND reserved_at > ?
+      `, request.repoId, request.kind, request.at - request.window.ms) : 0
+      const inLot = request.lot !== undefined ? count(`
+        SELECT count(*) AS total FROM budget_reservations
+        WHERE repo_id = ? AND kind = ? AND status <> 'released' AND lot = ?
+      `, request.repoId, request.kind, request.lot) : 0
+      if (existing && existing.status !== 'released') return { granted: true, existing: true, inWindow, inLot }
+      const granted = (!request.window || inWindow < request.window.max)
+        && (request.lotMax === undefined || inLot < request.lotMax)
+      if (!granted) return { granted, existing: false, inWindow, inLot }
+      this.db.prepare(`
+        INSERT INTO budget_reservations VALUES (?, ?, ?, ?, ?, ?, 'reserved')
+        ON CONFLICT (repo_id, kind, key) DO UPDATE SET status = 'reserved', reserved_at = excluded.reserved_at
+      `).run(request.repoId, request.kind, request.key, request.lot ?? null, request.runId ?? null, request.at)
+      return { granted, existing: false, inWindow: inWindow + 1, inLot: request.lot !== undefined ? inLot + 1 : 0 }
+    })
+  }
+
+  settleBudget(repoId: number, kind: string, key: string, status: Exclude<BudgetStatus, 'reserved'>): void {
+    const result = this.db.prepare(`
+      UPDATE budget_reservations SET status = ? WHERE repo_id = ? AND kind = ? AND key = ?
+    `).run(status, repoId, kind, key)
+    if (result.changes !== 1) throw new Error('Unknown budget reservation')
   }
 }
