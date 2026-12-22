@@ -58,6 +58,12 @@ export class StoryFlow extends GraphFlow {
       .filter((run) => run.story?.lot === lot.lot && run.story.version === lot.version);
   }
 
+  /** Answers given while the lot was prepared and in its earlier stories count for this one. */
+  protected override answers(run: Run) {
+    const [first] = this.chain(this.requireRun(this.target(run).lot.runId));
+    return this.answered(this.ctx.state.listRunsForIssue(run.repoId, run.issueNumber).filter((item) => item.createdAt >= first!.createdAt));
+  }
+
   /** Stories whose merge is proven and journaled. */
   private mergedKeys(lot: Lot): Set<string> {
     return new Set(this.runsOf(lot).filter((run) => run.journalSha).map((run) => run.story!.key));
@@ -229,7 +235,7 @@ export class StoryFlow extends GraphFlow {
   private redraft(project: Project, lot: Lot, remote: RemoteStories, merged: ReadonlySet<string>, steering: Issue, base: LotBase): void {
     const { state } = this.ctx;
     const prepared = this.requireRun(lot.runId);
-    const run = prepared.status === 'closed' ? this.prepare.newRun(project, steering, base) : prepared;
+    const run = prepared.status === 'closed' ? this.prepare.newRun(project, steering, base, prepared) : prepared;
     const version = state.latestLot(lot.repoId, lot.lot)!.version + 1;
     const amended = amendLot(lot, { version, runId: run.runId, createdAt: this.ctx.now() }, remote, merged);
     if ('refused' in amended) {
@@ -599,8 +605,7 @@ export class StoryFlow extends GraphFlow {
 
   private journal(run: Run, lot: Lot, story: LotStory): string {
     const { state } = this.ctx;
-    const chain: Run[] = [run];
-    for (let id = run.resumedFrom; id; id = chain[0]!.resumedFrom) chain.unshift(this.requireRun(id));
+    const chain = [...this.chain(this.requireRun(lot.runId)), ...this.chain(run)];
     const outcomes = chain.flatMap(({ runId }) => state.listArtifacts(runId)).filter((item) => item.schema === outcomeSchema).map((item) => item.content as StoryOutcome);
     return journalEntry({
       run, lot, story, candidates: outcomes.filter((item) => item.kind === 'candidate'),

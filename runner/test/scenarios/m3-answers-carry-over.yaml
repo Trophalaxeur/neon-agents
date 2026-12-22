@@ -1,0 +1,34 @@
+id: m3-answers-carry-over
+title: An answer given while the lot was prepared reaches every story, also after a new version of the lot; nothing is asked twice
+covers: [P4]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: question\nneon-sim: us1 question\nneon-sim: us2 question" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon answer Q1 Every year. }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - editIssue: { issue: 3, replace: { from: "- [ ] Average pages per book as the specification describes.", to: "- [ ] The average is rounded to the nearest page." } }
+  - merge: { pr: 5, squash: true }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v2 }
+  - settle: true
+  - merge: { pr: 6, squash: true }
+  - settle: true
+expect:
+  lots: { lot-pilote: { version: 2, status: approved, merged: [US1, US2] } }
+  mailed:
+    - Q1 needs your answer
+    - lot-pilote@v1 needs your approval
+    - US1 is ready to merge
+    - lot-pilote@v2 needs your approval
+    - US2 is ready to merge
+    - US3 is ready to merge
+  contents:
+    "neon/integration:.neon/journal/lot-pilote/v1-us1.md": Every year.
+    "neon/integration:.neon/journal/lot-pilote/v2-us2.md": Every year.

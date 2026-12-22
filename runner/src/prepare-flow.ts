@@ -31,7 +31,7 @@ export class PrepareFlow extends GraphFlow {
     super(ctx, { profile: prepareProfile, stage: 'prepare', letter: 'p', working: 'preparing', role: 'prepare-graph', label: 'preparation' });
   }
 
-  /** `previous` is the blocked run this one replaces. */
+  /** `previous` is the run this one replaces: a blocked one, or the one of a lot whose issues changed. */
   newRun(project: Project, issue: Issue, base: LotBase, previous?: Run): Run {
     const steering = this.steering(project, issue.number);
     if (!steering) throw new Error('Not a steering issue');

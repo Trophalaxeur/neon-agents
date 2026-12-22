@@ -242,11 +242,19 @@ export abstract class GraphFlow {
     });
   }
 
-  /** Answered questions of the run and of the blocked runs it replaces, oldest first. */
+  /** The run and the runs it replaces, oldest first. */
+  protected chain(run: Run): Run[] {
+    return [...(run.resumedFrom ? this.chain(this.requireRun(run.resumedFrom)) : []), run];
+  }
+
+  /** What the maintainer already answered, oldest first: every agent turn gets it, so that nothing is asked twice. */
   protected answers(run: Run): { questionId: string; question: string; answer: string }[] {
-    const earlier = run.resumedFrom ? this.answers(this.requireRun(run.resumedFrom)) : [];
-    return earlier.concat(this.ctx.state.listQuestions(run.runId).flatMap(({ questionId, text, answer }) =>
-      answer === undefined ? [] : [{ questionId, question: text, answer }]));
+    return this.answered(this.chain(run));
+  }
+
+  protected answered(runs: Run[]): { questionId: string; question: string; answer: string }[] {
+    return runs.flatMap(({ runId }) => this.ctx.state.listQuestions(runId)).flatMap(({ questionId, text, answer }) =>
+      answer === undefined ? [] : [{ questionId, question: text, answer }]);
   }
 
   /** Ends the thread in the transaction that records its outcome; false when it was recorded before. */
