@@ -1,7 +1,7 @@
 // Scripted stand-in for `codex app-server` in the `scripted` worker image (simulation mode).
 // It speaks the App Server JSON-RPC subset used by providers/codex.ts, so the real adapter runs
 // unchanged; the turn outcome and the edited files come from scriptedTurn().
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { scriptedRole, scriptedTurn } from './script.js';
@@ -13,11 +13,15 @@ function emit(message: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(message) + '\n');
 }
 
-function applyFiles(cwd: string, files: Record<string, string>): void {
+function applyFiles(cwd: string, files: Record<string, string | null>): void {
   const root = resolve(cwd);
   for (const [path, content] of Object.entries(files)) {
     const target = resolve(join(root, path));
     if (!target.startsWith(root + sep)) throw new Error('Scripted path escapes the checkout');
+    if (content === null) {
+      rmSync(target, { force: true });
+      continue;
+    }
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, content);
   }

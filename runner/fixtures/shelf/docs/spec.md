@@ -1,7 +1,7 @@
 # Shelf specification
 
 Shelf keeps a reading list in `shelf.json`: one entry per book with a title, a page count and the date it was
-finished, if any.
+finished, if any. A missing or empty file is an empty reading list.
 
 ## Commands
 

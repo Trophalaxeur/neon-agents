@@ -516,7 +516,7 @@ export class Controller {
   private mailEffect(run: Run, key: string, subject: string, body: string): void {
     const project = this.cfg.projects.find((item) => item.id === run.repoId)!;
     const link = 'https://github.com/' + project.owner + '/' + project.name + '/issues/' + run.issueNumber;
-    this.effect(run, 'mail-' + key, 'mail', { subject: oneLine(subject, 150), body: redact(body).slice(0, 4000) + '\n\n' + link + '\n' });
+    this.effect(run, 'mail-' + key, 'mail', { subject: redact(subject).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 150), body: redact(body).slice(0, 4000) + '\n\n' + link + '\n' });
   }
 
   private block(run: Run, reason: string, rule?: string): void {

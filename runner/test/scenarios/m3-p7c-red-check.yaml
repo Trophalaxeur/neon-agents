@@ -1,0 +1,31 @@
+id: m3-p7c-red-check
+title: A check still red after the allowed corrections publishes nothing; a resumed run knows why, and the lot waits
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 red" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+  - check: { gates: [{ issue: 1, rule: blocked-run, verdict: refused }] }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check:
+      runs: { "1": { status: blocked } }
+      lots: { lot-pilote: { status: approved, merged: [] } }
+      counters: { pushes: 0, pullCreates: 0 }
+      branches: { neon/lot-pilote/v1-us1: absent }
+      commented: { "1": ["Blocking checks still fail after 2 corrections: test"] }
+      paused: false
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+expect:
+  runs: { "1": { status: blocked } }
+  counters: { pushes: 0, pullCreates: 0 }
+  gates: [{ issue: 1, rule: blocked-run, verdict: allowed }]
+  mailed: [lot-pilote@v1 needs your approval, US1 of lot-pilote is blocked, US1 of lot-pilote is blocked]
+  heartbeat: up

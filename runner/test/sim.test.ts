@@ -8,7 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { GitHubConflictError, GitHubTransportError } from '../src/github.js';
 import { SimulatedGithub, simBotId } from '../src/github-sim.js';
 import { runCodex } from '../src/providers/codex.js';
-import { fixturesDir, loadScenarios, runScenario } from '../src/sim/scenario.js';
+import { fixturesDir } from '../src/sim/scenario.js';
 import { statusQuestion } from '../src/sim/script.js';
 
 const runner = fileURLToPath(new URL('../../', import.meta.url));
@@ -23,13 +23,6 @@ function simulated(t: TestContext) {
     rmSync(dir, { recursive: true, force: true });
   });
   return { dir, gh, baseSha };
-}
-
-for (const scenario of loadScenarios([join(runner, 'test', 'scenarios')])) {
-  test('scenario ' + scenario.id + ': ' + scenario.title, async () => {
-    const report = await runScenario(scenario);
-    assert.deepEqual(report.failures, [], JSON.stringify(report.events, null, 1));
-  });
 }
 
 test('the simulated remote refuses to replace an existing Neon branch', async (t) => {

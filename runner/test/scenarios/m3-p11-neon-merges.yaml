@@ -1,0 +1,41 @@
+id: m3-p11-neon-merges
+title: Out of calibration Neon merges each verified story itself; an unchecked human item and a pending decision hold the merge
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us3 oversized" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - editIssue: { issue: 3, replace: { from: "Proposed by Neon", to: "- [ ] 👤 Check the average on my own shelf\n\nProposed by Neon" } }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v2 }
+  - settle: true
+  - check:
+      pulls: { "5": open }
+      gates: [{ issue: 1, rule: calibration, verdict: deferred }]
+      counters: { merges: 0 }
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - settle: true
+  - check:
+      lots: { lot-pilote: { merged: [US1] } }
+      pulls: { "5": merged, "6": open }
+      counters: { merges: 1 }
+      gates: [{ issue: 1, rule: human-item, verdict: deferred }]
+  - editIssue: { issue: 3, replace: { from: "- [ ] 👤", to: "- [x] 👤" } }
+  - settle: true
+  - check:
+      lots: { lot-pilote: { status: approved, merged: [US1, US2] } }
+      pulls: { "6": merged, "7": open }
+      gates: [{ issue: 1, rule: decision-pending, verdict: deferred }]
+  - comment: { issue: 1, author: maintainer, body: /neon answer D1 keep }
+  - settle: true
+expect:
+  lots: { lot-pilote: { version: 2, status: done, merged: [US1, US2, US3] } }
+  counters: { merges: 3, pullCreates: 3 }
+  mainUnchanged: true
+  journal: [.neon/journal/lot-pilote/v2-us1.md, .neon/journal/lot-pilote/v2-us2.md, .neon/journal/lot-pilote/v2-us3.md]
+  contents: { "neon/integration:.neon/journal/lot-pilote/v2-us3.md": merged by Neon }

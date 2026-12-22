@@ -44,7 +44,9 @@ export class InProcessWorker {
           return { ok: true, state: 'running' };
         }
         const turn = scriptedTurn(request.prompt);
-        this.candidates.set(request.runId, Object.entries(turn.files).map(([path, text]) => {
+        this.candidates.set(request.runId, Object.entries(turn.files).flatMap(([path, text]) => {
+          // Only the last turn is kept here, so there is nothing to remove from an earlier one.
+          if (text === null) return [];
           const bytes = Buffer.from(text);
           return { path, content: bytes.toString('base64'), mode: '100644', bytes: bytes.length };
         }));
@@ -75,7 +77,8 @@ export class InProcessWorker {
     const dir = mkdtempSync(join(tmpdir(), 'neon-sim-verify-'));
     try {
       execFileSync('tar', ['--extract', '--file', join(this.spool, runId, 'candidate.tar'), '--directory', dir,
-        '--no-same-owner', '--no-same-permissions']);
+        // Commits carry the virtual clock, ahead of the real one.
+        '--no-same-owner', '--no-same-permissions', '--warning=no-timestamp']);
       const run = spawnSync('/bin/bash', script, {
         cwd: dir, env: { PATH: dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL: 'C' }, encoding: 'utf8', timeout: 60_000,
       });

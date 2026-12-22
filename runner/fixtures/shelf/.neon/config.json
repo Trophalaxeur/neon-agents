@@ -2,7 +2,10 @@
   "schemaVersion": 2,
   "refs": { "spec": ["docs/spec.md"], "code": ["src/"] },
   "stories": { "source": "markdown" },
-  "checks": [{ "name": "test", "run": "node --test test/shelf.test.mjs", "blocking": true }],
+  "checks": [
+    { "name": "lint", "run": "node scripts/lint.mjs" },
+    { "name": "test", "run": "node --test" }
+  ],
   "writePaths": ["src/", "test/", "docs/"],
   "roles": ["planner"]
 }

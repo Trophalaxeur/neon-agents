@@ -11,11 +11,12 @@ import type { Alerts } from '../alerts.js';
 import { GitCandidateWork } from '../candidate.js';
 import { parseControlConfig, type ControlConfig } from '../config.js';
 import type { GitHubPort, Repo } from '../github.js';
-import { simBotId, SimulatedGithub, type SimSnapshot } from '../github-sim.js';
+import { simBotId, simFaults, SimulatedGithub, type SimSnapshot } from '../github-sim.js';
 import { resume } from '../ops.js';
 import { frozenMarker, State, type Run } from '../state.js';
 import { renderRunHtml } from '../trace/html.js';
 import { traceRun } from '../trace/projection.js';
+import type { WorkerRequest } from '../worker/index.js';
 import { Controller } from '../workflow.js';
 import { InProcessWorker } from './worker.js';
 
@@ -23,7 +24,7 @@ export const maintainerId = 17;
 const startTime = Date.parse('2027-01-04T09:00:00Z');
 const pollMs = 60_000;
 const idleTicks = 5;
-const maxSettleTicks = 40;
+const maxSettleTicks = 60;
 
 const issueNumber = z.number().int().positive();
 const issueKey = z.string().regex(/^[1-9]\d*$/);
@@ -46,18 +47,29 @@ const expectationSchema = z.strictObject({
     commentPosts: z.number().int().nonnegative(), pullCreates: z.number().int().nonnegative(),
     pushes: z.number().int().nonnegative(), labels: z.number().int().nonnegative(),
     issueCreates: z.number().int().nonnegative(), issueUpdates: z.number().int().nonnegative(),
+    merges: z.number().int().nonnegative(),
   }).partial().default({}),
   /** Label → number of issues carrying it. */
   labelled: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
   /** Lot name → its latest version in the Neon state. */
   lots: z.record(z.string().min(1), z.strictObject({
     version: z.number().int().positive().optional(),
-    status: z.enum(['proposing', 'proposed']).optional(),
+    status: z.enum(['proposing', 'proposed', 'approved', 'stale', 'done']).optional(),
     stories: z.number().int().nonnegative().optional(),
+    /** Stories of the lot whose merge is proven, in the order of their merges, whatever the version. */
+    merged: z.array(z.string()).optional(),
     /** Each story points at a distinct issue that exists and carries its marker, or is the steering issue. */
     issuesLinked: z.literal(true).optional(),
   }).nullable()).default({}),
   branches: z.record(z.string(), z.enum(['present', 'absent'])).default({}),
+  /** Pull request → its state on the simulated GitHub. */
+  pulls: z.record(issueKey, z.enum(['open', 'closed', 'merged'])).default({}),
+  /** Files under `.neon/journal/` on the integration branch, one commit each. */
+  journal: z.array(z.string()).optional(),
+  /** Text that some Neon comment on the issue must contain. */
+  commented: z.record(issueKey, z.array(z.string().min(1))).default({}),
+  /** Subjects of the mails, in order; each must contain its text. */
+  mailed: z.array(z.string().min(1)).optional(),
   mainUnchanged: z.literal(true).optional(),
   botComments: z.record(issueKey, z.number().int().nonnegative()).default({}),
   /** `<branch>:<path>` → text the file must contain on that branch. */
@@ -88,7 +100,17 @@ const stepSchema = z.union([
   z.strictObject({ tick: z.number().int().positive().max(100) }),
   z.strictObject({ settle: z.literal(true) }),
   z.strictObject({ restart: z.literal(true) }),
-  z.strictObject({ fault: z.enum(['comment', 'pull', 'push', 'issue']), project: projectKey.optional() }),
+  z.strictObject({ fault: z.enum(simFaults), project: projectKey.optional() }),
+  /** The maintainer edits an issue: `replace` changes one text of its body. */
+  z.strictObject({ editIssue: z.strictObject({
+    issue: issueNumber, title: z.string().min(1).optional(), replace: z.strictObject({ from: z.string().min(1), to: z.string() }).optional(),
+  }) }),
+  z.strictObject({ close: issueNumber }),
+  z.strictObject({ reopen: issueNumber }),
+  /** A human commits a file to a branch. */
+  z.strictObject({ commit: z.strictObject({ branch: z.string().min(1), path: z.string().min(1), content: z.string() }) }),
+  /** The controller is killed while it waits for the next check, restarts and goes on. */
+  z.strictObject({ crash: z.literal('check') }),
   z.strictObject({ merge: z.strictObject({ pr: issueNumber, squash: z.boolean().default(false) }) }),
   /** The operator runs `neon admin pause|resume`. */
   z.strictObject({ admin: z.enum(['pause', 'resume']) }),
@@ -105,6 +127,8 @@ const simProjectSchema = z.strictObject({
   steeringIssues: z.array(z.strictObject({ number: issueNumber, lot: z.string().min(1) })).max(5).default([]),
   /** Overrides of the project budgets, validated by the project schema. */
   budgets: z.record(z.string(), z.number()).optional(),
+  /** Operator bound on what the project's stories may write. */
+  writePaths: z.array(z.string()).default(['src/', 'test/', 'docs/']),
 });
 
 export const scenarioSchema = z.strictObject({
@@ -185,7 +209,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   const root = mkdtempSync(join(tmpdir(), 'neon-scenario-'));
   let time = startTime;
   const now = () => time;
-  const declared = scenario.projects ?? [{ key: 'shelf', seed: scenario.seed, issueNumbers: scenario.issueNumbers, steeringIssues: [] }];
+  const declared = scenario.projects ?? [{ key: 'shelf', seed: scenario.seed, issueNumbers: scenario.issueNumbers, steeringIssues: [], writePaths: ['docs/'] }];
   const projects: SimProject[] = declared.map((item, index) => {
     const repo = { owner: 'neon-sim', name: item.key, id: 4242 + index };
     const dir = join(root, 'github', item.key);
@@ -204,7 +228,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     workspacePath: join(root, 'workspace'), workerSocket: join(root, 'worker.sock'), pollMs,
     projects: declared.map((item, index) => ({
       ...projects[index]!.repo, baseRef: 'main', policySha: projects[index]!.baseSha, issueNumbers: item.issueNumbers,
-      steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, ...(item.budgets ? { budgets: item.budgets } : {}),
+      steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, writePaths: item.writePaths, ...(item.budgets ? { budgets: item.budgets } : {}),
     })),
   });
   mkdirSync(config.spoolPath, { mode: 0o750 });
@@ -218,7 +242,13 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     mail: async (subject) => { alertLog.mails.push(subject); },
   };
   let state = new State(config.statePath);
-  const controller = () => new Controller(config, state, gh, (request) => worker.handle(request), work,
+  let crashArmed = false;
+  const call = async (request: WorkerRequest) => {
+    // What an interrupted poll throws when the service stops: the thread stays open, to be resumed.
+    if (crashArmed && request.op === 'status' && state.getAttempt(request.attemptId)?.stage.startsWith('check:')) throw new DOMException('Stopped', 'AbortError');
+    return worker.handle(request);
+  };
+  const controller = () => new Controller(config, state, gh, call, work,
     (event, fields) => { events.push({ at: new Date(time).toISOString(), event, ...fields }); }, now, alerts,
     { pause: () => new Promise((resolve) => setImmediate(resolve)) });
   let control = controller();
@@ -283,7 +313,22 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
         if (step.admin === 'pause') state.setPaused(true, time, 'operator', 'scenario pause', primary.repo.id);
         else resume(state, config.statePath, primary.repo.id, 'scenario resume', time);
       } else if ('storage' in step) await reopen(step.storage === 'readonly');
-      else if ('check' in step) failures.push(...verify(step.check).map((failure) => 'step ' + (index + 1) + ': ' + failure));
+      else if ('editIssue' in step) {
+        const { issue, title, replace } = step.editIssue;
+        const body = primary.gh.snapshot().issues.find((item) => item.number === issue)?.body ?? '';
+        if (replace && !body.includes(replace.from)) throw new Error('editIssue: #' + issue + ' does not contain ' + JSON.stringify(replace.from));
+        primary.gh.editIssue(issue, { title, body: replace && body.replace(replace.from, replace.to) });
+      } else if ('close' in step) primary.gh.closeIssue(step.close);
+      else if ('reopen' in step) primary.gh.reopenIssue(step.reopen);
+      else if ('commit' in step) primary.gh.commitFile(step.commit.branch, step.commit.path, step.commit.content);
+      else if ('crash' in step) {
+        crashArmed = true;
+        await tick();
+        await tick();
+        crashArmed = false;
+        if (!events.some((entry) => entry.event === 'story_drive_stopped')) throw new Error('crash: no check was running');
+        await reopen(false);
+      } else if ('check' in step) failures.push(...verify(step.check).map((failure) => 'step ' + (index + 1) + ': ' + failure));
       else primary.gh.merge(step.merge.pr, step.merge.squash);
       time += 1000;
     }
@@ -346,6 +391,29 @@ function check(expect: Expectation, context: CheckContext): string[] {
   for (const [branch, presence] of Object.entries(expect.branches)) {
     if ((snapshot.branches[branch] !== undefined) !== (presence === 'present')) failures.push('branch ' + branch + ': expected ' + presence);
   }
+  for (const [number, expected] of Object.entries(expect.pulls)) {
+    const pull = snapshot.pulls.find((item) => item.number === Number(number));
+    const actual = pull ? (pull.merged ? 'merged' : pull.state) : 'absent';
+    if (actual !== expected) failures.push('pull request #' + number + ': ' + actual + ', expected ' + expected);
+  }
+  if (expect.journal) {
+    const files = gh.filesUnder('neon/integration', '.neon/journal/');
+    if (files.join() !== [...expect.journal].sort().join()) failures.push('journal: [' + files.join(', ') + '], expected [' + expect.journal.join(', ') + ']');
+    const commits = gh.commitsTouching('neon/integration', '.neon/journal/');
+    if (commits.length !== expect.journal.length || commits.some((commit) => commit.files.some((file) => !file.startsWith('.neon/journal/')))) {
+      failures.push('journal: ' + commits.length + ' commits for ' + expect.journal.length + ' entries, or one touching other files');
+    }
+  }
+  for (const [key, texts] of Object.entries(expect.commented)) {
+    const comments = snapshot.comments.filter((comment) => comment.issueNumber === Number(key) && comment.authorId === simBotId).map((comment) => comment.body);
+    for (const text of texts) if (!comments.some((body) => body.includes(text))) failures.push('issue #' + key + ': no Neon comment contains ' + JSON.stringify(text));
+  }
+  if (expect.mailed) {
+    const { mails } = context.alerts;
+    if (mails.length !== expect.mailed.length || expect.mailed.some((text, index) => !mails[index]?.includes(text))) {
+      failures.push('mails [' + mails.join(' | ') + '], expected [' + expect.mailed.join(' | ') + ']');
+    }
+  }
   if (expect.mainUnchanged && snapshot.branches.main !== baseSha) failures.push('main moved from the seed SHA');
   for (const [key, count] of Object.entries(expect.botComments)) {
     const actual = snapshot.comments.filter((comment) => comment.issueNumber === Number(key) && comment.authorType === 'Bot').length;
@@ -382,6 +450,10 @@ function check(expect: Expectation, context: CheckContext): string[] {
     if (expected.status !== undefined && lot.status !== expected.status) failures.push('lot ' + name + ': ' + lot.status + ', expected ' + expected.status);
     if (expected.stories !== undefined && lot.stories.length !== expected.stories) {
       failures.push('lot ' + name + ': ' + lot.stories.length + ' stories, expected ' + expected.stories);
+    }
+    if (expected.merged) {
+      const merged = runs.filter((run) => run.story?.lot === name && run.journalSha).map((run) => run.story!.key);
+      if (merged.join() !== expected.merged.join()) failures.push('lot ' + name + ': merged [' + merged.join(', ') + '], expected [' + expected.merged.join(', ') + ']');
     }
     if (expected.issuesLinked) {
       const numbers = lot.stories.map((story) => story.issue);

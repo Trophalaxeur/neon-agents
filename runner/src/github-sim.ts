@@ -369,6 +369,17 @@ export class SimulatedGithub implements GitHubPort {
     });
   }
 
+  /** Reopens an issue, or a pull request closed without a merge. */
+  reopenIssue(number: number): void {
+    this.mutate((document) => {
+      const issue = document.issues.find((item) => item.number === number);
+      const pull = document.pulls.find((item) => item.number === number);
+      if (!issue || pull?.merged) throw new Error('Cannot reopen #' + number);
+      issue.state = 'open';
+      if (pull) pull.state = 'open';
+    });
+  }
+
   /** A human commits a file straight to a branch and returns the new head. */
   commitFile(branch: string, path: string, content: string): string {
     return this.withClone(branch, (work) => {
@@ -441,6 +452,19 @@ export class SimulatedGithub implements GitHubPort {
     } catch {
       return null;
     }
+  }
+
+  /** Paths under a directory on a branch, sorted; empty when the branch is absent. */
+  filesUnder(branch: string, directory: string): string[] {
+    if (!this.ref(checkBranch(branch))) return [];
+    return git(this.remote, ['ls-tree', '-r', '--name-only', 'refs/heads/' + branch, '--', directory]).split('\n').filter(Boolean).sort();
+  }
+
+  /** Commits of a branch that touch a directory, each with every file it changes. */
+  commitsTouching(branch: string, directory: string): { sha: string; files: string[] }[] {
+    if (!this.ref(checkBranch(branch))) return [];
+    return git(this.remote, ['rev-list', 'refs/heads/' + branch, '--', directory]).split('\n').filter(Boolean)
+      .map((sha) => ({ sha, files: git(this.remote, ['diff-tree', '-r', '--name-only', '--no-commit-id', sha]).split('\n').filter(Boolean) }));
   }
 
   private addComment(issue: number, authorId: number, authorType: string, body: string): Comment {

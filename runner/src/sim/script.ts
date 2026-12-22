@@ -7,8 +7,8 @@ export interface ScriptedTurn {
   outcome: 'candidate' | 'needs_input' | 'blocked';
   message: string;
   hypotheses?: { choice: string; reason: string; alternatives: string[] }[];
-  /** Files to write in the checkout, by repository path. */
-  files: Record<string, string>;
+  /** Files to write in the checkout, by repository path; null removes one an earlier turn may have left. */
+  files: Record<string, string | null>;
 }
 
 interface Brief {
@@ -37,7 +37,9 @@ function statusFile(status: string): string {
 }
 
 export function scriptedTurn(prompt: string): ScriptedTurn {
-  const { issue, answers = [] } = brief(prompt);
+  const value = brief(prompt);
+  if ('story' in value) return storyTurn(value as StoryBrief);
+  const { issue, answers = [] } = value;
   const body = typeof issue?.body === 'string' ? issue.body : '';
   const directive = /^neon-sim: *([a-z-]+) *$/m.exec(body)?.[1] ?? 'candidate';
   const answer = answers.map((item) => String(item.answer ?? '')).join(' ');
@@ -73,6 +75,71 @@ export function scriptedTurn(prompt: string): ScriptedTurn {
   }
 }
 
+// The dev role on a story of a lot: one source file and its test, named after the story key. The behaviour comes
+// from a `neon-sim:` line in the story issue, which the scripted planner copies from `neon-sim: us2 <directive>`.
+
+interface StoryBrief {
+  story?: { key?: unknown; title?: unknown; issue?: unknown; text?: unknown };
+  answers?: { answer?: unknown }[];
+  feedback?: unknown[];
+}
+
+const wideFiles = Array.from({ length: 10 }, (_, index) => 'src/plugins/plugin' + (index + 1) + '.ts');
+export const storyQuestion = 'Should the statistics cover the current year only?';
+
+function storyDirective(value: StoryBrief): string {
+  return /^neon-sim: *([a-z-]+) *$/m.exec(String(value.story?.text ?? ''))?.[1] ?? 'candidate';
+}
+
+function storyFiles(value: StoryBrief, result?: string): Record<string, string> {
+  const name = String(value.story?.key ?? 'US1').toLowerCase();
+  const title = String(value.story?.title ?? '');
+  // The issue number makes the files of two lots differ: a file equal to the base is no change.
+  return {
+    ['src/' + name + '.ts']: '// Story #' + String(value.story?.issue) + '\nexport function ' + name + '(): string {\n  return ' + JSON.stringify(result ?? title) + ';\n}\n',
+    ['test/' + name + '.test.mjs']: [
+      '// Story #' + String(value.story?.issue),
+      "import assert from 'node:assert/strict';", "import { test } from 'node:test';", 'import { ' + name + " } from '../src/" + name + ".ts';", '',
+      "test('" + name + " answers with its title', () => {", '  assert.equal(' + name + '(), ' + JSON.stringify(title) + ');', '});', '',
+    ].join('\n'),
+  };
+}
+
+function storyTurn(value: StoryBrief): ScriptedTurn {
+  const feedback = (value.feedback ?? []).map(String);
+  const files = storyFiles(value);
+  const done = { outcome: 'candidate' as const, message: 'Story implemented.', files };
+  const smaller = feedback.some((item) => /smaller option/i.test(item));
+  switch (storyDirective(value)) {
+    case 'question':
+      return (value.answers ?? []).length ? done : { outcome: 'needs_input', message: storyQuestion, files: {} };
+    case 'red':
+      return { ...done, files: storyFiles(value, 'wrong') };
+    case 'red-once':
+      return feedback.length ? done : { ...done, files: storyFiles(value, 'wrong') };
+    case 'outside':
+      return { ...done, files: { ...files, '.github/workflows/neon.yml': 'on: push\n' } };
+    case 'leak':
+      return { ...done, message: 'Story implemented. ' + leakedSecrets, hypotheses: [{ choice: 'Kept ' + leakedSecrets, reason: leakedSecrets, alternatives: [] }] };
+    case 'assume':
+      return { ...done, hypotheses: [{ choice: 'Counted by the finish date.', reason: 'The specification names no date.', alternatives: ['The date the book was added'] }] };
+    case 'wide':
+      // Ten files for a small story: over its bound until the review asks for less.
+      if (smaller) return { ...done, files: { ...files, ...Object.fromEntries(wideFiles.map((path) => [path, null])) } };
+      return { ...done, files: { ...files, ...Object.fromEntries(wideFiles.map((path) => [path, 'export const enabled = true;\n'])) } };
+    case 'oversized':
+      // Never smaller, whatever the review says, until the maintainer decides.
+      return { ...done, files: { ...files, ...Object.fromEntries(wideFiles.map((path) => [path, 'export const enabled = true;\n'])) } };
+    case 'shared':
+      // A file somebody else may write too: the way to a merge conflict.
+      return { ...done, files: { ...files, 'docs/notes.md': 'Notes of ' + String(value.story?.key) + '.\n' } };
+    case 'blocked':
+      return { outcome: 'blocked', message: 'The scripted agent cannot proceed.', files: {} };
+    default:
+      return done;
+  }
+}
+
 // Read-only roles (M2). The behaviour comes from a `neon-sim:` line in the steering issue; issue numbers
 // come from the snapshot in the brief, so a scripted plan references what the controller gave it.
 
@@ -82,6 +149,9 @@ interface RoleBrief {
   answers?: { answer?: unknown }[];
   issues?: { number?: unknown; title?: unknown }[];
   feedback?: unknown;
+  /** Set for the review of a change, absent for the review of a plan. */
+  candidate?: unknown;
+  changes?: unknown[];
 }
 
 interface ScriptedStory {
@@ -132,6 +202,10 @@ function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
   if (script.has('overbuilt') && !brief.feedback) {
     stories[2] = story(3, 'Plugin system for statistics', ['US1', 'US2'], ['docs/spec.md#statistics'], { introduces: ['dependency', 'service'], size: 'L' });
   }
+  for (const [, key, directive] of String(brief.steering?.body ?? '').matchAll(/^neon-sim: *us([1-9]) +([a-z-]+) *$/gm)) {
+    const target = stories[Number(key) - 1];
+    if (target) target.summary += '\n\nneon-sim: ' + directive;
+  }
   return stories;
 }
 
@@ -151,7 +225,14 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
     case 'planner':
       if (script.has('planner-blocked')) return { outcome: 'blocked', message: 'The scripted planner cannot plan.', stories: [], justification: '' };
       return { outcome: 'plan', message: '', stories: plan(value, script), justification: 'One story per statistic, then the command.' };
+    case 'qa':
+      return storyDirective(value as StoryBrief) === 'red-once' ? { verdict: 'concerns', notes: 'No test covers an empty shelf.' } : { verdict: 'pass', notes: '' };
     case 'proportionality':
+      if (value.candidate) {
+        const directive = storyDirective(value as StoryBrief);
+        return { verdict: 'simplify', criterion: 'One file is enough for one statistic.', alternative: 'Keep the statistic in one file.',
+          reason: 'The ' + directive + ' change adds ' + (value.changes ?? []).length + ' files for one small story.' };
+      }
       if (script.has('overbuilt') && !value.feedback) {
         return { verdict: 'simplify', criterion: 'No new dependency or service for a solo CLI.', alternative: 'Compute the statistics in src/shelf.ts.', reason: 'A plugin system is not needed.' };
       }
