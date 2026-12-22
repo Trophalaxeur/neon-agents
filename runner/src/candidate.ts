@@ -383,9 +383,9 @@ export class GitCandidateWork implements CandidateWork {
     repoPath.parse(entry.path.replace(/^\./, ''));
     if (!entry.path.startsWith(journalDir)) throw new Error('A journal entry lives under ' + journalDir);
     await this.fetch(project, local, head);
+    // One entry per story: it is there already after a lost acknowledgement, or once an older state was restored.
+    if (git(local, ['ls-tree', head, '--', entry.path]).length) return head;
     const blob = git(local, ['hash-object', '-w', '--stdin'], entry.content).toString().trim();
-    // A lost acknowledgement leaves the entry on the branch: the same content there is the same entry.
-    if (git(local, ['ls-tree', head, '--', entry.path]).toString().startsWith('100644 blob ' + blob + '\t')) return head;
     const index = { GIT_INDEX_FILE: join(local, '.git', 'neon-journal-' + randomUUID()) };
     try {
       git(local, ['read-tree', head], undefined, index);

@@ -82,6 +82,7 @@ All operator commands take `--config /etc/neon/config.json` and run as `neon-con
 | `neon admin pause --reason <text>` | No new run and no new effect; effects already sent are reconciled; commands posted meanwhile are read on resume. |
 | `neon admin resume --reason <text>` | Lifts the pause and a freeze, after journaling the resume. |
 | `neon admin alert --reason <text>` | Kuma `down` and a mail; used by the `OnFailure=` unit. |
+| `neon admin backup --out <dir> [--keep <n>]` | Checked copy of the state beside the running controller, one file each; keeps the latest `n` (48). |
 
 A failed state write freezes the controller: it writes `<statePath>.frozen`, pushes Kuma `down`, mails
 once, and starts nothing until `neon admin resume`. More than three runs blocked since the last resume
@@ -172,6 +173,11 @@ on `neon/integration` and the journal commit (`.neon/journal/<lot>/v<N>-us<n>.md
 **Promotion.** `main` only moves by `/neon promote`. The command is recorded, then carried out: when GitHub's answer is
 lost, the next pass finds the commit on `main` and confirms instead of writing again. The story issues close when their
 commits (`Closes #<n>`) reach `main`.
+
+**Older state.** After a restored backup, GitHub is ahead of the state. Issues, comments and pull requests are found
+again by their markers. Before a story starts, Neon looks for its pull request: a merged one is adopted (no journal
+entry is written for it), an open one it does not know blocks the run until the maintainer merges or closes it and
+replies `/neon resume`, and a branch already in use is left alone for the next name (`-2`).
 
 **When it stops.** A blocked run says why on the steering issue and by mail. Red checks on `neon/integration` that a story
 could not repair, or more than three blocked runs, pause Neon.

@@ -1,13 +1,14 @@
 // Scenario runner for `neon sim run`: a real Controller, State and GitCandidateWork against the simulated
 // GitHub and the in-process worker, on a virtual clock. Steps are human actions and controller ticks;
 // expectations are checked on the final simulated GitHub and on the Neon state.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import type { Alerts } from '../alerts.js';
+import { backupState } from '../backup.js';
 import { GitCandidateWork } from '../candidate.js';
 import { parseControlConfig, type ControlConfig } from '../config.js';
 import type { GitHubPort, Repo } from '../github.js';
@@ -114,6 +115,8 @@ const stepSchema = z.union([
   z.strictObject({ reopen: issueNumber }),
   /** A human commits a file to a branch. */
   z.strictObject({ commit: z.strictObject({ branch: z.string().min(1), path: z.string().min(1), content: z.string() }) }),
+  /** The state is copied while the controller runs, or a stopped controller starts again on the last copy. */
+  z.strictObject({ state: z.enum(['backup', 'restore']) }),
   /** The controller is killed while it waits for the next check, restarts and goes on. */
   z.strictObject({ crash: z.literal('check') }),
   z.strictObject({ merge: z.strictObject({ pr: issueNumber, squash: z.boolean().default(false) }) }),
@@ -267,6 +270,18 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     control = controller();
   };
 
+  let copy: string | undefined;
+  /** As an operator does it: the controller is stopped, the copy replaces the state and its write-ahead files. */
+  const restore = async () => {
+    if (!copy) throw new Error('state: nothing was copied yet');
+    await control.settle();
+    state.close();
+    for (const suffix of ['', '-wal', '-shm']) rmSync(config.statePath + suffix, { force: true });
+    copyFileSync(copy, config.statePath);
+    state = new State(config.statePath);
+    control = controller();
+  };
+
   const tick = async () => {
     try {
       await control.tick();
@@ -326,6 +341,10 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
         if (step.admin === 'pause') state.setPaused(true, time, 'operator', 'scenario pause', primary.repo.id);
         else resume(state, config.statePath, primary.repo.id, 'scenario resume', time);
       } else if ('storage' in step) await reopen(step.storage === 'readonly');
+      else if ('state' in step) {
+        if (step.state === 'backup') copy = (await backupState(config.statePath, join(root, 'backups'), 1, time)).file;
+        else await restore();
+      }
       else if ('editIssue' in step) {
         const { issue, title, replace } = step.editIssue;
         const body = primary.gh.snapshot().issues.find((item) => item.number === issue)?.body ?? '';

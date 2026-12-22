@@ -2,6 +2,7 @@
 // `neon admin` changes the operator pause and clears a freeze. Neither calls GitHub or a provider.
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { backupState } from './backup.js';
 import { loadControlConfig } from './config.js';
 import { frozenMarker, State } from './state.js';
 import { alertsFrom } from './alerts.js';
@@ -17,12 +18,14 @@ const usage = [
   'neon admin pause --config <file> --reason <text>',
   'neon admin resume --config <file> --reason <text>',
   'neon admin alert --config <file> --reason <text>',
+  'neon admin backup --config <file> --out <dir> [--keep <n>]',
 ].join('\n');
 
 function options(argv: string[]) {
   return parseArgs({
     args: argv, allowPositionals: true,
-    options: { config: { type: 'string' }, issue: { type: 'string' }, format: { type: 'string' }, out: { type: 'string' }, reason: { type: 'string' } },
+    options: { config: { type: 'string' }, issue: { type: 'string' }, format: { type: 'string' }, out: { type: 'string' }, reason: { type: 'string' },
+      keep: { type: 'string' } },
   });
 }
 
@@ -80,6 +83,12 @@ export async function adminCommand(argv: string[], now: () => number = Date.now)
     } finally {
       state.close();
     }
+    return;
+  }
+  if (command === 'backup') {
+    const keep = Number(values.keep ?? 48);
+    if (!values.out || !Number.isSafeInteger(keep) || keep < 1) throw new Error('backup needs --out, and --keep must be a positive integer\n' + usage);
+    print(await backupState(cfg.statePath, values.out, keep, now()));
     return;
   }
   if (command !== 'pause' && command !== 'resume' && command !== 'alert') throw new Error('Unknown admin command\n' + usage);

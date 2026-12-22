@@ -8,7 +8,7 @@ import { GraphFlow, lotBase, plainText, type FlowContext, type LotBase } from '.
 import {
   buildStoryGraph, runStory, threadStatus, type CheckResult, type DevInput, type DevResult, type StoryBrief, type StoryOutcome, type StoryPorts,
 } from './graphs/story.js';
-import { GitHubRateLimitError, GitHubTransportError, integrationBranch, type Issue, type PullState } from './github.js';
+import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError, integrationBranch, type Issue, type PullState } from './github.js';
 import {
   approvalGate, decisionGate, mergeGate, openHumanItems, promotionGate, steeringGate, type GateDecision,
 } from './guards.js';
@@ -18,12 +18,14 @@ import { reviewRules, rightsFor, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import type { Attempt, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
-  decisionBody, journalEntry, journalPath, lotDoneBody, lotLabel, reviewDecision, reviewOptions, storyBranch, storyMerge,
+  decisionBody, journalEntry, journalPath, lotDoneBody, lotLabel, reviewDecision, reviewOptions, storyBranch, storyMerge, storyPull,
 } from './story.js';
 
 export const storyProfile = 'story';
 /** Refusals by GitHub of a merge every gate allowed (405, 409) before the run is blocked. */
 const maxMergeRefusals = 3;
+/** Branch names a story may go through (`checkWorkBranch` accepts no more). */
+const maxStoryBranches = 9;
 /** Final answers of GitHub to a promotion: missing right or protected branch, unknown commit, not a fast-forward. */
 const promotionRefusals = [403, 404, 409, 422];
 const outcomeSchema = 'story-outcome@1';
@@ -246,7 +248,9 @@ export class StoryFlow extends GraphFlow {
       });
       return;
     }
-    if (run.blockedBy === 'effect' && run.blockedFrom) {
+    // Somebody else's commit on the branch of the story: sending the push again cannot work, a new run looks into it.
+    const remote = run.story && run.blockedBy === 'effect' && !run.publishedSha ? await gh.branchSha(project, run.branch) : null;
+    if (run.blockedBy === 'effect' && run.blockedFrom && (remote === null || remote === run.verifiedSha)) {
       const { status, stage } = run.blockedFrom;
       state.tx(() => {
         this.judge(item, 'resume', allowed('blocked-effect', 'The blocked effects are sent again.'), save);
@@ -331,16 +335,54 @@ export class StoryFlow extends GraphFlow {
       }
       const from = await lotBase(gh, project);
       const baseSha = from.ref === integrationBranch ? from.sha : await gh.ensureIntegration(project, from.sha);
+      const run = this.newRun(project, lot, story, issue, baseSha);
+      const unknown = run.publishedSha ? undefined : await this.unknownPull(project, run, lot, story);
+      const { mergeSha } = unknown ?? {};
+      const adopted = mergeSha !== undefined && await gh.contains(project, baseSha, mergeSha);
       state.tx(() => {
-        const run = this.newRun(project, lot, story, issue, baseSha);
         state.addRun(run);
         this.ctx.event('run.admitted', run, { data: {
           profile: run.profile, promptVersion: run.promptVersion, lot: lotLabel(lot), story: story.key, issue: story.issue, baseSha,
           baseProven: this.proven(run), contract: run.specificationsRef, resumedFrom: run.resumedFrom,
         } });
         if (from.ref !== integrationBranch) this.ctx.event('decision.recorded', run, { data: { decision: 'create-integration', reason: 'first story of the project', sha: baseSha } });
+        if (!unknown) return;
+        const name = 'Pull request #' + unknown.number + ' of ' + story.key;
+        if (!adopted) {
+          this.ctx.block(run, name + (unknown.merged ? ' is merged, but its commit is not on ' + integrationBranch + '.'
+            : ' is open, but this state does not know it: an older copy of it was probably restored. Merge the pull request yourself or close it, then reply `/neon resume`.'), 'pr-unknown');
+          return;
+        }
+        const closed: Run = { ...run, status: 'closed', stage: 'merge', prNumber: unknown.number, verifiedSha: unknown.headSha, mergeSha, journalSha: baseSha };
+        state.saveRun(closed);
+        this.ctx.gate({ gate: 'merge', rule: 'merge-proof', verdict: 'allowed', reason: name + ' was already merged on ' + integrationBranch + '.', target: 'branch:' + integrationBranch }, closed,
+          { data: { pr: unknown.number, mergeSha } });
+        this.ctx.event('run.finished', closed, { data: { status: 'closed', reason: 'adopted', pr: unknown.number, mergeSha } });
+        this.finishLot(project, closed, lot, baseSha);
       });
     }
+  }
+
+  /**
+   * GitHub may hold work of this story that the state does not know, once an older copy of the state was restored.
+   * Returns its merged or open pull request; otherwise the run takes the first branch name that nothing uses.
+   */
+  private async unknownPull(project: Project, run: Run, lot: Lot, story: LotStory): Promise<PullState | undefined> {
+    const { gh } = this.ctx;
+    for (let ordinal = (run.pulls ?? 0) + 1; ordinal <= maxStoryBranches; ordinal++) {
+      run.branch = storyBranch(lot.lot, lot.version, story.key, ordinal);
+      if (ordinal > 1) run.pulls = ordinal - 1;
+      try {
+        const found = await gh.getOrOpenPull(project, storyPull(run, lot, story), false);
+        const pull = found && await gh.pull(project, found.number);
+        if (pull && (pull.merged || pull.state === 'open')) return pull;
+        if (!pull && !await gh.branchSha(project, run.branch)) return undefined;
+      } catch (error) {
+        // A pull request Neon did not write uses this branch: it is not ours to touch.
+        if (!(error instanceof GitHubConflictError)) throw error;
+      }
+    }
+    return undefined;
   }
 
   private newRun(project: Project, lot: Lot, story: LotStory, issue: Issue, baseSha: string): Run {
@@ -651,13 +693,18 @@ export class StoryFlow extends GraphFlow {
       const closed: Run = { ...proven, status: 'closed', journalSha, integrationProven, updatedAt: this.ctx.now() };
       state.saveRun(closed);
       this.ctx.event('run.finished', closed, { data: { status: 'closed', reason: 'merged', pr: pull.number, mergeSha: pull.mergeSha, journalSha, integrationProven } });
-      const merged = this.mergedKeys(lot);
-      if (!lot.stories.every((item) => merged.has(item.key))) return;
-      state.saveLot({ ...lot, status: 'done' });
-      const body = lotDoneBody(lot, this.runsOf(lot), project.baseRef, journalSha);
-      this.ctx.effect(closed, 'lot-done', 'comment', { body });
-      this.ctx.mail(closed, 'lot-done', lotLabel(lot) + ' is done', body);
+      this.finishLot(project, closed, lot, journalSha);
     });
+  }
+
+  /** Closes the lot after its last story; `head` is the integration commit that holds it. Called in a transaction. */
+  private finishLot(project: Project, run: Run, lot: Lot, head: string): void {
+    const merged = this.mergedKeys(lot);
+    if (!lot.stories.every((item) => merged.has(item.key))) return;
+    this.ctx.state.saveLot({ ...lot, status: 'done' });
+    const body = lotDoneBody(lot, this.runsOf(lot), project.baseRef, head);
+    this.ctx.effect(run, 'lot-done', 'comment', { body });
+    this.ctx.mail(run, 'lot-done', lotLabel(lot) + ' is done', body);
   }
 
   private journal(run: Run, lot: Lot, story: LotStory): string {
