@@ -68,7 +68,7 @@ const configSchema = z.strictObject({
   pollMs: z.number().int().min(5000).max(300000).default(45000),
   projects: z.array(projectSchema).min(1).max(5)
     .refine((projects) => new Set(projects.map((project) => project.id)).size === projects.length, 'Project ids must be unique'),
-  // Model and reasoning effort per provider; unset keeps the provider's default (per-role routing comes with M2).
+  // Model and reasoning effort per provider; used where a role's route leaves them unset; unset here too keeps the provider's default.
   models: z.strictObject({
     codex: z.strictObject({ model: modelLabel.optional(), effort: modelLabel.optional() }).optional(),
     claude: z.strictObject({ model: modelLabel.optional() }).optional(),

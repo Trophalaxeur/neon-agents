@@ -10,7 +10,7 @@ const usage = [
   'neon sim issue --dir <dir> --title <title> --body <body>',
   'neon sim comment --dir <dir> --issue <n> --author <user id> --body <body>',
   'neon sim merge --dir <dir> --pr <n> [--squash]',
-  'neon sim fault --dir <dir> --kind comment|pull|push',
+  'neon sim fault --dir <dir> --kind comment|pull|push|issue',
   'neon sim show --dir <dir>',
   'neon sim run [scenario.yaml|directory ...] [--verbose]',
 ].join('\n');
@@ -75,7 +75,7 @@ export async function simCommand(argv: string[]): Promise<void> {
         break;
       case 'fault': {
         const kind = required(values.kind, 'kind');
-        if (kind !== 'comment' && kind !== 'pull' && kind !== 'push') throw new Error('--kind must be comment, pull or push');
+        if (kind !== 'comment' && kind !== 'pull' && kind !== 'push' && kind !== 'issue') throw new Error('--kind must be comment, pull, push or issue');
         gh.armFault(kind satisfies SimFault);
         print({ armed: kind });
         break;

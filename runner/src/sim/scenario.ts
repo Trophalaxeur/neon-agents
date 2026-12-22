@@ -11,7 +11,7 @@ import type { Alerts } from '../alerts.js';
 import { GitCandidateWork } from '../candidate.js';
 import { parseControlConfig, type ControlConfig } from '../config.js';
 import type { GitHubPort, Repo } from '../github.js';
-import { SimulatedGithub, type SimSnapshot } from '../github-sim.js';
+import { simBotId, SimulatedGithub, type SimSnapshot } from '../github-sim.js';
 import { resume } from '../ops.js';
 import { frozenMarker, State, type Run } from '../state.js';
 import { renderRunHtml } from '../trace/html.js';
@@ -393,6 +393,8 @@ function check(expect: Expectation, context: CheckContext): string[] {
     }
   }
   const gates = state.listEvents().filter((event) => event.type === 'gate.decided' && (event.repoId === undefined || event.repoId === repoId));
+  // Neon's own comments quote commands (`/neon execute …`, `/neon answer …`): they are never judged as commands.
+  if (gates.some((event) => event.data.rule === 'command-syntax' && event.actor === 'github:' + simBotId)) failures.push('a Neon comment reached the command gate');
   for (const expected of expect.gates) {
     const found = gates.some((event) => event.data.rule === expected.rule && event.data.verdict === expected.verdict
       && (expected.issue === undefined || event.issueNumber === expected.issue));

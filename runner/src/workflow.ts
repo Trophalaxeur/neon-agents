@@ -346,7 +346,8 @@ export class Controller {
         authorId: comment.authorId, createdAt, decision: 'ignored',
       };
       const command = parseCommand(comment.body);
-      if (!command && !mentionsCommand(comment.body)) {
+      // A bot's text that quotes a command (Neon's own previews and questions do) is not an attempt at one.
+      if (!command && (comment.authorType !== 'User' || !mentionsCommand(comment.body))) {
         this.state.addInbox(item);
         continue;
       }
