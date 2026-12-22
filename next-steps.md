@@ -15,11 +15,23 @@ blocked. Shelf needs neither. **Before the first project with dependencies.**
 The worker reports every file that differs from the base, ignored ones included. A dev turn that runs `npm install` would
 report `node_modules/` as its change and be refused by the write boundary or the file limit. Comes with the ticket above.
 
+## A merge conflict waits for `/neon resume`
+
+Two lots of one project can touch the same lines. The second story is then blocked until the maintainer replies
+`/neon resume`, which writes it again on the new base. Neon could do it alone, once, within the correction budget. Seen in
+the M3 acceptance. **When several lots run at the same time (M4).**
+
+## Old worker images and releases stay on the VM
+
+Each deployed commit leaves a 1.2 GB image and a release folder: 14 GB of 30 used after M3. The Ansible role should keep the
+current and the previous one. **Before the disk passes 80 %.**
+
 ## A story may weaken the tests that judge it
 
 `checkFiles` protects the files a check names (`node scripts/lint.mjs`), not what a tool finds by itself: with
 `node --test`, a story that may write `test/` may also edit an existing test. QA and the maintainer see it in the diff,
-nothing refuses it. Options: refuse changes to existing test files unless the story announces them, or run the base
+nothing refuses it. The same goes for the specification under `docs/`, which stories did update in the M3 acceptance (one
+line per new command, as wanted). Options: refuse changes to existing test files unless the story announces them, or run the base
 version of the tests as an extra check. **To decide during calibration (M4), from what the first stories really do.**
 
 ## `neon trace purge`
