@@ -8,6 +8,8 @@ import { test } from "node:test";
 import { runProvider } from "../src/providers/index.js";
 import { requestWorker, startWorker } from "../src/worker/index.js";
 import type { WorkerConfig } from "../src/worker/index.js";
+import { workerEnvironment } from "../src/worker/exec.js";
+import { WorkerRunner } from "../src/worker/runner.js";
 import { candidateChanges, ensureCheckout, trustedSpoolFile } from "../src/worker/workspace.js";
 
 async function setup() {
@@ -131,4 +133,66 @@ test("socket protocol rejects a path or free command from the caller", async (t)
     socket.on("error", reject);
   });
   assert.deepEqual(JSON.parse(response), { ok: false, error: "Unsupported worker request" });
+});
+
+/** Stands in for podman: logs its arguments, keeps one container per name, and "runs" it for an instant. */
+const fakePodman = `
+const { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
+const root = process.env.HOME + "/podman/";
+const [, command, ...args] = process.argv.slice(2);
+mkdirSync(root, { recursive: true });
+appendFileSync(process.env.HOME + "/podman.log", JSON.stringify([command, ...args]) + "\\n");
+const name = args.at(-1);
+switch (command) {
+  case "container": process.exit(existsSync(root + name) ? 0 : 1);
+  case "create": writeFileSync(root + args[args.indexOf("--name") + 1], JSON.stringify(args)); break;
+  case "start": break;
+  case "ps": {
+    const labels = args.filter((_, index) => args[index - 1] === "--filter").map((filter) => filter.slice("label=".length));
+    console.log(readdirSync(root).filter((file) => labels.every((label) => JSON.parse(readFileSync(root + file, "utf8")).includes(label))).join("\\n"));
+    break;
+  }
+  case "inspect": console.log("exited 3"); break;
+  case "logs": console.log("not ok 1 - expected 3, got 2"); break;
+  case "rm": rmSync(root + name); break;
+  default: process.exit(125);
+}
+`;
+
+test("a check runs its command offline on the staged candidate and returns the end of its output", async (t) => {
+  const { root, config } = await setup();
+  const { HOME, PATH } = workerEnvironment;
+  t.after(() => {
+    Object.assign(workerEnvironment, { HOME, PATH });
+    return rm(root, { force: true, recursive: true });
+  });
+  const bin = join(root, "bin");
+  await mkdir(bin);
+  await writeFile(join(bin, "podman"), `#!${process.execPath}\n${fakePodman}`, { mode: 0o700 });
+  Object.assign(workerEnvironment, { HOME: root, PATH: `${bin}:${PATH}` });
+  const spool = join(config.spoolDir, "run-3");
+  await mkdir(spool, { mode: 0o750 });
+  await writeFile(join(spool, "candidate.tar"), "archive");
+  await chmod(join(spool, "candidate.tar"), 0o640);
+
+  const runner = new WorkerRunner(config);
+  const check = { op: "checkStart", runId: "run-3", attemptId: "check-1", sha: "a".repeat(40), command: "node --test && echo \"$HOME\"" } as const;
+  assert.deepEqual(await runner.handle(check), { ok: true, state: "running" });
+  // The check of one run neither blocks nor counts as the dev container of another.
+  await assert.rejects(runner.handle({ op: "candidate", runId: "run-4", attemptId: "dev-1" }), /no candidate result/);
+  assert.deepEqual(await runner.handle({ op: "status", runId: "run-3", attemptId: "check-1" }), {
+    ok: true, state: "finished",
+    result: { outcome: "check", sha: check.sha, passed: false, exitCode: 3, log: "not ok 1 - expected 3, got 2\n" },
+  });
+
+  // Finished: a second request returns the stored result instead of running the check again.
+  assert.equal((await runner.handle(check) as { state?: string }).state, "finished");
+  const calls = (await readFile(join(root, "podman.log"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
+  const creates = calls.filter(([command]) => command === "create");
+  assert.equal(creates.length, 1);
+  const create = creates[0]!;
+  assert.equal(create[create.indexOf("--network") + 1], "none");
+  assert.ok(create.includes("io.neon.run=run-3") && create.includes("io.neon.kind=check"));
+  assert.ok(!create.some((argument) => argument.includes(config.codexHome) || argument.includes(":/auth")), "no provider session in a check");
+  assert.equal(create.at(-1), check.command, "the command stays one argument");
 });

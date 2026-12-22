@@ -101,7 +101,7 @@ export function renderRunHtml(trace: RunTrace, options: { backHref?: string } = 
     const current = run.stage === stepId && !['closed', 'blocked', 'pr_open'].includes(run.status);
     const state = skipped ? badge('skipped', 'neutral') + ' <span class="muted">' + e(skipped.reason) + '</span>'
       : current ? badge('current', 'warn') : engaged ? badge(engaged.attempts + ' attempt(s)', 'ok')
-      : stepId === 'publish' && trace.lineage.verifiedSha ? badge('done', 'ok') : badge('not reached', 'neutral');
+      : (stepId === 'publish' && trace.lineage.verifiedSha) || (stepId === 'merge' && trace.lineage.mergeSha) ? badge('done', 'ok') : badge('not reached', 'neutral');
     return '<li><b>' + e(stepId) + '</b> ' + state + '</li>';
   }).join('');
 
@@ -169,7 +169,7 @@ export function renderRunHtml(trace: RunTrace, options: { backHref?: string } = 
     + (gates || '<tr><td colspan="7" class="muted">No gate decision.</td></tr>') + '</tbody></table></section>'
     + '<section><h2>Effects</h2><table><thead><tr><th>Action</th><th>Type</th><th>Target</th><th>Status</th><th>Receipt</th><th>History</th></tr></thead><tbody>'
     + (effects || '<tr><td colspan="6" class="muted">No effect.</td></tr>') + '</tbody></table></section>'
-    + (questions ? '<section><h2>Questions</h2><table><thead><tr><th>ID</th><th>Question</th><th>Answer</th><th>Published</th><th>Answered</th></tr></thead><tbody>'
+    + (questions ? '<section><h2>Questions and decisions</h2><table><thead><tr><th>ID</th><th>Question</th><th>Answer</th><th>Published</th><th>Answered</th></tr></thead><tbody>'
       + questions + '</tbody></table></section>' : '')
     + (trace.hypotheses.length ? '<section><h2>Hypotheses</h2><table><thead><tr><th>ID</th><th>Choice</th><th>Reason</th><th>Alternatives</th><th>Step</th></tr></thead><tbody>'
       + trace.hypotheses.map((item) => '<tr><td><b>' + e(item.id) + '</b></td><td>' + e(item.choice) + '</td><td>' + e(item.reason) + '</td><td>'
@@ -179,6 +179,7 @@ export function renderRunHtml(trace: RunTrace, options: { backHref?: string } = 
     + '<dt>Branch</dt><dd><code>' + e(lineage.branch) + '</code> → <code>' + e(lineage.baseRef) + '</code></dd>'
     + '<dt>Base SHA</dt><dd class="mono">' + e(lineage.baseSha) + '</dd><dt>Contract</dt><dd class="mono">' + e(lineage.contract) + '</dd>'
     + '<dt>Candidate SHA</dt><dd class="mono">' + e(lineage.candidateSha) + '</dd><dt>Verified SHA</dt><dd class="mono">' + e(lineage.verifiedSha) + '</dd>'
+    + '<dt>Merge SHA</dt><dd class="mono">' + e(lineage.mergeSha) + '</dd>'
     + '<dt>Attempts</dt><dd>' + (lineage.attempts.map((attempt) => '<a href="#' + cardId(attempt.attemptId) + '">' + e(attempt.stepId) + '</a> '
       + e(attempt.provider ?? '') + ' ' + badge(attempt.outcome ?? 'running', tone(attempt.outcome))).join(' → ') || '—') + '</dd></dl></section>'
     + '<section><h2>Journal</h2><details><summary>' + e(trace.events.length) + ' events</summary><table><thead><tr><th>Seq</th><th>At</th><th>Type</th><th>Actor</th><th>Data</th></tr></thead><tbody>'

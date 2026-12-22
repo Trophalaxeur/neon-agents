@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  approvalGate, decisionGate, lotStartGate, mergeGate, openHumanItems, redIntegrationBreaker, steeringGate, type MergeFacts,
+} from '../src/guards.js';
+import type { Decision, Lot, Run } from '../src/state.js';
+import { parseCommand } from '../src/workflow.js';
+
+const at = Date.parse('2027-01-04T08:00:00Z');
+const head = 'c'.repeat(40);
+const integration = 'd'.repeat(40);
+
+const run = (fields: Partial<Run> = {}): Run => ({
+  runId: 'run-1', repoId: 42, issueNumber: 1, profile: 'story', stage: 'story', status: 'running', baseRef: 'neon/integration',
+  branch: 'neon/lot-pilote/v1-us1', brief: { title: 'Statistics', body: '' }, createdAt: at, updatedAt: at, ...fields,
+});
+const lot = (fields: Partial<Lot> = {}): Lot => ({
+  repoId: 42, lot: 'lot-pilote', version: 1, runId: 'run-prepare', status: 'proposed', hash: 'h', createdAt: at, steeringIssue: 1,
+  route: 'prepare-backlog', stories: [], ...fields,
+});
+
+test('lot commands are read on the first line only, and nothing else is one', () => {
+  assert.deepEqual(parseCommand('/neon execute lot-pilote@v2\nThanks!'), { command: 'execute', lot: 'lot-pilote', version: 2 });
+  assert.deepEqual(parseCommand('/neon resume'), { command: 'resume' });
+  assert.deepEqual(parseCommand('/neon calibration off'), { command: 'calibration', calibration: 'off' });
+  assert.deepEqual(parseCommand('/neon answer D3 keep'), { command: 'answer', questionId: 'D3', answer: 'keep' });
+  assert.deepEqual(parseCommand('/neon answer Q1 ISO dates\nplease'), { command: 'answer', questionId: 'Q1', answer: 'ISO dates\nplease' });
+  for (const body of ['/neon execute lot-pilote', '/neon execute lot-pilote@v0', '/neon execute Lot@v1', '/neon execute lot-pilote@v1 now',
+    '> /neon execute lot-pilote@v1', ' /neon resume', 'Hi\n/neon resume', '/neon calibration', '/neon answer D3', '/neon answer D3 keep it',
+    '/neon promote ' + head]) {
+    assert.equal(parseCommand(body), undefined, body);
+  }
+});
+
+test('only the latest proposed version of the steered lot can be approved, once', () => {
+  const found = lot();
+  const facts = { steeringLot: 'lot-pilote', lot: 'lot-pilote', version: 1, found, latest: found, active: run({ runId: 'run-prepare' }), profiles: ['prepare-backlog'] };
+  assert.equal(approvalGate(facts).verdict, 'allowed');
+  const refused = (change: Partial<typeof facts>) => {
+    const gate = approvalGate({ ...facts, ...change });
+    return [gate.rule, gate.verdict];
+  };
+  assert.deepEqual(refused({ lot: 'lot-other' }), ['lot-known', 'refused']);
+  assert.deepEqual(refused({ found: undefined as never }), ['lot-known', 'refused']);
+  assert.deepEqual(refused({ latest: lot({ version: 2 }) }), ['lot-version', 'refused']);
+  assert.deepEqual(refused({ found: lot({ status: 'approved' }) }), ['one-admission', 'refused']);
+  assert.deepEqual(refused({ found: lot({ status: 'stale' }) }), ['lot-version', 'refused']);
+  assert.deepEqual(refused({ profiles: ['fix'] }), ['profile', 'refused']);
+  assert.deepEqual(refused({ found: lot({ status: 'proposing' }) }), ['lot-published', 'deferred']);
+  assert.deepEqual(refused({ active: run({ runId: 'run-other' }) }), ['one-run-per-issue', 'refused']);
+});
+
+test('lot commands need a steering issue, and a lot in progress holds the next one', () => {
+  assert.equal(steeringGate(undefined).verdict, 'refused');
+  assert.equal(steeringGate({ lot: 'lot-pilote' }).verdict, 'allowed');
+  const issue = { number: 1, state: 'open', body: '', title: 'Statistics', isPullRequest: false, url: '' } as const;
+  assert.equal(lotStartGate(1, undefined, undefined, issue).verdict, 'allowed');
+  assert.deepEqual([lotStartGate(1, undefined, lot({ status: 'approved' }), issue)].map(({ rule, verdict }) => [rule, verdict]), [['lot-in-progress', 'refused']]);
+});
+
+test('a decision takes one of its options, once, from a comment written after it', () => {
+  const open: Decision = { runId: 'run-1', repoId: 42, issueNumber: 1, decisionId: 'D1', text: 'Larger than its need', options: ['keep', 'simplify'], createdAt: at };
+  assert.equal(decisionGate(open, 'D1', 'keep', at + 1).verdict, 'allowed');
+  assert.equal(decisionGate(open, 'D1', 'maybe', at + 1).rule, 'decision-option');
+  assert.equal(decisionGate(open, 'D1', 'keep', at - 1).rule, 'decision-id');
+  assert.equal(decisionGate(undefined, 'D2', 'keep', at + 1).rule, 'decision-id');
+  assert.equal(decisionGate({ ...open, option: 'keep' }, 'D1', 'simplify', at + 1).rule, 'decision-open');
+});
+
+test('Neon merges only the verified head on an unmoved branch with nothing left to a human', () => {
+  const facts: MergeFacts = {
+    verifiedSha: head, headSha: head, checkedAgainst: integration, integrationHead: integration, issuesOpen: true, pendingDecisions: [], humanItems: 0,
+  };
+  assert.equal(mergeGate(facts).verdict, 'allowed');
+  const judged = (change: Partial<MergeFacts>) => {
+    const gate = mergeGate({ ...facts, ...change });
+    return [gate.rule, gate.verdict];
+  };
+  assert.deepEqual(judged({ headSha: 'e'.repeat(40) }), ['verified-sha', 'refused']);
+  assert.deepEqual(judged({ verifiedSha: undefined }), ['verified-sha', 'refused']);
+  assert.deepEqual(judged({ integrationHead: 'e'.repeat(40) }), ['base-unmoved', 'refused']);
+  assert.deepEqual(judged({ issuesOpen: false }), ['open-issue', 'refused']);
+  assert.deepEqual(judged({ pendingDecisions: ['D1'] }), ['decision-pending', 'deferred']);
+  assert.deepEqual(judged({ humanItems: 1 }), ['human-item', 'deferred']);
+  assert.deepEqual(judged({ calibration: { merged: 0, limit: 3 } }), ['calibration', 'deferred']);
+  // A state that must change is told before a wait: the maintainer would otherwise answer for nothing.
+  assert.deepEqual(judged({ headSha: 'e'.repeat(40), pendingDecisions: ['D1'] }), ['verified-sha', 'refused']);
+});
+
+test('an unchecked human item is a task line that starts with the person mark', () => {
+  assert.equal(openHumanItems('- [ ] 👤 Check on my shelf\n  * [ ]👤 And at work\n- [x] 👤 Done\n- [ ] Not for a human\nSee 👤'), 2);
+});
+
+test('a story blocked by a red integration branch trips the breaker until Neon is resumed', () => {
+  const blocked = run({ status: 'blocked', baseRed: true, updatedAt: at + 10 });
+  assert.equal(redIntegrationBreaker([blocked], at).verdict, 'refused');
+  assert.equal(redIntegrationBreaker([blocked], at + 10).verdict, 'allowed');
+  assert.equal(redIntegrationBreaker([run({ status: 'blocked', updatedAt: at + 10 })], at).verdict, 'allowed');
+});

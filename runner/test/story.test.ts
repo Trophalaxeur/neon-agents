@@ -7,8 +7,9 @@ import { test, type TestContext } from 'node:test';
 import { NodeSqliteSaver } from '../src/graphs/checkpointer.js';
 import { StoryLifecycle } from '../src/graphs/lifecycle.js';
 import {
-  buildStoryGraph, runStory, threadStatus, type CheckSpec, type StoryBrief, type StoryPorts,
+  buildStoryGraph, runStory, threadStatus, type CheckSpec, type DevInput, type DevResult, type StoryBrief, type StoryPorts,
 } from '../src/graphs/story.js';
+import type { ProportionalityOutput } from '../src/outputs.js';
 import { State, type Run } from '../src/state.js';
 import { ScriptedStory, briefFixture, countStarts, readCalls, type StoryScript } from './story-script.js';
 
@@ -204,6 +205,93 @@ test('the lifecycle turns needs_input into Q1 and blocked into a paused run', as
   await pausing.drive(second.runId);
   assert.equal(state.getRun(second.runId)?.status, 'blocked');
   assert.match(String(state.getEffect(second.runId, 'blocked')?.payload.body), /contradicts the README/);
+});
+
+/** Ports that log their calls; `red` lists the SHAs the `tests` check fails on. */
+function recorded(dev: DevResult[], options: { red?: string[]; reviews?: ProportionalityOutput[] } = {}) {
+  const calls: string[] = [];
+  const inputs: DevInput[] = [];
+  const reviews = [...options.reviews ?? []];
+  const ports: StoryPorts = {
+    dev: async (input) => {
+      calls.push('dev:' + input.cycle);
+      inputs.push(input);
+      return dev[input.cycle - 1]!;
+    },
+    check: async (check, sha, cycle) => {
+      calls.push('check:' + check.name + ':' + cycle);
+      const passed = !(check.name === 'tests' && options.red?.includes(sha));
+      return { passed, log: passed ? 'ok' : 'expected 3, got 2' };
+    },
+    qa: async (_sha, _criteria, cycle) => {
+      calls.push('qa:' + cycle);
+      return { verdict: 'pass', notes: '' };
+    },
+    proportionality: async (_sha, cycle) => {
+      calls.push('proportionality:' + cycle);
+      return reviews.shift()!;
+    },
+  };
+  return { calls, inputs, ports };
+}
+
+const simplify: ProportionalityOutput = { verdict: 'simplify', criterion: 'one maintainer', reason: 'A plugin system for one command.', alternative: 'One function.' };
+
+test('a red baseline is told to dev, who may repair it; if not, the outcome says the base was red', async (t) => {
+  const { saver } = workspace(t);
+  const base = briefFixture('run-baseline').baseSha;
+  const repaired = recorded([{ kind: 'candidate', sha: sha1 }], { red: [base] });
+  const outcome = await runStory(buildStoryGraph(repaired.ports, saver, fast), 'repaired', { ...briefFixture('run-baseline'), baseline: true });
+  assert.deepEqual(repaired.calls.slice(0, 3), ['check:lint:0', 'check:tests:0', 'dev:1']);
+  assert.match(repaired.inputs[0]!.feedback[0]!, /^Already failing before this story, repair it first\. tests: expected 3/);
+  assert.equal(outcome.kind, 'candidate');
+  assert.ok(outcome.kind === 'candidate' && outcome.checks.every((check) => check.sha === sha1), 'the baseline results are not the candidate results');
+
+  const stuck = recorded([sha1, sha2, sha3].map((sha) => ({ kind: 'candidate', sha })), { red: [base, sha1, sha2, sha3] });
+  const failed = await runStory(buildStoryGraph(stuck.ports, saver, fast), 'stuck', { ...briefFixture('run-stuck'), baseline: true });
+  assert.ok(failed.kind === 'blocked' && failed.baseRed === true);
+});
+
+test('a change outside its boundary goes back to dev without a check, within the correction budget', async (t) => {
+  const { saver } = workspace(t);
+  const refused: DevResult = { kind: 'refused', reason: '.github/ci.yml is outside the paths this story may write.' };
+  const corrected = recorded([refused, { kind: 'candidate', sha: sha2 }]);
+  const outcome = await runStory(buildStoryGraph(corrected.ports, saver, fast), 'corrected', briefFixture('run-refused'));
+  assert.deepEqual(corrected.calls.slice(0, 3), ['dev:1', 'dev:2', 'check:lint:2']);
+  assert.deepEqual(corrected.inputs[1]!.feedback, ['boundary: ' + refused.reason]);
+  assert.ok(outcome.kind === 'candidate' && outcome.cycles === 2);
+
+  const stubborn = recorded([refused, refused, refused]);
+  assert.deepEqual(await runStory(buildStoryGraph(stubborn.ports, saver, fast), 'stubborn', briefFixture('run-stubborn')),
+    { kind: 'blocked', reason: refused.reason, cycles: 3 });
+  assert.deepEqual(stubborn.calls, ['dev:1', 'dev:2', 'dev:3']);
+});
+
+test('a flagged change is reviewed: the first simplify is a correction, a second one is left to the maintainer', async (t) => {
+  const { saver } = workspace(t);
+  const flagged = (sha: string): DevResult => ({ kind: 'candidate', sha, review: true });
+  const plain = recorded([{ kind: 'candidate', sha: sha1 }]);
+  await runStory(buildStoryGraph(plain.ports, saver, fast), 'plain', briefFixture('run-plain'));
+  assert.ok(!plain.calls.includes('proportionality:1'));
+
+  const twice = recorded([flagged(sha1), flagged(sha2)], { reviews: [simplify, simplify] });
+  const outcome = await runStory(buildStoryGraph(twice.ports, saver, fast), 'twice', briefFixture('run-twice'));
+  assert.deepEqual(twice.inputs[1]!.feedback, ['proportionality: ' + simplify.reason + ' Smaller option: ' + simplify.alternative]);
+  assert.ok(outcome.kind === 'candidate' && outcome.cycles === 2 && outcome.review?.verdict === 'simplify' && outcome.review.sha === sha2);
+});
+
+test('an existing candidate is checked again without a dev turn, then corrected if a check is red', async (t) => {
+  const { saver } = workspace(t);
+  const green = recorded([]);
+  const checked = await runStory(buildStoryGraph(green.ports, saver, fast), 'green', { ...briefFixture('run-green'), candidate: sha1 });
+  assert.deepEqual(green.calls.sort(), ['check:lint:1', 'check:tests:1', 'qa:1']);
+  assert.ok(checked.kind === 'candidate' && checked.sha === sha1);
+
+  const red = recorded([{ kind: 'candidate', sha: sha3 }, { kind: 'candidate', sha: sha2 }], { red: [sha1] });
+  const corrected = await runStory(buildStoryGraph(red.ports, saver, fast), 'red', { ...briefFixture('run-red'), candidate: sha1 });
+  assert.equal(red.inputs[0]?.cycle, 2, 'the existing candidate counts as the first cycle');
+  assert.equal(red.inputs[0]?.previousSha, sha1);
+  assert.ok(corrected.kind === 'candidate' && corrected.sha === sha2);
 });
 
 // P10: tests red → correction → lint and QA done, tests running → controller SIGKILL → restart.

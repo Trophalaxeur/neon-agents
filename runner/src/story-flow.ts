@@ -519,6 +519,9 @@ export class StoryFlow extends GraphFlow {
         if (decision.rule === 'calibration') {
           this.ctx.mail(judged, 'ready-' + pull.number, story.key + ' is ready to merge', story.key + ' · ' + story.title + '\nPull request #' + pull.number + ' into ' + integrationBranch + '.');
         }
+        if (decision.rule === 'human-item') {
+          this.ctx.mail(judged, 'human-' + pull.number, story.key + ' waits for you', 'Neon merges pull request #' + pull.number + ' once the 👤 items of ' + story.key + ' and of the steering issue are ticked.');
+        }
       });
     }
     if (allowed) await this.merge(project, judged, lot, story);

@@ -110,7 +110,7 @@ At the top level, `workerSlots {write, read, check}` (default 1 / 1 / 2) caps co
 **Repository contract.** `.neon/config.json` with `schemaVersion: 2`, read at `policySha`: `refs {spec, code}`,
 `stories` (`markdown`, `issues` with a label, or `bmad` with a path), `checks [{name, run, blocking}]`, `writePaths`,
 `fixtures`, `roles` (project roles under `.neon/roles/<name>/ROLE.md`), `calibration` and `models` (route per role).
-Neon never writes `.neon/`, `.github/` or a file a check runs (`src/policy.ts`). Checks run with the story graph (M3).
+An agent never writes `.neon/`, `.github/` or a file a check names (`src/policy.ts`).
 
 **Roles.** Built-in roles live in `roles/<name>/ROLE.md` (YAML header: version, persona, access, output, model default
 and escalation, timeout) and `roles/personas.yml`. A project role adds guidance only; its version is recorded as
@@ -125,7 +125,7 @@ tools, structured output written to `/out` and validated by the controller. The 
 gates, an all-or-nothing reservation in the 24-hour issue budget, the manifest `lot@vN` (hash of the approved fields),
 then outbox effects that create the story issues (label `neon:proposed`, marker `<!-- neon:lot:<lot>:story:<key> -->`)
 or update reused ones, and finally post the preview on the steering issue. The run then waits for approval
-(`/neon execute <lot>@v<N>`, M3). A `fix` or `story` route proposes a one-item lot on the steering issue without creating
+(`/neon execute <lot>@v<N>`, next section). A `fix` or `story` route proposes a one-item lot on the steering issue without creating
 an issue; a missing decision becomes `Q<n>` on the steering issue. A lost acknowledgement is reconciled by listing the
 `neon:proposed` issues of the bot and matching the marker (no Search API).
 
@@ -133,3 +133,45 @@ In simulation, a `neon-sim:` line on the steering issue scripts the roles: `ques
 and update listed story issues), `flood` (1,000 stories), `bad-ref`, `cycle`, `overbuilt` (triggers a `simplify`),
 `planner-blocked`. Fixtures: `fixtures/shelf/` (Markdown specification and a project planner role) and
 `fixtures/pantry/` (backlog in issues labelled `story`).
+
+## Lot execution (M3)
+
+State schema 4 adds the story fields of a run, the `decisions` table and the calibration setting. Older states migrate
+when the controller starts.
+
+**Commands.** All on the steering issue, by an authorised maintainer, unedited, on the first line of the comment.
+
+| Command | Effect |
+|---|---|
+| `/neon execute <lot>@v<N>` | Approves the latest version of the lot, once. Its issues are read again: if one changed, the approval is refused and `v<N+1>` is posted with what changed. |
+| `/neon answer Q<n> <text>` | Answers a question; the same run goes on. |
+| `/neon answer D<n> keep\|simplify` | Decides on a change the proportionality review finds too large. The pull request is not merged before. |
+| `/neon resume` | Goes on with a blocked run. If only the pull request or an effect was wrong, the same run continues; otherwise a new run starts on a fresh base and knows why the last one stopped. During a pause it lifts the pause. |
+| `/neon calibration on\|off` | Who merges the verified stories: the maintainer (`on`) or Neon (`off`). Without it, the maintainer merges the first `calibration` stories (contract, default 3). |
+
+**One story.** One story of a lot runs at a time, in the order of its dependencies, on the head of `neon/integration`
+(created from the base branch by the first story). Its run lives on the steering issue; its branch is
+`neon/<lot>/v<N>-us<n>`. The `story` graph (`src/graphs/story.ts`):
+
+1. runs the checks on the base first, unless the last merge already proved it green;
+2. runs the dev role (Gérard) with write access to the paths allowed by the contract and the operator;
+3. builds the candidate commit; a path outside the boundary goes back to dev without any check;
+4. runs, side by side on that exact SHA, the project checks (own container, no network, no provider session), QA
+   (Odette, advisory, a fresh session) and, when the change brings an unannounced dependency or service or is wider
+   than its size, the proportionality review (Jean-Michel);
+5. sends red checks and a first `simplify` back to dev, at most `fixCycles` times.
+
+A green candidate is pushed and gets one pull request into `neon/integration`.
+
+**Merge.** Neon squash-merges when the pull request head is the verified SHA, the integration branch has not moved, both
+issues are open, no `D<n>` is pending, no `- [ ] 👤` item is unchecked and calibration is over. If the branch moved, the
+change is merged with the new head and only the checks run again. The next story starts once the merge commit is proven
+on `neon/integration` and the journal commit (`.neon/journal/<lot>/v<N>-us<n>.md`, written by the controller) is on top.
+`main` never moves; the promotion comes with M4.
+
+**When it stops.** A blocked run says why on the steering issue and by mail. Red checks on `neon/integration` that a story
+could not repair, or more than three blocked runs, pause Neon.
+
+In simulation, `neon-sim: us2 <directive>` in the steering issue scripts the dev role of one story: `question`, `red`,
+`red-once`, `outside`, `leak`, `assume`, `wide`, `oversized`, `shared`, `blocked`. `neon sim merge|close|edit|commit|fault`
+play the maintainer, other writers and lost answers.

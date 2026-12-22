@@ -37,5 +37,6 @@ expect:
   lots: { lot-pilote: { version: 2, status: done, merged: [US1, US2, US3] } }
   counters: { merges: 3, pullCreates: 3 }
   mainUnchanged: true
+  mailed: [lot-pilote@v1 needs your approval, lot-pilote@v2 needs your approval, US1 is ready to merge, US2 waits for you, D1 needs your decision, lot-pilote@v2 is done]
   journal: [.neon/journal/lot-pilote/v2-us1.md, .neon/journal/lot-pilote/v2-us2.md, .neon/journal/lot-pilote/v2-us3.md]
   contents: { "neon/integration:.neon/journal/lot-pilote/v2-us3.md": merged by Neon }

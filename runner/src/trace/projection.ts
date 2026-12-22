@@ -8,9 +8,11 @@ export const traceSchemaVersion = 1;
 // Fallback for events written before step.started carried the persona (roles/personas.yml is the source).
 const personas: Record<string, string> = {
   dev: 'Gérard', verifier: 'Banc d’essai', controller: 'Marcel', maintainer: 'Patron',
-  triage: 'Josiane', planner: 'Martine', proportionality: 'Jean-Michel', qa: 'Odette', 'prepare-graph': 'Marcel',
+  triage: 'Josiane', planner: 'Martine', proportionality: 'Jean-Michel', qa: 'Odette', 'prepare-graph': 'Marcel', 'story-graph': 'Marcel',
 };
-const plannedSteps: Record<string, string[]> = { 'poc-docs': ['dev', 'verify', 'publish'], prepare: ['prepare', 'triage', 'planner'] };
+const plannedSteps: Record<string, string[]> = {
+  'poc-docs': ['dev', 'verify', 'publish'], prepare: ['prepare', 'triage', 'planner'], story: ['dev', 'publish', 'merge'],
+};
 
 export interface Segment {
   kind: 'attempt' | 'wait' | 'queue' | 'publish';
@@ -70,10 +72,11 @@ export interface RunTrace {
   steps: StepCard[];
   gates: NeonEvent[];
   effects: EffectView[];
+  /** Questions (`Q<n>`) and decisions (`D<n>`) of the run. */
   questions: { questionId: string; text: string; publishedAt?: number; answeredAt?: number; answer?: string }[];
   hypotheses: { id: string; choice: string; reason: string; alternatives: string[]; at: number; attemptId?: string }[];
   lineage: { issue: number; pr?: number; branch: string; baseRef: string; baseSha?: string; contract?: string;
-    candidateSha?: string; verifiedSha?: string; attempts: { attemptId: string; stepId: string; provider?: string; outcome?: string }[] };
+    candidateSha?: string; verifiedSha?: string; mergeSha?: string; attempts: { attemptId: string; stepId: string; provider?: string; outcome?: string }[] };
   metrics: { activeMs: number; queueMs: number; publishMs: number; waitMs: Record<string, number>;
     attempts: number; retries: number; corrections: number; fallbacks: number; refusals: number; usage: string };
   events: NeonEvent[];
@@ -105,12 +108,24 @@ function usageText(value: unknown): string {
   return parts.filter(Boolean).join(' · ');
 }
 
+type OpenSegment = Omit<Segment, 'durationMs' | 'ongoing'>;
+
+/**
+ * What the run did, in order. Attempts may overlap: the checks and reviews of a candidate run side by side. The
+ * graph thread around them is left out, since its steps already say what it was doing.
+ */
 function timeline(events: NeonEvent[], until: number): Segment[] {
   const segments: Segment[] = [];
-  let open: Omit<Segment, 'durationMs' | 'ongoing'> | undefined;
+  const running = new Map<string, OpenSegment>();
+  let open: OpenSegment | undefined;
   const close = (at: number) => {
     if (open && at > open.start) segments.push({ ...open, end: at, durationMs: at - open.start, ongoing: false });
     open = undefined;
+  };
+  const finish = (attemptId: string, at: number, outcome?: string) => {
+    const segment = running.get(attemptId);
+    running.delete(attemptId);
+    if (segment && at > segment.start) segments.push({ ...segment, outcome, end: at, durationMs: at - segment.start, ongoing: false });
   };
   for (const event of events) {
     const data = event.data;
@@ -121,14 +136,14 @@ function timeline(events: NeonEvent[], until: number): Segment[] {
         open = { kind: 'queue', start: event.at, reason: text(data.cause) };
         break;
       case 'step.started':
+        if (!event.attemptId || data.graph !== undefined) break;
         close(event.at);
-        open = { kind: 'attempt', start: event.at, stepId: event.stepId, attemptId: event.attemptId,
-          role: text(data.role), provider: text(data.provider) };
+        running.set(event.attemptId, { kind: 'attempt', start: event.at, stepId: event.stepId, attemptId: event.attemptId,
+          role: text(data.role), provider: text(data.provider) });
         break;
       case 'step.finished':
-        if (open?.kind === 'attempt') open.outcome = text(data.outcome);
-        close(event.at);
-        open = { kind: 'queue', start: event.at };
+        if (event.attemptId) finish(event.attemptId, event.at, text(data.outcome));
+        if (!running.size && !open) open = { kind: 'queue', start: event.at };
         break;
       case 'decision.recorded':
         if (data.decision === 'publish') {
@@ -143,12 +158,27 @@ function timeline(events: NeonEvent[], until: number): Segment[] {
       case 'run.blocked':
       case 'run.finished':
         close(event.at);
+        for (const attemptId of [...running.keys()]) finish(attemptId, event.at);
         break;
       default:
     }
   }
-  if (open) segments.push({ ...open, durationMs: Math.max(0, until - open.start), ongoing: true });
-  return segments;
+  for (const segment of [...running.values(), ...(open ? [open] : [])]) {
+    segments.push({ ...segment, durationMs: Math.max(0, until - segment.start), ongoing: true });
+  }
+  return segments.sort((left, right) => left.start - right.start);
+}
+
+/** Wall-clock time covered by the segments: overlapping attempts count once. */
+function covered(segments: Segment[]): number {
+  let total = 0;
+  let reached = -Infinity;
+  for (const { start, durationMs } of segments) {
+    const end = start + durationMs;
+    if (end > reached) total += end - Math.max(start, reached);
+    reached = Math.max(reached, end);
+  }
+  return total;
 }
 
 function effects(state: State, run: Run, events: NeonEvent[]): EffectView[] {
@@ -168,10 +198,12 @@ function effects(state: State, run: Run, events: NeonEvent[]): EffectView[] {
     view.history.push({ state: stateName, at: event.at, detail: text(event.data.reason) });
     view.status = stateName;
   }
-  // The publication gate is journaled per verified SHA, not per action key: attach it to the push.
-  const push = views.get('push');
+  // The publication gate is journaled per verified SHA, not per action key: attach it to the push it decided on.
+  const pushes = [...views.values()].filter((view) => view.type === 'push');
   for (const event of events) {
-    if (event.type !== 'gate.decided' || event.data.gate !== 'publication' || !push) continue;
+    if (event.type !== 'gate.decided' || event.data.gate !== 'publication' || event.data.rule === 'write-paths') continue;
+    const push = pushes.findLast((view) => view.history[0]!.at <= event.at);
+    if (!push) continue;
     push.history.push({ state: String(event.data.verdict), at: event.at, detail: text(event.data.reason) });
     push.history.sort((a, b) => a.at - b.at);
   }
@@ -233,7 +265,7 @@ export function traceRun(state: State, runId: string, now: number = Date.now()):
     stepId, attempts: attempts.filter((attempt) => attempt.stage === stepId).length,
     outcomes: attempts.filter((attempt) => attempt.stage === stepId).map((attempt) => attempt.outcome ?? 'running'),
   }));
-  const reached = new Set([...engaged.map((step) => step.stepId), ...(run.verifiedSha ? ['publish'] : [])]);
+  const reached = new Set([...engaged.map((step) => step.stepId), ...(run.verifiedSha ? ['publish'] : []), ...(run.mergeSha ? ['merge'] : [])]);
   const waiting = [...events].reverse().find((event) => event.type === 'run.waiting');
 
   return {
@@ -258,23 +290,31 @@ export function traceRun(state: State, runId: string, now: number = Date.now()):
     steps,
     gates,
     effects: effects(state, run, events),
-    questions: state.listQuestions(runId).map((question) => ({
-      questionId: question.questionId, text: redact(question.text), publishedAt: question.publishedAt,
-      answeredAt: question.answeredAt, answer: question.answer === undefined ? undefined : redact(question.answer),
-    })),
+    questions: [
+      ...state.listQuestions(runId).map((question) => ({
+        questionId: question.questionId, text: redact(question.text), publishedAt: question.publishedAt,
+        answeredAt: question.answeredAt, answer: question.answer === undefined ? undefined : redact(question.answer),
+      })),
+      ...state.listDecisions(runId).map((decision) => ({
+        questionId: decision.decisionId, text: redact(decision.text), publishedAt: decision.createdAt,
+        answeredAt: decision.answeredAt, answer: decision.option,
+      })),
+    ],
     hypotheses: events.filter((event) => event.type === 'hypothesis.recorded').map((event) => ({
       id: String(event.data.id), choice: String(event.data.choice), reason: String(event.data.reason),
       alternatives: Array.isArray(event.data.alternatives) ? event.data.alternatives.map(String) : [], at: event.at, attemptId: event.attemptId,
     })),
     lineage: {
       issue: run.issueNumber, pr: run.prNumber, branch: run.branch, baseRef: run.baseRef, baseSha: run.baseSha,
-      contract: run.specificationsRef, candidateSha: run.candidateSha, verifiedSha: run.verifiedSha,
+      contract: run.specificationsRef, candidateSha: run.candidateSha, verifiedSha: run.verifiedSha, mergeSha: run.mergeSha,
       attempts: attempts.map((attempt) => ({ attemptId: attempt.attemptId, stepId: attempt.stage, provider: attempt.provider, outcome: attempt.outcome })),
     },
     metrics: {
-      activeMs: sum('attempt'), queueMs: sum('queue'), publishMs: sum('publish'), waitMs, attempts: attempts.length,
+      activeMs: covered(segments.filter((segment) => segment.kind === 'attempt')), queueMs: sum('queue'), publishMs: sum('publish'), waitMs, attempts: attempts.length,
       retries: count((event) => event.type === 'run.waiting' && event.data.reason === 'retry'),
-      corrections: count((event) => event.type === 'decision.recorded' && event.data.decision === 'correct'),
+      // A story corrects inside its graph, which reports its dev turns when it ends.
+      corrections: count((event) => event.type === 'decision.recorded' && event.data.decision === 'correct')
+        + events.reduce((total, event) => total + (event.type === 'step.finished' && typeof event.data.cycles === 'number' ? Math.max(0, event.data.cycles - 1) : 0), 0),
       fallbacks: count((event) => event.type === 'decision.recorded' && event.data.decision === 'fallback'),
       refusals: gates.filter((event) => event.data.verdict === 'refused').length,
       usage: steps.some((step) => step.usage.includes('tokens') && !step.usage.includes('tokens unknown')) ? 'per step card' : 'unknown',

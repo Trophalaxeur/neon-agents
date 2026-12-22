@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
-import { Github, GitHubConflictError, GitHubRateLimitError, GitHubTransportError } from "../src/github.js";
+import {
+  Github, GitHubConflictError, GitHubRateLimitError, GitHubTransportError, integrationBranch, pushArguments,
+} from "../src/github.js";
 
 const { privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -179,4 +181,68 @@ test("creates a lot issue once: a lost acknowledgement is found again by label, 
   assert.deepEqual(adopted?.labels, ["neon:proposed"]);
   assert.equal(creates, 1);
   await assert.rejects(github.getOrCreateIssue(repo, { ...draft, labels: [] }, true), TypeError);
+});
+
+test("a push is a lease on a work branch, or a plain fast-forward of the integration branch", () => {
+  const url = "https://github.com/Owner/test-repo.git";
+  const previous = "b".repeat(40);
+  const story = "neon/lot-pilote/v1-us2";
+  assert.deepEqual(pushArguments(["push", candidateSha, story], url)?.slice(2),
+    [`--force-with-lease=refs/heads/${story}:`, "--", url, `${candidateSha}:refs/heads/${story}`]);
+  assert.equal(pushArguments(["push", candidateSha, story, previous], url)?.[2], `--force-with-lease=refs/heads/${story}:${previous}`);
+  const integration = pushArguments(["push", candidateSha, integrationBranch], url);
+  assert.deepEqual(integration, ["push", "--no-recurse-submodules", "--", url, `${candidateSha}:refs/heads/${integrationBranch}`]);
+  assert.equal(pushArguments(["push", candidateSha, integrationBranch, previous], url), undefined, "never replaces the integration branch");
+  assert.equal(pushArguments(["push", candidateSha, story, "HEAD"], url), undefined);
+  for (const branch of ["main", "neon/other", "neon/lot-pilote/v0-us1", "neon/lot-pilote/v1-us1/x", "neon/integration-2"]) {
+    assert.throws(() => pushArguments(["push", candidateSha, branch], url), TypeError, branch);
+  }
+});
+
+test("a merge names the verified head and squashes; the test merge commit of an open pull is not a proof", async () => {
+  const mergeSha = "d".repeat(40);
+  let merged = false;
+  const github = mockGithub(async (request, url) => {
+    if (request.method === "PUT") {
+      assert.equal(url.pathname, `${ownerPath}/pulls/44/merge`);
+      assert.deepEqual(await request.json(), { sha: candidateSha, merge_method: "squash", commit_title: "US1: Statistics (#44)", commit_message: "Closes #9" });
+      if (merged) return response({ message: "Pull Request is not mergeable" }, { status: 405 });
+      merged = true;
+      return response({ merged: true, sha: mergeSha, message: "ok" });
+    }
+    assert.equal(url.pathname, `${ownerPath}/pulls/44`);
+    return response({
+      number: 44, html_url: "https://github.com/Owner/test-repo/pull/44", head: { sha: candidateSha }, state: merged ? "closed" : "open",
+      merged, merge_commit_sha: mergeSha,
+    });
+  });
+  const merge = { number: 44, headSha: candidateSha, title: "US1: Statistics (#44)", message: "Closes #9" };
+  const open = await github.pull(repo, 44);
+  assert.equal(open.merged, false);
+  assert.equal(open.mergeSha, undefined);
+  await github.mergePull(repo, merge);
+  assert.deepEqual(await github.pull(repo, 44), {
+    number: 44, url: "https://github.com/Owner/test-repo/pull/44", headSha: candidateSha, state: "closed", merged: true, mergeSha,
+  });
+  await assert.rejects(github.mergePull(repo, merge), (error) => error instanceof GitHubTransportError && error.status === 405);
+});
+
+test("the integration branch is created once, where it was asked", async () => {
+  let head: string | undefined;
+  let creates = 0;
+  const github = mockGithub(async (request, url) => {
+    if (request.method === "GET") {
+      assert.equal(decodeURIComponent(url.pathname), `${ownerPath}/git/ref/heads/${integrationBranch}`);
+      return head ? response({ ref: `refs/heads/${integrationBranch}`, object: { type: "commit", sha: head } }) : response({ message: "Not Found" }, { status: 404 });
+    }
+    assert.equal(url.pathname, `${ownerPath}/git/refs`);
+    const payload = await request.json() as { ref: string; sha: string };
+    assert.equal(payload.ref, `refs/heads/${integrationBranch}`);
+    head = payload.sha;
+    creates++;
+    return response({ ref: payload.ref, object: { type: "commit", sha: head } }, { status: 201 });
+  });
+  assert.equal(await github.ensureIntegration(repo, candidateSha), candidateSha);
+  assert.equal(await github.ensureIntegration(repo, "e".repeat(40)), candidateSha);
+  assert.equal(creates, 1);
 });

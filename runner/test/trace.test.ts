@@ -157,3 +157,54 @@ test('a preparation trace names the personas and waits for the lot approval', ()
     state.close();
   }
 });
+
+test('a story trace keeps checks that ran side by side apart, counts their time once and reports the merge', () => {
+  const state = new State(':memory:');
+  try {
+    const merge = 'd'.repeat(40);
+    const story: Run = { ...run, runId: 'run-story', profile: 'story', stage: 'journal', status: 'closed', branch: 'neon/lot-pilote/v1-us1',
+      baseRef: 'neon/integration', mergeSha: merge };
+    state.initRepo(run.repoId, t0);
+    state.addRun(story);
+    const at = (seconds: number) => t0 + seconds * second;
+    const event = (type: EventInput['type'], seconds: number, fields: Partial<EventInput> = {}) =>
+      state.appendEvent({ type, at: at(seconds), actor: 'controller', runId: story.runId, ...fields });
+    const attempt = (stage: string, role: string, start: number, end: number, outcome: string) => {
+      const attemptId = 'run-story-s1-' + stage.replace(':', '-') + '-' + start;
+      state.addAttempt({ attemptId, runId: story.runId, stage, startedAt: at(start), endedAt: at(end), outcome, parentId: 'run-story-s1' });
+      return { started: () => event('step.started', start, { stepId: stage, attemptId, data: { role } }),
+        finished: () => event('step.finished', end, { stepId: stage, attemptId, data: { outcome } }) };
+    };
+    event('run.admitted', 0);
+    state.addAttempt({ attemptId: 'run-story-s1', runId: story.runId, stage: 'story', startedAt: at(10), endedAt: at(200), outcome: 'candidate' });
+    event('step.started', 10, { stepId: 'story', attemptId: 'run-story-s1', data: { role: 'story-graph', graph: 'story' } });
+    const dev = attempt('dev', 'dev', 20, 100, 'candidate');
+    const lint = attempt('check:lint', 'verifier', 100, 120, 'passed');
+    const tests = attempt('check:test', 'verifier', 110, 180, 'checks_failed');
+    dev.started(); dev.finished();
+    lint.started(); tests.started(); lint.finished(); tests.finished();
+    event('step.finished', 200, { stepId: 'story', attemptId: 'run-story-s1', data: { outcome: 'candidate', cycles: 2 } });
+    event('decision.recorded', 200, { data: { decision: 'publish' } });
+    event('effect.intent', 200, { data: { actionKey: 'push-cccccccccccc', type: 'push', target: 'branch:neon/lot-pilote/v1-us1' } });
+    event('gate.decided', 210, { data: { gate: 'publication', rule: 'verified-sha', verdict: 'allowed', reason: 'The verified SHA is the candidate.' } });
+    event('effect.confirmed', 211, { data: { actionKey: 'push-cccccccccccc', type: 'push' } });
+    event('run.waiting', 220, { data: { reason: 'merge', pr: 7 } });
+    state.answerDecision(state.openDecision(story, 'US1 is larger than its need.', ['keep', 'simplify'], at(200)), 31, at(240), 'keep');
+    event('run.finished', 260, { data: { status: 'closed' } });
+
+    const trace = traceRun(state, story.runId, at(300));
+    assert.deepEqual(trace.timeline.map((segment) => [segment.stepId ?? segment.reason ?? segment.kind, segment.durationMs / second, segment.outcome]), [
+      ['queue', 20, undefined], ['dev', 80, 'candidate'], ['check:lint', 20, 'passed'], ['check:test', 70, 'checks_failed'],
+      ['queue', 20, undefined], ['publish', 20, undefined], ['merge', 40, undefined],
+    ]);
+    assert.equal(trace.metrics.activeMs, 160 * second);
+    assert.equal(trace.metrics.corrections, 1);
+    assert.deepEqual(trace.path.planned, ['dev', 'publish', 'merge']);
+    assert.equal(trace.lineage.mergeSha, merge);
+    assert.deepEqual(trace.effects[0]?.history.map((item) => item.state), ['proposed', 'allowed', 'applied']);
+    assert.deepEqual(trace.questions.map((item) => [item.questionId, item.answer]), [['D1', 'keep']]);
+    assert.match(renderRunHtml(trace), /merge<\/b> <span class="badge ok">done/);
+  } finally {
+    state.close();
+  }
+});

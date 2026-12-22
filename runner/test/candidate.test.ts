@@ -4,9 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { GitCandidateWork, checkChanges, type ChangedFile } from '../src/candidate.js';
+import { CandidateRejected, GitCandidateWork, checkChanges, storyPolicy, type ChangedFile } from '../src/candidate.js';
 import { projectSchema, type Project } from '../src/config.js';
-import type { GitHubPort } from '../src/github.js';
+import { integrationBranch, type GitHubPort } from '../src/github.js';
 
 const runId = 'c0d29bea-1d3c-4c28-9a7a-f4a4b4823114';
 const verifier = '#!/bin/sh\nset -eu\ntest -f docs/neon-poc/status.md\n';
@@ -80,4 +80,76 @@ test('rejects candidate changes outside the Markdown boundary and a rewritten ve
     { ...change('docs/neon-poc/link.md', '/tmp/other'), mode: '120000' },
   ]), /regular text files/);
   await assert.rejects(() => work.prepare(project, runId, baseSha), /export attributes/);
+});
+
+const policy = storyPolicy({ write: ['src/', 'docs/', 'scripts/'], excluded: ['.neon/', '.github/', 'scripts/neon-verify.sh'] });
+const at = Date.parse('2027-01-04T08:00:00Z');
+
+test('a story candidate keeps to its paths, may delete and add scripts, and rebuilds to the same commit', async (t) => {
+  const { origin, project, baseSha, work } = fixture(t);
+  await work.prepare(project, runId, baseSha);
+  for (const path of ['.neon/config.json', '.github/ci.yml', 'scripts/neon-verify.sh', 'README.md', 'src/../AGENTS.md', '/etc/passwd']) {
+    assert.throws(() => checkChanges([change(path, 'x')], policy), CandidateRejected, path);
+  }
+  assert.throws(() => checkChanges([change('src/a.ts', 'a'), change('src/A.ts', 'b')], policy), /repeats/);
+  assert.throws(() => checkChanges([{ ...change('src/link.ts', 'x'), mode: '120000' }], policy), /regular text files/);
+  assert.throws(() => checkChanges([{ path: 'src/logo.png', content: 'AAE=', mode: '100644', bytes: 2 }], policy), /not UTF-8/);
+  assert.throws(() => checkChanges([], policy), /no file/);
+  assert.throws(() => checkChanges(Array.from({ length: 61 }, (_, index) => change('src/' + index + '.ts', 'x')), policy), /61 files/);
+
+  const files: ChangedFile[] = [
+    { ...change('scripts/run.sh', '#!/bin/sh\n'), mode: '100755' }, change('src/empty.ts', ''),
+    { path: 'docs/neon-poc/status.md', content: null, mode: '100644', bytes: 0 },
+  ];
+  const options = { message: 'US1: statistics', at };
+  const sha = work.create(runId, baseSha, files, policy, options);
+  assert.equal(work.create(runId, baseSha, files, policy, options), sha, 'a restart builds the same commit');
+  assert.deepEqual(work.stats(runId, baseSha, sha).map(({ path, lines }) => [path, lines]),
+    [['docs/neon-poc/status.md', 1], ['scripts/run.sh', 1], ['src/empty.ts', 0]]);
+  await work.push(project, runId, sha, 'neon/lot-pilote/v1-us1');
+  assert.match(command(origin, 'git', 'ls-tree', '-r', sha), /100755 blob \w+\tscripts\/run\.sh/);
+});
+
+/** Moves the integration branch of the remote by one commit, as a merge from elsewhere would. */
+function moveIntegration(origin: string, from: string, path: string, content: string): string {
+  command(origin, 'git', 'checkout', '-q', '-B', integrationBranch, from);
+  writeFileSync(join(origin, path), content);
+  command(origin, 'git', 'add', '.');
+  command(origin, 'git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Other story');
+  const head = command(origin, 'git', 'rev-parse', 'HEAD');
+  command(origin, 'git', 'checkout', '-q', 'main');
+  return head;
+}
+
+test('a candidate takes a newer integration head, unless they conflict', async (t) => {
+  const { origin, project, baseSha, work } = fixture(t);
+  await work.prepare(project, runId, baseSha);
+  const candidate = work.create(runId, baseSha, [change('docs/neon-poc/status.md', 'Status: Available\n')], policy, { message: 'US1', at });
+  const options = { message: 'Update', at };
+
+  const other = moveIntegration(origin, baseSha, 'AGENTS.md', 'Use another account.\n');
+  const updated = await work.update(project, runId, candidate, other, options);
+  assert.ok(updated);
+  assert.equal(await work.update(project, runId, candidate, other, options), updated, 'the same merge gives the same commit');
+  assert.ok(await work.contains(project, runId, updated, other));
+  assert.ok(await work.contains(project, runId, updated, candidate));
+  assert.equal(await work.contains(project, runId, other, candidate), false);
+  assert.deepEqual(work.stats(runId, other, updated).map(({ path }) => path), ['docs/neon-poc/status.md']);
+
+  const conflicting = moveIntegration(origin, baseSha, 'docs/neon-poc/status.md', 'Status: Gone\n');
+  assert.equal(await work.update(project, runId, candidate, conflicting, options), undefined);
+});
+
+test('the journal entry is one commit on the integration head that touches only its file, once', async (t) => {
+  const { origin, project, baseSha, work } = fixture(t);
+  await work.prepare(project, runId, baseSha);
+  const head = moveIntegration(origin, baseSha, 'AGENTS.md', 'Use another account.\n');
+  const entry = { path: '.neon/journal/lot-pilote/v1-us1.md', content: '# US1\n', message: 'journal: US1', at };
+  const recorded = await work.recordJournal(project, runId, head, entry);
+  assert.equal(command(origin, 'git', 'rev-parse', integrationBranch), recorded);
+  assert.equal(command(origin, 'git', 'rev-parse', recorded + '^'), head);
+  assert.equal(command(origin, 'git', 'diff', '--name-only', head, recorded), entry.path);
+  assert.equal(await work.recordJournal(project, runId, recorded, entry), recorded, 'an entry already there is not written again');
+  await assert.rejects(work.recordJournal(project, runId, recorded, { ...entry, path: '.neon/config.json' }), /journal entry lives under/);
+  await assert.rejects(work.recordJournal(project, runId, recorded, { ...entry, path: '.neon/journal/../config.json' }));
 });

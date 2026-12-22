@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseControlConfig, projectSchema, repoContractV2Schema } from '../src/config.js'
 import { parseOutput } from '../src/outputs.js'
-import { checkFiles, intersectPaths, mayWrite, rightsFor } from '../src/policy.js'
+import { checkFiles, intersectPaths, mayWrite, reviewRules, rightsFor } from '../src/policy.js'
 import { buildPrompt, loadRoles, parseRole, resolveRole } from '../src/roles.js'
 import { selectRoute } from '../src/routing.js'
 
@@ -36,6 +36,18 @@ test('effective rights are profile, contract and operator together, minus what N
 
   const wide = rightsFor('fix', { ...contract, writePaths: ['.neon/', 'src/'] }, ['.neon/', 'src/'])
   assert.deepEqual(wide.write, ['src/'], 'the contract cannot grant itself')
+})
+
+test('a change is reviewed when it brings what the approved story never announced', () => {
+  const small = { size: 'S', introduces: [] as string[] } as const
+  const changed = (...paths: string[]) => paths.map((path) => ({ path, lines: 10 }))
+  assert.deepEqual(reviewRules(small, changed('src/stats.ts', 'test/stats.test.ts')), [])
+  assert.deepEqual(reviewRules(small, changed('package.json', 'package-lock.json')), ['unannounced-dependency'])
+  assert.deepEqual(reviewRules({ ...small, introduces: ['dependency'] }, changed('package.json')), [])
+  assert.deepEqual(reviewRules(small, changed('deploy/docker-compose.yml')), ['unannounced-service'])
+  assert.deepEqual(reviewRules(small, [{ path: 'src/stats.ts', lines: 401 }]), ['wide-change'])
+  assert.deepEqual(reviewRules({ ...small, size: 'M' }, [{ path: 'src/stats.ts', lines: 401 }]), [])
+  assert.deepEqual(reviewRules(small, [{ path: 'package-lock.json', lines: 9000 }]), [], 'a lock file has no size of its own')
 })
 
 test('the repository contract v2 refuses unsafe paths and duplicate checks', () => {
