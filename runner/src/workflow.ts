@@ -227,13 +227,19 @@ export class Controller {
 
   private async step(): Promise<void> {
     const projects = this.cfg.projects.filter((project) => project.publish);
+    this.lastPollAt ??= this.now();
+    let readable = true;
     for (const project of this.cfg.projects.filter((item) => !item.publish)) {
-      await this.githubGuard(async () => {
+      readable = await this.githubGuard(async () => {
         for (const issue of watched(project)) await this.gh.listIssueComments(project, issue);
         this.log('github_read_only', { repoId: project.id });
-      });
+      }) && readable;
     }
-    if (!projects.length) return;
+    if (!projects.length) {
+      if (readable) this.lastPollAt = this.now();
+      await this.pollHeartbeat(this.lastPollAt);
+      return;
+    }
     let control = this.state.getControl();
     if (control.paused) {
       for (const project of projects) await this.githubGuard(() => this.liftPause(project));
@@ -261,7 +267,6 @@ export class Controller {
       await this.alerts.heartbeat(byBreaker ? 'down' : 'up', 'Neon paused: ' + (control.reason ?? 'no reason given'));
       return;
     }
-    this.lastPollAt ??= this.now();
     let polled = true;
     for (const project of projects) {
       polled = await this.githubGuard(() => this.poll(project)) && polled;
@@ -276,8 +281,12 @@ export class Controller {
     for (const project of projects) {
       if (this.now() >= this.githubAvailableAt) await this.githubGuard(() => this.dispatch(project));
     }
-    const stale = this.now() - this.lastPollAt > pollStaleAfter;
-    await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'GitHub poll stale since ' + new Date(this.lastPollAt).toISOString() : 'OK');
+    await this.pollHeartbeat(this.lastPollAt);
+  }
+
+  private async pollHeartbeat(lastPollAt: number): Promise<void> {
+    const stale = this.now() - lastPollAt > pollStaleAfter;
+    await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'GitHub poll stale since ' + new Date(lastPollAt).toISOString() : 'OK');
   }
 
   private async breaker(project: Project, since: number): Promise<boolean> {
