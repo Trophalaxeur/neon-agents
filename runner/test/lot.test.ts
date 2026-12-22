@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { projectSchema } from '../src/config.js';
 import { needsReview } from '../src/graphs/prepare.js';
-import { issueDraft, lotHash, planGates, planLot, singleLot, storyMarker, updatedBody, type PlanFacts } from '../src/lot.js';
+import { issueDraft, lotHash, planGates, planLot, previewBody, singleLot, storyMarker, updatedBody, type PlanFacts } from '../src/lot.js';
 import type { StoryDraft } from '../src/outputs.js';
 import { State } from '../src/state.js';
 
@@ -93,6 +93,15 @@ test('model text cannot forge a marker or mention anyone, and an update keeps th
   const once = updatedBody(lot, lot.stories[0]!, 'Original text by a human.');
   assert.ok(once.startsWith('Original text by a human.'));
   assert.equal(updatedBody(lot, lot.stories[0]!, once), once);
+});
+
+test('the preview says what the request still needs after a bounded lot, outside the approved hash', () => {
+  const identity = { repoId: 1, lot: 'lot-pilote', version: 1, runId: 'run-1', createdAt: 1, steeringIssue: 1 };
+  const whole = planLot(identity, [story('US1')], ' ');
+  const partial = planLot(identity, [story('US1')], 'The `stats` command,\nasked by @octocat.');
+  assert.ok(!previewBody(whole).includes('Not in this lot'));
+  assert.ok(previewBody(partial).includes('\nNot in this lot: The `stats` command, asked by ＠octocat.\n'));
+  assert.equal(partial.hash, whole.hash);
 });
 
 test('the proportionality review runs on new dependencies, services, contracts or large stories', () => {

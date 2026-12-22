@@ -140,9 +140,9 @@ function withHash(lot: Omit<Lot, 'hash'>): Lot {
   return { ...lot, hash: lotHash(lot) };
 }
 
-export function planLot(identity: LotIdentity, stories: StoryDraft[]): Lot {
+export function planLot(identity: LotIdentity, stories: StoryDraft[], later = ''): Lot {
   return withHash({
-    ...identity, status: 'proposing', route: 'prepare-backlog',
+    ...identity, status: 'proposing', route: 'prepare-backlog', ...(later.trim() ? { later: line(later, 1000) } : {}),
     stories: stories.map((story): LotStory => ({
       key: story.key, title: line(story.title, 200), summary: block(story.summary, 2000),
       criteria: story.criteria.map((item) => line(item, 500)), deps: story.deps, refs: story.refs.map((ref) => line(ref, 300)),
@@ -197,6 +197,7 @@ export function previewBody(lot: Lot): string {
   return [
     'Neon proposes lot `' + lot.lot + '@v' + lot.version + '` (`' + lot.hash.slice(0, 12) + '`). ' + summary, '',
     '| Story | Issue | Title | Size | Depends on |', '|---|---|---|---|---|', ...rows, '',
+    ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
     'Approve it with `/neon execute ' + lot.lot + '@v' + lot.version + '`. Nothing starts before that.',
     'Run: `' + lot.runId + '`.',
   ].join('\n');

@@ -114,7 +114,7 @@ Neon never writes `.neon/`, `.github/` or a file a check runs (`src/policy.ts`).
 
 **Roles.** Built-in roles live in `roles/<name>/ROLE.md` (YAML header: version, persona, access, output, model default
 and escalation, timeout) and `roles/personas.yml`. A project role adds guidance only; its version is recorded as
-`planner@1.0.0+project@1.1.0`. Every agent turn runs on a route chosen by rules (`src/routing.ts`: role default,
+`planner@1.1.0+project@1.1.0`. Every agent turn runs on a route chosen by rules (`src/routing.ts`: role default,
 project override, escalation on retries, operator defaults and allowlist), journaled as `route.selected`.
 
 **Flow.** `/neon start` by the maintainer on a steering issue queues a run. The `prepare` graph (`src/graphs/prepare.ts`)

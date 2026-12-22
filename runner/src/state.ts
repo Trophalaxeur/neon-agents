@@ -113,6 +113,8 @@ export interface Lot {
   steeringIssue: number
   route: 'prepare-backlog' | 'fix' | 'story'
   stories: LotStory[]
+  /** What the request still needs after this lot, in the planner's words. Shown, not approved: outside the hash. */
+  later?: string
 }
 
 export interface Question {

@@ -407,7 +407,7 @@ export class PrepareFlow {
           this.propose(run, singleLot(identity, outcome.triage.route as 'fix' | 'story', run.brief.title, outcome.triage.reason, outcome.triage.refs));
           break;
         case 'plan': {
-          const lot = planLot(identity, outcome.plan.stories);
+          const lot = planLot(identity, outcome.plan.stories, outcome.plan.message);
           const budget = this.reserve(project, run, lot);
           this.ctx.gate(budget, run, { stepId: 'gates' });
           if (budget.verdict === 'refused') this.ctx.block(run, budget.reason + ' No issue was written.');

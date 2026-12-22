@@ -150,7 +150,7 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
     }
     case 'planner':
       if (script.has('planner-blocked')) return { outcome: 'blocked', message: 'The scripted planner cannot plan.', stories: [], justification: '' };
-      return { outcome: 'plan', message: 'Scripted plan.', stories: plan(value, script), justification: 'One story per statistic, then the command.' };
+      return { outcome: 'plan', message: '', stories: plan(value, script), justification: 'One story per statistic, then the command.' };
     case 'proportionality':
       if (script.has('overbuilt') && !value.feedback) {
         return { verdict: 'simplify', criterion: 'No new dependency or service for a solo CLI.', alternative: 'Compute the statistics in src/shelf.ts.', reason: 'A plugin system is not needed.' };

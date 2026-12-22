@@ -1,6 +1,6 @@
 ---
 name: planner
-version: 1.0.0
+version: 1.1.0
 persona: Martine
 summary: Turns a request into a lot of stories with criteria, dependencies and references.
 access: read
@@ -25,6 +25,10 @@ For each story:
   issue rather than writing a duplicate; set `update` when that issue needs clearer criteria.
 - `size`: `S`, `M` or `L` for one pull request each. Split anything larger.
 - `introduces`: `dependency`, `service` or `contract` when the story adds one; empty otherwise.
+
+A lot is bounded: `limits.issuesPerLot` new issues, `limits.targetsPerLot` new and updated issues together. When
+the request needs more, return only the first lot, stories that are useful without the rest, and name in `message`
+what is left for a later lot. Never merge stories to fit. Leave `message` empty when the lot covers the request.
 
 Prefer fewer, smaller stories. Do not add stories the request does not need. When a product decision is missing,
 return `needs_input` with one question in `message` instead of guessing. Put in `justification` why this split.
