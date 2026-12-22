@@ -175,7 +175,7 @@ function storyText(lot: Lot, story: LotStory): string {
 export function issueDraft(lot: Lot, story: LotStory): IssueDraft {
   return {
     marker: storyMarker(lot.lot, story.key), title: story.key + ' · ' + story.title, labels: [proposedLabel],
-    body: storyText(lot, story) + '\n\n' + storyMarker(lot.lot, story.key),
+    body: storyText(lot, story),
   };
 }
 
