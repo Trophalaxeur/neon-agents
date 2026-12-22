@@ -1,6 +1,6 @@
 // Stories of an approved lot, pure part: branch names and the texts Neon writes for one story (pull request,
 // squash commit, decision, journal entry). Issue and model texts are redacted and defused before they are quoted.
-import type { MergeRequest, PullDraft } from './github.js';
+import { integrationBranch, type MergeRequest, type PullDraft } from './github.js';
 import { line } from './lot.js';
 import type { StoryOutcome } from './graphs/story.js';
 import type { Decision, Lot, LotStory, NeonEvent, Question, Run } from './state.js';
@@ -96,12 +96,14 @@ export function journalEntry(record: StoryRecord): string {
   ].join('\n');
 }
 
-export function lotDoneBody(lot: Lot, runs: Run[], integration: string): string {
+/** `head` is the integration commit that holds the whole lot. */
+export function lotDoneBody(lot: Lot, runs: Run[], baseRef: string, head: string): string {
   const pull = (story: LotStory) => runs.find((run) => run.story?.key === story.key && run.mergeSha)?.prNumber;
   return [
-    'Lot `' + lotLabel(lot) + '` is done: ' + lot.stories.length + (lot.stories.length > 1 ? ' stories are' : ' story is') + ' merged into `' + integration + '`.', '',
+    'Lot `' + lotLabel(lot) + '` is done: ' + lot.stories.length + (lot.stories.length > 1 ? ' stories are' : ' story is') + ' merged into `' + integrationBranch + '`.', '',
     ...lot.stories.map((story) => '- ' + story.key + ' · ' + story.title + ' (#' + pull(story) + ')'), '',
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
+    'Once you have checked the result, move `' + baseRef + '` there with `/neon promote ' + head + '`.',
     'Prepare the next lot with `/neon start`.',
   ].join('\n');
 }

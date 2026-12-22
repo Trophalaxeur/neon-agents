@@ -30,7 +30,7 @@ export interface InboxItem {
   authorId: number
   createdAt: number
   decision: string
-  command?: 'start' | 'answer' | 'execute' | 'resume' | 'calibration'
+  command?: 'start' | 'answer' | 'execute' | 'resume' | 'calibration' | 'promote'
   questionId?: string
   answer?: string
   /** `/neon execute <lot>@v<version>` */
@@ -38,6 +38,9 @@ export interface InboxItem {
   version?: number
   /** `/neon calibration on|off` */
   calibration?: 'on' | 'off'
+  /** `/neon promote <commit>`; `promotedFrom` is the base head read just before the branch was moved. */
+  commit?: string
+  promotedFrom?: string
   runId?: string
 }
 

@@ -246,3 +246,31 @@ test("the integration branch is created once, where it was asked", async () => {
   assert.equal(await github.ensureIntegration(repo, "e".repeat(40)), candidateSha);
   assert.equal(creates, 1);
 });
+
+test("an ancestor is told by the comparison, and an unknown commit is not one", async () => {
+  const head = "d".repeat(40);
+  const statuses: Record<string, string> = { ["a".repeat(40)]: "ahead", [head]: "identical", ["b".repeat(40)]: "behind", ["c".repeat(40)]: "diverged" };
+  const github = mockGithub((request, url) => {
+    assert.equal(request.method, "GET");
+    const [commit = "", compared] = decodeURIComponent(url.pathname).replace(`${ownerPath}/compare/`, "").split("...");
+    assert.equal(compared, head);
+    return statuses[commit] ? response({ status: statuses[commit] }) : response({ message: "Not Found" }, { status: 404 });
+  });
+  const contained = await Promise.all(["a", "d", "b", "c", "e"].map((letter) => github.contains(repo, head, letter.repeat(40))));
+  assert.deepEqual(contained, [true, true, false, false, false]);
+  await assert.rejects(github.contains(repo, "main", head), TypeError);
+});
+
+test("a promotion never forces the branch", async () => {
+  let refuse = false;
+  const github = mockGithub(async (request, url) => {
+    assert.equal(request.method, "PATCH");
+    assert.equal(decodeURIComponent(url.pathname), `${ownerPath}/git/refs/heads/main`);
+    assert.deepEqual(await request.json(), { sha: candidateSha, force: false });
+    return refuse ? response({ message: "Update is not a fast forward" }, { status: 422 }) : response({ ref: "refs/heads/main", object: { type: "commit", sha: candidateSha } });
+  });
+  await github.fastForward(repo, "main", candidateSha);
+  refuse = true;
+  await assert.rejects(github.fastForward(repo, "main", candidateSha), (error) => error instanceof GitHubTransportError && error.status === 422);
+  await assert.rejects(github.fastForward(repo, "main", "HEAD"), TypeError);
+});

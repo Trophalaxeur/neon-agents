@@ -148,6 +148,7 @@ when the controller starts.
 | `/neon answer D<n> keep\|simplify` | Decides on a change the proportionality review finds too large. The pull request is not merged before. |
 | `/neon resume` | Goes on with a blocked run. If only the pull request or an effect was wrong, the same run continues; otherwise a new run starts on a fresh base and knows why the last one stopped. During a pause it lifts the pause. |
 | `/neon calibration on\|off` | Who merges the verified stories: the maintainer (`on`) or Neon (`off`). Without it, the maintainer merges the first `calibration` stories (contract, default 3). |
+| `/neon promote <sha>` | Moves the base branch (`main`) forward to that exact commit of `neon/integration` (full SHA; the end-of-lot comment gives the command). Never forced: if `main` holds other commits, merge it into `neon/integration` first. |
 
 **One story.** One story of a lot runs at a time, in the order of its dependencies, on the head of `neon/integration`
 (created from the base branch by the first story). Its run lives on the steering issue; its branch is
@@ -167,7 +168,10 @@ A green candidate is pushed and gets one pull request into `neon/integration`.
 issues are open, no `D<n>` is pending, no `- [ ] 👤` item is unchecked and calibration is over. If the branch moved, the
 change is merged with the new head and only the checks run again. The next story starts once the merge commit is proven
 on `neon/integration` and the journal commit (`.neon/journal/<lot>/v<N>-us<n>.md`, written by the controller) is on top.
-`main` never moves; the promotion comes with M4.
+
+**Promotion.** `main` only moves by `/neon promote`. The command is recorded, then carried out: when GitHub's answer is
+lost, the next pass finds the commit on `main` and confirms instead of writing again. The story issues close when their
+commits (`Closes #<n>`) reach `main`.
 
 **When it stops.** A blocked run says why on the steering issue and by mail. Red checks on `neon/integration` that a story
 could not repair, or more than three blocked runs, pause Neon.

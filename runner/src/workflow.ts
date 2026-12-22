@@ -43,6 +43,8 @@ export function parseCommand(body: string) {
   if (command === '/neon resume') return { command: 'resume' } as const;
   const calibration = /^\/neon calibration (on|off)$/.exec(command ?? '')?.[1];
   if (calibration) return { command: 'calibration', calibration: calibration as 'on' | 'off' } as const;
+  const promotion = /^\/neon promote ([0-9a-f]{40})$/.exec(command ?? '')?.[1];
+  if (promotion) return { command: 'promote', commit: promotion } as const;
   const approval = /^\/neon execute ([a-z][a-z0-9-]{0,39})@v([1-9]\d{0,5})$/.exec(command ?? '');
   if (approval) return { command: 'execute', lot: approval[1]!, version: Number(approval[2]) } as const;
   const choice = /^\/neon answer (D[1-9]\d{0,7}) +([A-Za-z]{1,20})$/.exec(command ?? '');
@@ -267,6 +269,7 @@ export class Controller {
       await this.githubGuard(() => this.approveDeferred(project));
       await this.githubGuard(() => this.checkOpenPulls(project));
       await this.githubGuard(() => this.story.advance(project));
+      await this.githubGuard(() => this.story.promotions(project));
     }
     if (polled) this.lastPollAt = this.now();
     if (await this.breaker(projects[0]!, control.changedAt)) return;
@@ -426,6 +429,7 @@ export class Controller {
       if (command.command !== 'start') {
         if (command.command === 'answer') this.story.decide(project, item, save);
         else if (command.command === 'calibration') this.story.calibrate(project, item, save);
+        else if (command.command === 'promote') this.story.promote(project, item, save);
         else if (command.command === 'execute') await this.story.approve(project, item, save);
         else await this.story.resume(project, item, save, this.state.getControl().reason === liftedBy(comment.id));
         continue;

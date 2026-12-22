@@ -47,7 +47,7 @@ const expectationSchema = z.strictObject({
     commentPosts: z.number().int().nonnegative(), pullCreates: z.number().int().nonnegative(),
     pushes: z.number().int().nonnegative(), labels: z.number().int().nonnegative(),
     issueCreates: z.number().int().nonnegative(), issueUpdates: z.number().int().nonnegative(),
-    merges: z.number().int().nonnegative(),
+    merges: z.number().int().nonnegative(), promotions: z.number().int().nonnegative(),
   }).partial().default({}),
   /** Label → number of issues carrying it. */
   labelled: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
@@ -71,6 +71,10 @@ const expectationSchema = z.strictObject({
   /** Subjects of the mails, in order; each must contain its text. */
   mailed: z.array(z.string().min(1)).optional(),
   mainUnchanged: z.literal(true).optional(),
+  /** Branch whose head `main` must be at. */
+  mainAt: z.string().min(1).optional(),
+  /** Issues that must be closed on the simulated GitHub. */
+  closed: z.array(issueNumber).default([]),
   botComments: z.record(issueKey, z.number().int().nonnegative()).default({}),
   /** `<branch>:<path>` → text the file must contain on that branch. */
   contents: z.record(z.string().regex(/^[^:]+:[^:]+$/), z.string().min(1)).default({}),
@@ -94,6 +98,7 @@ const stepSchema = z.union([
   z.strictObject({ issue: z.strictObject({
     title: z.string().min(1), body: z.string(), labels: z.array(z.string().min(1)).max(5).default([]), project: projectKey.optional(),
   }) }),
+  /** `{head:<branch>}` in the body stands for the current head of that branch. */
   z.strictObject({ comment: z.strictObject({ issue: issueNumber, author, body: z.string().min(1), project: projectKey.optional() }) }),
   /** Edits the last comment posted by the scenario. */
   z.strictObject({ edit: z.strictObject({ body: z.string().min(1) }) }),
@@ -196,6 +201,8 @@ class RoutedGithub implements GitHubPort {
   pull(repo: Repo, number: number) { return this.of(repo).pull(repo, number); }
   mergePull(...args: Parameters<GitHubPort['mergePull']>) { return this.of(args[0]).mergePull(...args); }
   ensureIntegration(repo: Repo, from: string) { return this.of(repo).ensureIntegration(repo, from); }
+  contains(repo: Repo, head: string, commit: string) { return this.of(repo).contains(repo, head, commit); }
+  fastForward(repo: Repo, branch: string, commit: string) { return this.of(repo).fastForward(repo, branch, commit); }
 }
 
 interface SimProject {
@@ -298,8 +305,14 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     for (const [index, step] of scenario.steps.entries()) {
       if ('issue' in step) byKey(step.issue.project).gh.createIssue(step.issue.title, step.issue.body, step.issue.labels);
       else if ('comment' in step) {
-        const { issue, author: by, body } = step.comment;
+        const { issue, author: by } = step.comment;
         const project = byKey(step.comment.project);
+        const { branches } = project.gh.snapshot();
+        const body = step.comment.body.replace(/\{head:([^}]+)\}/g, (_match, branch: string) => {
+          const head = branches[branch];
+          if (!head) throw new Error('comment: no branch ' + branch);
+          return head;
+        });
         lastComment = { project, id: (by === 'bot' ? project.gh.comment(issue, botAuthorId, body, 'Bot')
           : project.gh.comment(issue, by === 'maintainer' ? maintainerId : by, body)).id };
       } else if ('edit' in step) {
@@ -415,6 +428,10 @@ function check(expect: Expectation, context: CheckContext): string[] {
     }
   }
   if (expect.mainUnchanged && snapshot.branches.main !== baseSha) failures.push('main moved from the seed SHA');
+  if (expect.mainAt && snapshot.branches.main !== snapshot.branches[expect.mainAt]) failures.push('main is not at the head of ' + expect.mainAt);
+  for (const number of expect.closed) {
+    if (snapshot.issues.find((issue) => issue.number === number)?.state !== 'closed') failures.push('issue #' + number + ' is not closed');
+  }
   for (const [key, count] of Object.entries(expect.botComments)) {
     const actual = snapshot.comments.filter((comment) => comment.issueNumber === Number(key) && comment.authorType === 'Bot').length;
     if (actual !== count) failures.push('issue #' + key + ': ' + actual + ' bot comments, expected ' + count);

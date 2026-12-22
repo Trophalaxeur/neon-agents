@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  approvalGate, decisionGate, lotStartGate, mergeGate, openHumanItems, redIntegrationBreaker, steeringGate, type MergeFacts,
+  approvalGate, decisionGate, lotStartGate, mergeGate, openHumanItems, promotionGate, redIntegrationBreaker, steeringGate, type MergeFacts,
 } from '../src/guards.js';
 import type { Decision, Lot, Run } from '../src/state.js';
 import { parseCommand } from '../src/workflow.js';
@@ -23,11 +23,12 @@ test('lot commands are read on the first line only, and nothing else is one', ()
   assert.deepEqual(parseCommand('/neon execute lot-pilote@v2\nThanks!'), { command: 'execute', lot: 'lot-pilote', version: 2 });
   assert.deepEqual(parseCommand('/neon resume'), { command: 'resume' });
   assert.deepEqual(parseCommand('/neon calibration off'), { command: 'calibration', calibration: 'off' });
+  assert.deepEqual(parseCommand('/neon promote ' + head), { command: 'promote', commit: head });
   assert.deepEqual(parseCommand('/neon answer D3 keep'), { command: 'answer', questionId: 'D3', answer: 'keep' });
   assert.deepEqual(parseCommand('/neon answer Q1 ISO dates\nplease'), { command: 'answer', questionId: 'Q1', answer: 'ISO dates\nplease' });
   for (const body of ['/neon execute lot-pilote', '/neon execute lot-pilote@v0', '/neon execute Lot@v1', '/neon execute lot-pilote@v1 now',
     '> /neon execute lot-pilote@v1', ' /neon resume', 'Hi\n/neon resume', '/neon calibration', '/neon answer D3', '/neon answer D3 keep it',
-    '/neon promote ' + head]) {
+    '/neon promote', '/neon promote main', '/neon promote ' + head.slice(0, 12), '/neon promote ' + head + ' now']) {
     assert.equal(parseCommand(body), undefined, body);
   }
 });
@@ -96,4 +97,16 @@ test('a story blocked by a red integration branch trips the breaker until Neon i
   assert.equal(redIntegrationBreaker([blocked], at).verdict, 'refused');
   assert.equal(redIntegrationBreaker([blocked], at + 10).verdict, 'allowed');
   assert.equal(redIntegrationBreaker([run({ status: 'blocked', updatedAt: at + 10 })], at).verdict, 'allowed');
+});
+
+test('a promotion only moves the base forward, to a commit of the integration branch', () => {
+  const facts = { commit: head, baseRef: 'main', onIntegration: true, onBase: false, forward: true };
+  const judged = (change: Partial<typeof facts>) => {
+    const gate = promotionGate({ ...facts, ...change });
+    return [gate.rule, gate.verdict];
+  };
+  assert.deepEqual(judged({}), ['fast-forward', 'allowed']);
+  assert.deepEqual(judged({ onIntegration: false }), ['on-integration', 'refused']);
+  assert.deepEqual(judged({ onBase: true }), ['already-promoted', 'refused']);
+  assert.deepEqual(judged({ forward: false }), ['fast-forward', 'refused']);
 });

@@ -8,9 +8,9 @@ import { GraphFlow, lotBase, plainText, type FlowContext, type LotBase } from '.
 import {
   buildStoryGraph, runStory, threadStatus, type CheckResult, type DevInput, type DevResult, type StoryBrief, type StoryOutcome, type StoryPorts,
 } from './graphs/story.js';
-import { GitHubTransportError, integrationBranch, type Issue, type PullState } from './github.js';
+import { GitHubRateLimitError, GitHubTransportError, integrationBranch, type Issue, type PullState } from './github.js';
 import {
-  approvalGate, decisionGate, mergeGate, openHumanItems, steeringGate, type GateDecision,
+  approvalGate, decisionGate, mergeGate, openHumanItems, promotionGate, steeringGate, type GateDecision,
 } from './guards.js';
 import { amendLot, driftedStories, type RemoteStories } from './lot.js';
 import type { ProportionalityOutput, QaOutput } from './outputs.js';
@@ -24,6 +24,8 @@ import {
 export const storyProfile = 'story';
 /** Refusals by GitHub of a merge every gate allowed (405, 409) before the run is blocked. */
 const maxMergeRefusals = 3;
+/** Final answers of GitHub to a promotion: missing right or protected branch, unknown commit, not a fast-forward. */
+const promotionRefusals = [403, 404, 409, 422];
 const outcomeSchema = 'story-outcome@1';
 /** Blocks about the pull request itself: once it is back in order the run goes on where it was. */
 const pullRules = ['pr-closed', 'pr-head', 'merge-refused', 'merge-proof', 'integration-missing'];
@@ -156,6 +158,61 @@ export class StoryFlow extends GraphFlow {
       this.judge(item, 'calibration', decision, save);
       if (decision.verdict === 'allowed') this.ctx.state.setCalibration(project.id, item.calibration!, this.ctx.now(), 'github:' + item.authorId);
     });
+  }
+
+  /** `/neon promote <commit>`: only recorded here; `promotions` carries it out, again after a crash if needed. */
+  promote(project: Project, item: InboxItem, save: SaveItem): void {
+    const steering = steeringGate(this.steering(project, item.issueNumber));
+    if (steering.verdict === 'allowed') save({ ...item, decision: 'deferred_promote' });
+    else this.ctx.state.tx(() => this.judge(item, 'promote', steering, save));
+  }
+
+  /**
+   * Moves the base branch forward to each commit the maintainer named. The base head is recorded before the write:
+   * when the answer of GitHub is lost, the next pass finds the commit on the base and knows this command put it there.
+   */
+  async promotions(project: Project): Promise<void> {
+    const { state, gh } = this.ctx;
+    for (const item of state.listInbox('deferred_promote')) {
+      if (item.repoId !== project.id) continue;
+      const commit = item.commit!;
+      const save: SaveItem = (decided) => state.saveInbox(decided);
+      const [base, integration] = [await gh.branchSha(project, project.baseRef), await gh.branchSha(project, integrationBranch)];
+      if (!base) throw new GitHubTransportError('read configured base');
+      const onBase = await gh.contains(project, base, commit);
+      if (item.promotedFrom === undefined || !onBase) {
+        const decision = promotionGate({
+          commit, baseRef: project.baseRef, onBase, onIntegration: integration !== null && await gh.contains(project, integration, commit),
+          forward: await gh.contains(project, commit, base),
+        });
+        if (decision.verdict !== 'allowed') {
+          state.tx(() => this.judge(item, 'promote', decision, save));
+          continue;
+        }
+        item.promotedFrom = base;
+        state.tx(() => {
+          save(item);
+          this.ctx.gate(decision, undefined, this.origin(item, 'promote', decision.verdict));
+        });
+        try {
+          await gh.fastForward(project, project.baseRef, commit);
+        } catch (error) {
+          if (!(error instanceof GitHubTransportError) || error instanceof GitHubRateLimitError || !promotionRefusals.includes(error.status ?? 0)) throw error;
+          state.tx(() => this.judge(item, 'promote', { ...decision, rule: 'github-refused', verdict: 'refused',
+            reason: 'GitHub refused to move `' + project.baseRef + '` (HTTP ' + error.status + ').' }, save));
+          continue;
+        }
+      }
+      state.tx(() => {
+        const run = state.findRun(project.id, item.issueNumber);
+        save({ ...item, decision: 'accepted', runId: run?.runId });
+        this.ctx.event('decision.recorded', undefined, { ...this.origin(item, 'promote', 'recorded'), data: {
+          decision: 'promote', reason: 'asked by the maintainer', branch: project.baseRef, from: item.promotedFrom, to: commit, commentId: item.commentId,
+        } });
+        if (run) this.ctx.effect(run, 'reply-' + item.commentId, 'comment', { body: '`' + project.baseRef + '` moved from `' + item.promotedFrom + '` to `' + commit + '`.' });
+      });
+      this.ctx.log('promoted', { repoId: project.id, branch: project.baseRef, from: item.promotedFrom, to: commit });
+    }
   }
 
   /**
@@ -597,7 +654,7 @@ export class StoryFlow extends GraphFlow {
       const merged = this.mergedKeys(lot);
       if (!lot.stories.every((item) => merged.has(item.key))) return;
       state.saveLot({ ...lot, status: 'done' });
-      const body = lotDoneBody(lot, this.runsOf(lot), integrationBranch);
+      const body = lotDoneBody(lot, this.runsOf(lot), project.baseRef, journalSha);
       this.ctx.effect(closed, 'lot-done', 'comment', { body });
       this.ctx.mail(closed, 'lot-done', lotLabel(lot) + ' is done', body);
     });

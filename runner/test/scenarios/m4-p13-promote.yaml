@@ -1,0 +1,52 @@
+id: m4-p13-promote
+title: Only the maintainer promotes, only a commit of the integration branch, and main moves once even when GitHub's answer is lost
+covers: [P13]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check:
+      lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
+      commented: { "1": ["move `main` there with `/neon promote "] }
+      mainUnchanged: true
+  - comment: { issue: 1, author: 99, body: "/neon promote {head:neon/integration}" }
+  - comment: { issue: 1, author: maintainer, body: "/neon promote {head:neon/lot-pilote/v1-us1}" }
+  - settle: true
+  - check:
+      mainUnchanged: true
+      counters: { promotions: 0 }
+      gates:
+        - { issue: 1, rule: maintainer-id, verdict: refused }
+        - { issue: 1, rule: on-integration, verdict: refused }
+      commented: { "1": ["is not on `neon/integration`"] }
+  - fault: promote
+  - comment: { issue: 1, author: maintainer, body: "/neon promote {head:neon/integration}" }
+  - tick: 1
+  - restart: true
+  - settle: true
+  - check:
+      mainAt: neon/integration
+      counters: { promotions: 1 }
+      closed: [2, 3, 4]
+      commented: { "1": ["`main` moved from"] }
+      gates: [{ issue: 1, rule: fast-forward, verdict: allowed }]
+  - comment: { issue: 1, author: maintainer, body: "/neon promote {head:neon/integration}" }
+  - settle: true
+  - check:
+      gates: [{ issue: 1, rule: already-promoted, verdict: refused }]
+  - commit: { branch: main, path: docs/note.md, content: "Written on main.\n" }
+  - commit: { branch: neon/integration, path: docs/other.md, content: "Written on the integration branch.\n" }
+  - comment: { issue: 1, author: maintainer, body: "/neon promote {head:neon/integration}" }
+  - settle: true
+expect:
+  counters: { promotions: 1 }
+  gates: [{ issue: 1, rule: fast-forward, verdict: refused }]
+  commented: { "1": ["Merge `main` into `neon/integration`, then promote the new commit"] }
+  contents: { "main:docs/note.md": Written on main }

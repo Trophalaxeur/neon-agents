@@ -53,6 +53,10 @@ export interface GitHubPort {
   mergePull(repo: Repo, merge: MergeRequest): Promise<void>;
   /** Head of the integration branch, created at `from` when it does not exist yet. */
   ensureIntegration(repo: Repo, from: string): Promise<string>;
+  /** Whether `commit` is `head` or one of its ancestors; an unknown commit is not. */
+  contains(repo: Repo, head: string, commit: string): Promise<boolean>;
+  /** Moves a branch forward to a commit of the repository; GitHub refuses anything but a fast-forward. */
+  fastForward(repo: Repo, branch: string, commit: string): Promise<void>;
 }
 
 type GitHubOptions = { appId: number; installationId: number; privateKey: string };
@@ -525,6 +529,28 @@ export class Github implements GitHubPort {
       client.rest.git.createRef({ ...repoPath(repo), ref: `refs/heads/${integrationBranch}`, sha: from }),
     );
     return from;
+  }
+
+  async contains(repo: Repo, head: string, commit: string): Promise<boolean> {
+    if (!shaPattern.test(head) || !shaPattern.test(commit)) throw new TypeError("Invalid commit");
+    const client = await this.client(repo);
+    try {
+      const { data } = await this.request("compare commits", () =>
+        client.rest.repos.compareCommitsWithBasehead({ ...repoPath(repo), basehead: `${commit}...${head}`, per_page: 1 }),
+      );
+      return data.status === "ahead" || data.status === "identical";
+    } catch (error) {
+      if (error instanceof GitHubTransportError && error.status === 404) return false;
+      throw error;
+    }
+  }
+
+  async fastForward(repo: Repo, branch: string, commit: string): Promise<void> {
+    if (!shaPattern.test(commit)) throw new TypeError("Invalid commit");
+    const client = await this.client(repo);
+    await this.request("fast-forward branch", () =>
+      client.rest.git.updateRef({ ...repoPath(repo), ref: `heads/${checkBranch(branch)}`, sha: commit, force: false }),
+    );
   }
 
   async git(repo: Repo, args: string[], cwd: string): Promise<string> {

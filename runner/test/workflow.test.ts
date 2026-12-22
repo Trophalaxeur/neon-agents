@@ -110,6 +110,8 @@ class FixtureGithub implements GitHubPort {
   async pull(): Promise<never> { throw new Error('Not used by the POC flow'); }
   async mergePull(): Promise<never> { throw new Error('Not used by the POC flow'); }
   async ensureIntegration(): Promise<never> { throw new Error('Not used by the POC flow'); }
+  async contains(): Promise<never> { throw new Error('Not used by the POC flow'); }
+  async fastForward(): Promise<never> { throw new Error('Not used by the POC flow'); }
 }
 
 class FixtureWorker {

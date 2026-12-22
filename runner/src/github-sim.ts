@@ -14,7 +14,7 @@ import {
 } from './github.js';
 
 export const simBotId = 900;
-export const simFaults = ['comment', 'pull', 'push', 'issue', 'merge'] as const;
+export const simFaults = ['comment', 'pull', 'push', 'issue', 'merge', 'promote'] as const;
 export type SimFault = typeof simFaults[number];
 /** Author of the issues the scenario writes, standing for the maintainer or a teammate. */
 export const simHumanId = 17;
@@ -54,6 +54,8 @@ export interface SimCounters {
   issueUpdates?: number;
   /** Merges by Neon, not by a human. Absent in documents written before Neon merged. */
   merges?: number;
+  /** Fast-forwards of a base branch. Absent in documents written before the promotion. */
+  promotions?: number;
 }
 
 interface SimDocument {
@@ -281,6 +283,32 @@ export class SimulatedGithub implements GitHubPort {
     if (existing) return existing;
     git(this.remote, ['update-ref', 'refs/heads/' + integrationBranch, from, '0'.repeat(40)]);
     return from;
+  }
+
+  async contains(repo: Repo, head: string, commit: string): Promise<boolean> {
+    this.read(repo);
+    try {
+      git(this.remote, ['merge-base', '--is-ancestor', commit, head]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async fastForward(repo: Repo, branch: string, commit: string): Promise<void> {
+    this.read(repo);
+    const from = this.ref(checkBranch(branch));
+    if (!from) throw new GitHubTransportError('fast-forward branch', 404);
+    if (!await this.contains(repo, commit, from)) throw new GitHubTransportError('fast-forward branch', 422);
+    const messages = git(this.remote, ['log', '--format=%B', from + '..' + commit]);
+    git(this.remote, ['update-ref', 'refs/heads/' + branch, commit, from]);
+    // GitHub closes the issues named by the commits that reach the default branch.
+    const closed = new Set([...messages.matchAll(/^Closes #([1-9]\d*)$/gm)].map((match) => Number(match[1])));
+    this.mutate((document) => {
+      for (const issue of document.issues) if (closed.has(issue.number)) issue.state = 'closed';
+      document.counters.promotions = (document.counters.promotions ?? 0) + 1;
+    });
+    this.lose('promote');
   }
 
   async labelReview(repo: Repo, number: number): Promise<void> {

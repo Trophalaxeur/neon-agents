@@ -7,7 +7,7 @@ import type { Decision, Lot, Run } from './state.js';
 export type Verdict = 'allowed' | 'refused' | 'deferred';
 
 export interface GateDecision {
-  gate: 'admission' | 'answer' | 'publication' | 'effect' | 'breaker' | 'plan' | 'budget' | 'approval' | 'decision' | 'resume' | 'merge';
+  gate: 'admission' | 'answer' | 'publication' | 'effect' | 'breaker' | 'plan' | 'budget' | 'approval' | 'decision' | 'resume' | 'merge' | 'promotion';
   rule: string;
   verdict: Verdict;
   reason: string;
@@ -121,6 +121,20 @@ export function mergeGate(facts: MergeFacts): GateDecision {
     return merge('calibration', 'deferred', 'Calibration: the maintainer merges this story.', { limit, counters: { merged } });
   }
   return merge('verified-sha', 'allowed', 'The verified SHA is the head and the integration branch has not moved.');
+}
+
+/** Whether the base branch may move to `commit`: only forward, and only to what the integration branch already holds. */
+export function promotionGate(facts: { commit: string; baseRef: string; onIntegration: boolean; onBase: boolean; forward: boolean }): GateDecision {
+  const { commit, baseRef } = facts;
+  const target = 'branch:' + baseRef;
+  const refused = (rule: string, reason: string) => decision('promotion', rule, 'refused', reason, { target });
+  if (!facts.onIntegration) return refused('on-integration', '`' + commit + '` is not on `neon/integration`.');
+  if (facts.onBase) return refused('already-promoted', '`' + baseRef + '` already holds `' + commit + '`.');
+  if (!facts.forward) {
+    return refused('fast-forward', '`' + baseRef + '` holds commits that `' + commit + '` does not. Merge `' + baseRef
+      + '` into `neon/integration`, then promote the new commit.');
+  }
+  return decision('promotion', 'fast-forward', 'allowed', '`' + baseRef + '` moves forward to `' + commit + '`.', { target });
 }
 
 export function issueGate(issueNumber: number, existing: Run | undefined, issue?: Issue): GateDecision {
