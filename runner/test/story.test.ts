@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { NodeSqliteSaver } from '../src/graphs/checkpointer.js';
 import { StoryLifecycle } from '../src/graphs/lifecycle.js';
@@ -307,11 +308,16 @@ test('P10: a controller killed while checks run resumes the same thread without 
   const child = join(import.meta.dirname, 'fixtures', 'story-child.js');
 
   const first = spawn(process.execPath, [child, dir, 'begin'], { stdio: 'ignore' });
-  const crashPoint = () => {
-    const calls = readCalls(log);
-    const ended = (key: string) => calls.some((entry) => entry.key === key && entry.phase === 'end');
-    return countStarts(log, 'check:tests:' + sha2) === 1 && ended('check:lint:' + sha2) && ended('qa:' + sha2);
+  // A branch counts as finished once its result is in the checkpoint, a moment after its call has returned.
+  const stored = (channel: string) => {
+    const graphs = new DatabaseSync(join(dir, 'graphs.db'), { readOnly: true });
+    try {
+      return graphs.prepare('SELECT 1 FROM writes WHERE channel = ? AND instr(value, ?) > 0').get(channel, sha2) !== undefined;
+    } finally {
+      graphs.close();
+    }
   };
+  const crashPoint = () => countStarts(log, 'check:tests:' + sha2) === 1 && stored('checkResults') && stored('qaVerdicts');
   for (let waited = 0; !crashPoint(); waited += 20) {
     if (waited > 10_000) throw new Error('The child never reached the crash point');
     await new Promise((resolve) => setTimeout(resolve, 20));
