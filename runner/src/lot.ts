@@ -1,9 +1,9 @@
-// Lot preparation, pure part: the gates a planner draft must pass before any GitHub write, the manifest
-// `lot@vN` and its hash, and the texts Neon writes on GitHub. Model text is redacted and defused here:
-// no mention, no HTML comment that could pass for a Neon marker.
+// Lots, pure part: the gates a planner draft must pass before any GitHub write, the manifest `lot@vN` and its
+// hash, the texts Neon writes on GitHub, and the next version read back from edited issues. Model text is
+// redacted and defused here: no mention, no HTML comment that could pass for a Neon marker.
 import { createHash } from 'node:crypto';
 import { repoPath, type Project } from './config.js';
-import type { IssueDraft } from './github.js';
+import { renderedBody, type Issue, type IssueDraft } from './github.js';
 import type { GateDecision } from './guards.js';
 import type { StoryDraft } from './outputs.js';
 import { redact } from './redact.js';
@@ -11,19 +11,31 @@ import { canonical, type Lot, type LotStory } from './state.js';
 
 export const proposedLabel = 'neon:proposed';
 
-export function storyMarker(lot: string, key: string): string {
-  return '<!-- neon:lot:' + lot + ':story:' + key + ' -->';
+/** The version keeps a second lot on the same steering issue from adopting the issues of the first one. */
+export function storyMarker(lot: string, version: number, key: string): string {
+  return '<!-- neon:lot:' + lot + ':v' + version + ':story:' + key + ' -->';
+}
+
+/** The marker of a story whatever version wrote it: an amended lot keeps the issues of the version before. */
+function anyMarker(lot: string, key: string): RegExp {
+  return new RegExp('^<!-- neon:lot:' + lot + ':(?:v\\d+:)?story:' + key + ' -->$', 'm');
+}
+
+/** Hash of an issue as the maintainer reads it: line endings, trailing blanks and ticked boxes do not count. */
+export function textHash(issue: Pick<Issue, 'title' | 'body'>): string {
+  const plain = (text: string) => text.replaceAll('\r\n', '\n').replace(/^(\s*[-*] )\[[xX]\]/gm, '$1[ ]').trimEnd();
+  return createHash('sha256').update(canonical({ title: plain(issue.title), body: plain(issue.body) })).digest('hex');
 }
 
 function defuse(text: string): string {
   return redact(text).replaceAll('@', '＠').replaceAll('<', '‹').replaceAll('>', '›');
 }
 
-function line(text: string, max: number): string {
+export function line(text: string, max: number): string {
   return defuse(text).replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max);
 }
 
-function block(text: string, max: number): string {
+export function block(text: string, max: number): string {
   return defuse(text).replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ').trim().slice(0, max);
 }
 
@@ -41,7 +53,7 @@ function plan(rule: string, verdict: 'allowed' | 'refused', reason: string, extr
   return { gate: 'plan', rule, verdict, reason, ...extra };
 }
 
-function cycle(stories: StoryDraft[]): string[] | undefined {
+function cycle(stories: Pick<LotStory, 'key' | 'deps'>[]): string[] | undefined {
   const deps = new Map(stories.map((story) => [story.key, story.deps]));
   const state = new Map<string, 'open' | 'done'>();
   const path: string[] = [];
@@ -140,8 +152,28 @@ function withHash(lot: Omit<Lot, 'hash'>): Lot {
   return { ...lot, hash: lotHash(lot) };
 }
 
-export function planLot(identity: LotIdentity, stories: StoryDraft[], later = ''): Lot {
-  return withHash({
+/** The issues the lot points at as they are now, by number: what is approved is what the maintainer can read. */
+export type IssueTexts = ReadonlyMap<number, Pick<Issue, 'title' | 'body'>>;
+
+/** The text the story's issue has once the lot is proposed. */
+function proposedText(lot: Omit<Lot, 'hash'>, story: LotStory, texts: IssueTexts): Pick<Issue, 'title' | 'body'> | undefined {
+  if (story.action === 'create') {
+    const draft = issueDraft(lot, story);
+    return { title: draft.title, body: renderedBody(draft.body, draft.marker) };
+  }
+  const current = texts.get(story.issue!);
+  return current && story.action === 'update' ? { ...current, body: updatedBody(lot, story, current.body) } : current;
+}
+
+function sealed(lot: Omit<Lot, 'hash'>, texts: IssueTexts): Lot {
+  return withHash({ ...lot, stories: lot.stories.map((story) => {
+    const text = proposedText(lot, story, texts);
+    return text ? { ...story, textHash: textHash(text) } : story;
+  }) });
+}
+
+export function planLot(identity: LotIdentity, stories: StoryDraft[], later = '', texts: IssueTexts = new Map()): Lot {
+  return sealed({
     ...identity, status: 'proposing', route: 'prepare-backlog', ...(later.trim() ? { later: line(later, 1000) } : {}),
     stories: stories.map((story): LotStory => ({
       key: story.key, title: line(story.title, 200), summary: block(story.summary, 2000),
@@ -150,53 +182,130 @@ export function planLot(identity: LotIdentity, stories: StoryDraft[], later = ''
       action: story.reuse === 0 ? 'create' : story.update ? 'update' : 'reuse',
       ...(story.reuse === 0 ? {} : { issue: story.reuse }),
     })),
-  });
+  }, texts);
 }
 
 /** A fix or a single story: the steering issue itself is the only item, and no issue is created. */
-export function singleLot(identity: LotIdentity, route: 'fix' | 'story', title: string, reason: string, refs: string[]): Lot {
-  return withHash({
+export function singleLot(identity: LotIdentity, route: 'fix' | 'story', title: string, reason: string, refs: string[],
+  texts: IssueTexts = new Map()): Lot {
+  return sealed({
     ...identity, status: 'proposing', route,
     stories: [{
       key: 'US1', title: line(title, 200), summary: block(reason, 2000), criteria: [], deps: [], refs: refs.map((ref) => line(ref, 300)),
       size: 'S', introduces: [], action: 'steering', issue: identity.steeringIssue,
     }],
-  });
+  }, texts);
 }
 
-function storyText(lot: Lot, story: LotStory): string {
-  const lines = [story.summary, '', '### Acceptance criteria', ...story.criteria.map((item) => '- [ ] ' + item)];
+const criteriaHeading = '### Acceptance criteria';
+
+function storyText(lot: Omit<Lot, 'hash'>, story: LotStory): string {
+  const lines = [story.summary, '', criteriaHeading, ...story.criteria.map((item) => '- [ ] ' + item)];
   if (story.deps.length) lines.push('', 'Depends on: ' + story.deps.join(', ') + '.');
   if (story.refs.length) lines.push('', 'References: ' + story.refs.map((ref) => '`' + ref.replaceAll('`', "'") + '`').join(', ') + '.');
   lines.push('', 'Proposed by Neon in lot `' + lot.lot + '@v' + lot.version + '` (steering issue #' + lot.steeringIssue + ').');
   return lines.join('\n');
 }
 
-export function issueDraft(lot: Lot, story: LotStory): IssueDraft {
+export function issueDraft(lot: Omit<Lot, 'hash'>, story: LotStory): IssueDraft {
   return {
-    marker: storyMarker(lot.lot, story.key), title: story.key + ' · ' + story.title, labels: [proposedLabel],
+    marker: storyMarker(lot.lot, lot.version, story.key), title: story.key + ' · ' + story.title, labels: [proposedLabel],
     body: storyText(lot, story),
   };
 }
 
 /** An updated issue keeps its author's text; Neon's section follows its marker and is replaced on a retry. */
-export function updatedBody(lot: Lot, story: LotStory, current: string): string {
-  const marker = storyMarker(lot.lot, story.key);
+export function updatedBody(lot: Omit<Lot, 'hash'>, story: LotStory, current: string): string {
+  const marker = storyMarker(lot.lot, lot.version, story.key);
   const at = current.indexOf(marker);
   const original = (at < 0 ? current : current.slice(0, at)).trimEnd();
   return (original ? original + '\n\n' : '') + marker + '\n\n' + storyText(lot, story);
+}
+
+/** The approved fields of a story read back from its issue; free text the maintainer wrote stays in the summary. */
+function readStory(lot: Lot, story: LotStory, issue: Pick<Issue, 'title' | 'body'>): LotStory {
+  if (story.action === 'steering') return { ...story, title: line(issue.title, 200) };
+  if (story.action === 'reuse') return story;
+  const body = issue.body.replaceAll('\r\n', '\n');
+  const marker = anyMarker(lot.lot, story.key).exec(body);
+  const text = story.action === 'update' && marker ? body.slice(marker.index + marker[0].length) : body.replace(anyMarker(lot.lot, story.key), '');
+  const heading = text.indexOf(criteriaHeading);
+  const rest = heading < 0 ? '' : text.slice(heading + criteriaHeading.length);
+  const deps = /^Depends on: *(.+)$/m.exec(rest)?.[1] ?? '';
+  return {
+    ...story,
+    ...(story.action === 'create' ? { title: line(issue.title.replace(new RegExp('^' + story.key + ' *· *'), ''), 200) } : {}),
+    summary: block(heading < 0 ? text : text.slice(0, heading), 2000),
+    criteria: [...rest.matchAll(/^[-*] +(?:\[[ xX]\] +)?(.+)$/gm)].map((match) => line(match[1]!, 500)),
+    deps: deps.match(/\bUS[1-9]\d{0,3}\b/g) ?? [],
+  };
+}
+
+function storyDelta(before: LotStory, after: LotStory): string[] {
+  const name = after.key + (after.issue ? ' (#' + after.issue + ')' : '');
+  const lines: string[] = [];
+  if (before.title !== after.title) lines.push(name + ': title is now "' + after.title + '".');
+  if (before.summary !== after.summary) lines.push(name + ': the description changed.');
+  for (const item of after.criteria) if (!before.criteria.includes(item)) lines.push(name + ': new criterion "' + item + '".');
+  for (const item of before.criteria) if (!after.criteria.includes(item)) lines.push(name + ': criterion removed "' + item + '".');
+  if (before.deps.join() !== after.deps.join()) lines.push(name + ': depends on ' + (after.deps.join(', ') || 'nothing') + '.');
+  return lines.length ? lines : [name + ': the text of the issue changed.'];
+}
+
+export type RemoteStories = ReadonlyMap<string, Pick<Issue, 'title' | 'body' | 'state'>>;
+
+/** Stories whose issue no longer reads as it did when the lot was proposed, or was closed. */
+export function driftedStories(lot: Lot, remote: RemoteStories): string[] {
+  return lot.stories.filter((story) => {
+    const issue = remote.get(story.key);
+    return !issue || issue.state !== 'open' || story.textHash !== textHash(issue);
+  }).map((story) => story.key);
+}
+
+/**
+ * The next version of a lot from its issues as they are now, for a new approval: edited stories take the text the
+ * maintainer wrote, closed ones leave the lot, merged ones are done. Nothing is written on the issues.
+ */
+export function amendLot(lot: Lot, identity: Pick<LotIdentity, 'version' | 'runId' | 'createdAt'>, remote: RemoteStories,
+  merged: ReadonlySet<string> = new Set()): { lot: Lot } | { refused: string } {
+  const open = lot.stories.filter((story) => !merged.has(story.key) && remote.get(story.key)?.state === 'open');
+  if (!open.length) return { refused: 'Every story issue of the lot is closed or merged: nothing is left to approve.' };
+  const drifted = new Set(driftedStories(lot, remote));
+  const delta = lot.stories.filter((story) => !merged.has(story.key) && !open.includes(story))
+    .map((story) => story.key + ' (#' + story.issue + '): the issue is closed, the story leaves the lot.');
+  const stories = open.map((story) => {
+    const issue = remote.get(story.key)!;
+    const read = drifted.has(story.key) ? readStory(lot, story, issue) : story;
+    if (drifted.has(story.key)) delta.push(...storyDelta(story, read));
+    return { ...read, deps: read.deps.filter((dep) => !merged.has(dep)), textHash: textHash(issue) };
+  });
+  const keys = new Set(stories.map((story) => story.key));
+  const dropped = new Set(lot.stories.filter((story) => !keys.has(story.key)).map((story) => story.key));
+  for (const story of stories) {
+    const gone = story.deps.filter((dep) => dropped.has(dep));
+    if (gone.length) delta.push(story.key + ' (#' + story.issue + '): no longer waits for ' + gone.join(', ') + '.');
+    story.deps = story.deps.filter((dep) => !dropped.has(dep));
+    const unknown = story.deps.find((dep) => dep === story.key || !keys.has(dep));
+    if (unknown) return { refused: story.key + ' depends on ' + unknown + ', which is not another story of the lot. Fix its "Depends on" line.' };
+  }
+  const loop = cycle(stories);
+  if (loop) return { refused: 'The dependencies form a cycle: ' + loop.join(' → ') + '. Fix the "Depends on" lines.' };
+  const { hash: _hash, approval: _approval, ...kept } = lot;
+  return { lot: withHash({ ...kept, ...identity, status: 'proposing', stories, delta }) };
 }
 
 export function previewBody(lot: Lot): string {
   const count = (action: LotStory['action']) => lot.stories.filter((story) => story.action === action).length;
   const rows = lot.stories.map((story) => '| ' + story.key + ' | ' + (story.issue ? '#' + story.issue : '—') + ' | ' + story.title.replaceAll('|', '/')
     + ' | ' + story.size + ' | ' + (story.deps.join(', ') || '—') + ' |');
-  const summary = lot.route === 'prepare-backlog'
+  const summary = lot.delta ? lot.stories.length + ' stories, as their issues read now. It replaces `v' + (lot.version - 1) + '`.'
+    : lot.route === 'prepare-backlog'
     ? lot.stories.length + ' stories: ' + count('create') + ' created, ' + count('update') + ' updated, ' + count('reuse') + ' reused.'
     : 'A single ' + lot.route + ' on this issue; no issue is created.';
   return [
     'Neon proposes lot `' + lot.lot + '@v' + lot.version + '` (`' + lot.hash.slice(0, 12) + '`). ' + summary, '',
     '| Story | Issue | Title | Size | Depends on |', '|---|---|---|---|---|', ...rows, '',
+    ...(lot.delta?.length ? ['Changes since `v' + (lot.version - 1) + '`:', ...lot.delta.map((item) => '- ' + item), ''] : []),
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
     'Approve it with `/neon execute ' + lot.lot + '@v' + lot.version + '`. Nothing starts before that.',
     'Run: `' + lot.runId + '`.',

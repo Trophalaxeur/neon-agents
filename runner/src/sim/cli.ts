@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { SimulatedGithub, type SimFault } from '../github-sim.js';
+import { SimulatedGithub, simFaults } from '../github-sim.js';
 import { fixturesDir, loadScenarios, runScenario } from './scenario.js';
 
 const usage = [
@@ -10,7 +10,10 @@ const usage = [
   'neon sim issue --dir <dir> --title <title> --body <body>',
   'neon sim comment --dir <dir> --issue <n> --author <user id> --body <body>',
   'neon sim merge --dir <dir> --pr <n> [--squash]',
-  'neon sim fault --dir <dir> --kind comment|pull|push|issue',
+  'neon sim close --dir <dir> --issue <n>',
+  'neon sim edit --dir <dir> --issue <n> [--title <title>] [--body <body>]',
+  'neon sim commit --dir <dir> --branch <branch> --path <file> --body <content>',
+  'neon sim fault --dir <dir> --kind ' + simFaults.join('|'),
   'neon sim show --dir <dir>',
   'neon sim run [scenario.yaml|directory ...] [--verbose]',
 ].join('\n');
@@ -39,7 +42,7 @@ export async function simCommand(argv: string[]): Promise<void> {
     options: {
       dir: { type: 'string' }, seed: { type: 'string' }, owner: { type: 'string' }, name: { type: 'string' },
       id: { type: 'string' }, title: { type: 'string' }, body: { type: 'string' }, issue: { type: 'string' },
-      author: { type: 'string' }, pr: { type: 'string' }, squash: { type: 'boolean' }, kind: { type: 'string' },
+      author: { type: 'string' }, pr: { type: 'string' }, branch: { type: 'string' }, path: { type: 'string' }, squash: { type: 'boolean' }, kind: { type: 'string' },
       verbose: { type: 'boolean' },
     },
   });
@@ -73,10 +76,26 @@ export async function simCommand(argv: string[]): Promise<void> {
       case 'merge':
         print({ mergeSha: gh.merge(positive(values.pr, 'pr'), values.squash === true) });
         break;
+      case 'close': {
+        const number = positive(values.issue, 'issue');
+        gh.closeIssue(number);
+        print({ closed: number });
+        break;
+      }
+      case 'edit': {
+        const number = positive(values.issue, 'issue');
+        if (values.title === undefined && values.body === undefined) throw new Error('Give --title or --body\n' + usage);
+        gh.editIssue(number, { title: values.title, body: values.body });
+        print({ edited: number });
+        break;
+      }
+      case 'commit':
+        print({ sha: gh.commitFile(required(values.branch, 'branch'), required(values.path, 'path'), required(values.body, 'body')) });
+        break;
       case 'fault': {
-        const kind = required(values.kind, 'kind');
-        if (kind !== 'comment' && kind !== 'pull' && kind !== 'push' && kind !== 'issue') throw new Error('--kind must be comment, pull, push or issue');
-        gh.armFault(kind satisfies SimFault);
+        const kind = simFaults.find((item) => item === values.kind);
+        if (!kind) throw new Error('--kind must be one of ' + simFaults.join(', '));
+        gh.armFault(kind);
         print({ armed: kind });
         break;
       }

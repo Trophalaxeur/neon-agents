@@ -1,12 +1,12 @@
 // In-process worker for simulation runs without Podman: scripted dev turns, and the project's real verifier
-// run on the exported candidate archive. It executes the verifier without a container, so it is only meant
-// for the synthetic seeds under runner/fixtures/.
+// or checks run on the exported candidate archive. It executes them without a container, so it is only meant for
+// the synthetic seeds under runner/fixtures/.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { WorkerRequest, WorkerResponse } from '../worker/index.js';
-import type { Change } from '../worker/protocol.js';
+import { maxCheckLog, type Change } from '../worker/protocol.js';
 import { scriptedRole, scriptedTurn } from './script.js';
 
 type Finished = Extract<WorkerResponse, { state: 'finished' }>;
@@ -54,8 +54,13 @@ export class InProcessWorker {
         return { ok: true, state: 'running' };
       }
       case 'verifyStart': {
-        const passed = this.verify(request.runId, request.sha);
+        const { passed } = this.examine(request.runId, request.sha, [join(this.spool, request.runId, 'verify.sh')]);
         this.finish(request.attemptId, { outcome: 'verification', sha: request.sha, passed });
+        return { ok: true, state: 'running' };
+      }
+      case 'checkStart': {
+        const { passed, exitCode, output } = this.examine(request.runId, request.sha, ['-o', 'pipefail', '-c', request.command]);
+        this.finish(request.attemptId, { outcome: 'check', sha: request.sha, passed, exitCode, log: output.slice(-maxCheckLog) });
         return { ok: true, state: 'running' };
       }
     }
@@ -65,17 +70,19 @@ export class InProcessWorker {
     this.finished.set(attemptId, { ok: true, state: 'finished', result });
   }
 
-  private verify(runId: string, sha: string): boolean {
+  /** Runs bash with these arguments in the exported candidate. */
+  private examine(runId: string, sha: string, script: string[]): { passed: boolean; exitCode: number; output: string } {
     const dir = mkdtempSync(join(tmpdir(), 'neon-sim-verify-'));
     try {
       execFileSync('tar', ['--extract', '--file', join(this.spool, runId, 'candidate.tar'), '--directory', dir,
         '--no-same-owner', '--no-same-permissions']);
-      const run = spawnSync('/bin/bash', [join(this.spool, runId, 'verify.sh')], {
-        cwd: dir, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, encoding: 'utf8', timeout: 60_000,
+      const run = spawnSync('/bin/bash', script, {
+        cwd: dir, env: { PATH: dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL: 'C' }, encoding: 'utf8', timeout: 60_000,
       });
       const passed = run.status === 0;
-      this.verifications.push({ runId, sha, passed, output: (run.stdout + run.stderr).slice(-2000) });
-      return passed;
+      const output = run.stdout + run.stderr;
+      this.verifications.push({ runId, sha, passed, output: output.slice(-2000) });
+      return { passed, exitCode: run.status ?? 1, output };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

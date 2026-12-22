@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -6,7 +7,8 @@ import { dirname, join, relative } from 'node:path';
 import { TextDecoder } from 'node:util';
 import type { Project, RepoContractV2 } from './config.js';
 import { repoContractSchema, repoContractV2Schema, repoPath, sha } from './config.js';
-import type { GitHubPort } from './github.js';
+import { integrationBranch, type GitHubPort } from './github.js';
+import { mayWrite, type Rights } from './policy.js';
 
 export interface ChangedFile {
   path: string;
@@ -21,36 +23,90 @@ export interface ReadMaterial {
   projectRoles: Record<string, string>;
 }
 
+/** What a candidate may change; a violation refuses the whole candidate. */
+export interface ChangePolicy {
+  refusal(path: string): string | undefined;
+  maxFiles: number;
+  maxFileBytes: number;
+  /** Executable files and deletions, for a policy about code rather than one folder of documents. */
+  code: boolean;
+}
+
+export interface CommitOptions {
+  message: string;
+  /** Commit date: the same inputs give the same commit after a restart. */
+  at: number;
+}
+
+/** What a candidate changes, for the proportionality rules and the review. */
+export interface ChangeStat {
+  path: string;
+  lines: number;
+}
+
+export interface JournalEntry extends CommitOptions {
+  path: string;
+  content: string;
+}
+
 export interface CandidateWork {
   prepare(project: Project, runId: string, baseSha: string): Promise<{ instructions: string }>;
   prepareRead(project: Project, runId: string, baseSha: string): Promise<ReadMaterial>;
   /** Whether a repository path exists in a commit already fetched for the run. */
   pathExists(runId: string, commit: string, path: string): boolean;
-  create(runId: string, baseSha: string, files: ChangedFile[]): string;
+  create(runId: string, baseSha: string, files: ChangedFile[], policy?: ChangePolicy, options?: CommitOptions): string;
   stageVerification(runId: string, candidateSha: string): void;
-  push(project: Project, runId: string, candidateSha: string, branch: string): Promise<void>;
+  /** `expected` is the SHA Neon published before on that branch; without it the branch must not exist. */
+  push(project: Project, runId: string, candidateSha: string, branch: string, expected?: string): Promise<void>;
+  stats(runId: string, from: string, to: string): ChangeStat[];
+  /** The candidate merged with a newer integration head, or undefined when they conflict. */
+  update(project: Project, runId: string, candidateSha: string, head: string, options: CommitOptions): Promise<string | undefined>;
+  /** Whether `commit` is reachable from `head`, both fetched if needed. */
+  contains(project: Project, runId: string, head: string, commit: string): Promise<boolean>;
+  /** One commit on the integration head that writes one journal file; returns the head that carries it. */
+  recordJournal(project: Project, runId: string, head: string, entry: JournalEntry): Promise<string>;
 }
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
-const maxFiles = 12;
-const maxFileBytes = 32_768;
 
-class CandidateRejected extends Error {}
+/** A candidate outside its boundary; the message may be shown to the dev role, so it names the path. */
+export class CandidateRejected extends Error {}
 
-export function checkChanges(files: ChangedFile[]): ChangedFile[] {
-  if (files.length === 0 || files.length > maxFiles) {
-    throw new CandidateRejected('The candidate must change between one and twelve Markdown files.');
+const pocPolicy: ChangePolicy = {
+  refusal: (path) => /^docs\/neon-poc\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.md$/.test(path)
+    ? undefined : 'The candidate changes a path outside the Markdown policy or repeats a path.',
+  maxFiles: 12, maxFileBytes: 32_768, code: false,
+};
+
+export function storyPolicy(rights: Rights): ChangePolicy {
+  return {
+    refusal: (path) => mayWrite(rights, path) ? undefined : path + ' is outside the paths this story may write.',
+    maxFiles: 60, maxFileBytes: 262_144, code: true,
+  };
+}
+
+/** The journal is Neon's own record: the controller writes it, a candidate never does. */
+export const journalDir = '.neon/journal/';
+
+export function checkChanges(files: ChangedFile[], policy: ChangePolicy = pocPolicy): ChangedFile[] {
+  if (files.length === 0 || files.length > policy.maxFiles) {
+    throw new CandidateRejected(files.length ? 'The candidate changes ' + files.length + ' files; the limit is ' + policy.maxFiles + '.'
+      : 'The candidate changes no file.');
   }
   const seen = new Set<string>();
   for (const file of files) {
-    if (!/^docs\/neon-poc\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.md$/.test(file.path) ||
-        file.path.length > 200 || seen.has(file.path.toLowerCase())) {
-      throw new CandidateRejected('The candidate changes a path outside the Markdown policy or repeats a path.');
+    const path = repoPath.safeParse(file.path);
+    const refusal = path.success ? policy.refusal(file.path) : JSON.stringify(file.path.slice(0, 120)) + ' is not a path Neon accepts.';
+    if (refusal || seen.has(file.path.toLowerCase())) {
+      throw new CandidateRejected(refusal ?? 'The candidate repeats a path.');
     }
     seen.add(file.path.toLowerCase());
-    if (file.mode !== '100644' || file.content === null || file.bytes <= 0 ||
-        file.bytes > maxFileBytes || file.content.length > maxFileBytes * 2) {
-      throw new CandidateRejected('Only nonempty, regular Markdown additions and edits are supported.');
+    const regular = file.mode === '100644' || (policy.code && file.mode === '100755');
+    // The worker reports a deletion as a regular file without content.
+    if (policy.code && regular && file.content === null && file.bytes === 0) continue;
+    if (!regular || file.content === null || (file.bytes <= 0 && !policy.code) ||
+        file.bytes > policy.maxFileBytes || file.content.length > policy.maxFileBytes * 2) {
+      throw new CandidateRejected('Only regular text files of at most ' + policy.maxFileBytes + ' bytes are supported: ' + file.path + '.');
     }
     const decoded = Buffer.from(file.content, 'base64');
     if (decoded.length !== file.bytes || decoded.toString('base64') !== file.content) {
@@ -59,7 +115,7 @@ export function checkChanges(files: ChangedFile[]): ChangedFile[] {
     try {
       if (decoder.decode(decoded).includes('\0')) throw new Error('NUL byte');
     } catch {
-      throw new CandidateRejected('The candidate contains a file that is not UTF-8 Markdown.');
+      throw new CandidateRejected('The candidate contains a file that is not UTF-8 text: ' + file.path + '.');
     }
   }
   return files;
@@ -77,10 +133,19 @@ const safeGitEnv = {
   GIT_COMMITTER_EMAIL: 'neon@users.noreply.github.com',
 };
 
-function git(cwd: string, args: string[], input?: string): Buffer {
+function git(cwd: string, args: string[], input?: string, env: Record<string, string> = {}): Buffer {
   return execFileSync('/usr/bin/git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', ...args], {
-    cwd, env: safeGitEnv, input, timeout: 45_000, maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
+    cwd, env: { ...safeGitEnv, ...env }, input, timeout: 45_000, maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
   });
+}
+
+function commitDates(at: number): Record<string, string> {
+  const date = '@' + Math.floor(at / 1000) + ' +0000';
+  return { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
+}
+
+function lines(data: Buffer, separator = '\n'): string[] {
+  return data.toString().split(separator).filter(Boolean);
 }
 
 function exportAtomically(path: string, data: Buffer): void {
@@ -191,9 +256,10 @@ export class GitCandidateWork implements CandidateWork {
     }
   }
 
-  create(runId: string, baseSha: string, files: ChangedFile[]): string {
+  create(runId: string, baseSha: string, files: ChangedFile[], policy: ChangePolicy = pocPolicy,
+    options: CommitOptions = { message: 'docs: apply Neon POC task', at: Date.now() }): string {
     const { local } = this.paths(runId);
-    checkChanges(files);
+    checkChanges(files, policy);
     git(local, ['reset', '--hard', baseSha]);
     git(local, ['clean', '-ffd']);
     for (const file of files) {
@@ -205,19 +271,25 @@ export class GitCandidateWork implements CandidateWork {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
-      writeFileSync(target, Buffer.from(file.content!, 'base64'), { mode: 0o644 });
-      chmodSync(target, 0o644);
+      if (file.content === null) {
+        git(local, ['rm', '--quiet', '--', file.path]);
+        continue;
+      }
+      const mode = file.mode === '100755' ? 0o755 : 0o644;
+      writeFileSync(target, Buffer.from(file.content, 'base64'), { mode });
+      chmodSync(target, mode);
       git(local, ['add', '--', file.path]);
     }
-    const edited = git(local, ['diff', '--cached', '--name-only', '-z', baseSha]).toString().split('\0').filter(Boolean);
+    const edited = lines(git(local, ['diff', '--cached', '--name-only', '--no-renames', '-z', baseSha]), '\0');
     if (edited.length !== files.length || edited.some((path) => !files.some((file) => file.path === path))) {
       throw new CandidateRejected('The staged file set differs from the checked candidate.');
     }
     for (const file of files) {
+      if (file.content === null) continue;
       const blob = git(local, ['show', ':' + file.path]);
-      if (!blob.equals(Buffer.from(file.content!, 'base64'))) throw new CandidateRejected('Git attributes rewrote a candidate file.');
+      if (!blob.equals(Buffer.from(file.content, 'base64'))) throw new CandidateRejected('Git attributes rewrote a candidate file.');
     }
-    git(local, ['-c', 'commit.gpgSign=false', 'commit', '--quiet', '-m', 'docs: apply Neon POC task']);
+    git(local, ['-c', 'commit.gpgSign=false', 'commit', '--quiet', '-F', '-'], options.message, commitDates(options.at));
     return sha.parse(git(local, ['rev-parse', 'HEAD']).toString().trim());
   }
 
@@ -255,8 +327,77 @@ export class GitCandidateWork implements CandidateWork {
     return git(local, ['archive', '--format=tar', commit]);
   }
 
-  async push(project: Project, runId: string, candidateSha: string, branch: string): Promise<void> {
+  async push(project: Project, runId: string, candidateSha: string, branch: string, expected?: string): Promise<void> {
     const { local } = this.paths(runId);
-    await this.gh.git(project, ['push', sha.parse(candidateSha), branch], local);
+    await this.gh.git(project, ['push', sha.parse(candidateSha), branch, ...(expected ? [sha.parse(expected)] : [])], local);
+  }
+
+  stats(runId: string, from: string, to: string): ChangeStat[] {
+    const { local } = this.paths(runId);
+    return lines(git(local, ['diff', '--numstat', '--no-renames', '-z', sha.parse(from), sha.parse(to)]), '\0').map((row) => {
+      const [added, removed, path = ''] = row.split('\t');
+      return { path, lines: (Number(added) || 0) + (Number(removed) || 0) };
+    });
+  }
+
+  /** Brings a commit into the run's repository unless it is there already. */
+  private async fetch(project: Project, local: string, commit: string): Promise<void> {
+    sha.parse(commit);
+    try {
+      git(local, ['cat-file', '-e', commit + '^{commit}']);
+    } catch {
+      // Absent locally: that is what the fetch is for.
+      await this.gh.git(project, ['fetch', commit], local);
+    }
+  }
+
+  async update(project: Project, runId: string, candidateSha: string, head: string, options: CommitOptions): Promise<string | undefined> {
+    const { local } = this.paths(runId);
+    await this.fetch(project, local, candidateSha);
+    await this.fetch(project, local, head);
+    let tree: string;
+    try {
+      tree = sha.parse(git(local, ['merge-tree', '--write-tree', sha.parse(candidateSha), head]).toString().split('\n')[0]);
+    } catch (error) {
+      // Exit status 1 means conflicts; anything else is a failure.
+      if ((error as { status?: unknown }).status === 1) return undefined;
+      throw error;
+    }
+    return sha.parse(git(local, ['commit-tree', tree, '-p', candidateSha, '-p', head], options.message, commitDates(options.at)).toString().trim());
+  }
+
+  async contains(project: Project, runId: string, head: string, commit: string): Promise<boolean> {
+    const { local } = this.paths(runId);
+    await this.fetch(project, local, head);
+    try {
+      git(local, ['merge-base', '--is-ancestor', sha.parse(commit), head]);
+      return true;
+    } catch {
+      // Not an ancestor, or a commit that is not in the history of the head at all: no proof either way.
+      return false;
+    }
+  }
+
+  async recordJournal(project: Project, runId: string, head: string, entry: JournalEntry): Promise<string> {
+    const { local } = this.paths(runId);
+    repoPath.parse(entry.path.replace(/^\./, ''));
+    if (!entry.path.startsWith(journalDir)) throw new Error('A journal entry lives under ' + journalDir);
+    await this.fetch(project, local, head);
+    const blob = git(local, ['hash-object', '-w', '--stdin'], entry.content).toString().trim();
+    // A lost acknowledgement leaves the entry on the branch: the same content there is the same entry.
+    if (git(local, ['ls-tree', head, '--', entry.path]).toString().startsWith('100644 blob ' + blob + '\t')) return head;
+    const index = { GIT_INDEX_FILE: join(local, '.git', 'neon-journal-' + randomUUID()) };
+    try {
+      git(local, ['read-tree', head], undefined, index);
+      git(local, ['update-index', '--add', '--cacheinfo', '100644,' + blob + ',' + entry.path], undefined, index);
+      const tree = git(local, ['write-tree'], undefined, index).toString().trim();
+      const commit = git(local, ['commit-tree', tree, '-p', head], entry.message, commitDates(entry.at)).toString().trim();
+      const touched = lines(git(local, ['diff-tree', '-r', '--name-only', '--no-commit-id', commit]));
+      if (touched.length !== 1 || touched[0] !== entry.path) throw new Error('The journal commit touches more than its entry');
+      await this.gh.git(project, ['push', sha.parse(commit), integrationBranch], local);
+      return commit;
+    } finally {
+      rmSync(index.GIT_INDEX_FILE, { force: true });
+    }
   }
 }

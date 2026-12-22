@@ -5,16 +5,17 @@ import { join } from "node:path";
 import { z } from "zod";
 import { execute, workerEnvironment } from "./exec.js";
 import {
-  outputId, providerResultSchema, resultSchema, sha, workerConfigSchema,
+  maxCheckLog, outputId, providerResultSchema, resultSchema, sha, workerConfigSchema,
 } from "./protocol.js";
 import type { ResolvedWorkerConfig, Result, WorkerConfig, WorkerRequest, WorkerResponse } from "./protocol.js";
 import { atomicJSON, candidateChanges, ensureCheckout, isMissing, pathsFor, trustedSpoolFile } from "./workspace.js";
 
 type Attempt = { runId: string; attemptId: string };
-type StartRequest = Extract<WorkerRequest, { op: "start" | "verifyStart" }>;
+type StartRequest = Extract<WorkerRequest, { op: "start" | "verifyStart" | "checkStart" }>;
 const managedLabel = "io.neon-poc.owner=v1";
 type Kind = "write" | "read" | "check";
 const kindLabel = (kind: Kind) => `io.neon.kind=${kind}`;
+const runLabel = (runId: string) => `io.neon.run=${runId}`;
 const maxReadResult = 1024 * 1024;
 const containerPattern = /^neon-poc-[a-f0-9]{32}$/;
 const missing = { ok: true, state: "missing" } as const;
@@ -22,6 +23,7 @@ const missing = { ok: true, state: "missing" } as const;
 const metadataSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("provider"), provider: z.enum(["codex", "claude"]), output: outputId.optional() }),
   z.strictObject({ kind: z.literal("verify"), sha }),
+  z.strictObject({ kind: z.literal("check"), sha }),
 ]);
 
 function containerName(attempt: Attempt) {
@@ -52,9 +54,10 @@ async function removeContainer(name: string): Promise<void> {
   if (await exists(name)) throw new Error("Previous container is still present");
 }
 
-/** Managed containers, of one kind when given (podman ANDs label filters). */
-async function liveNames(kind?: Kind): Promise<string[]> {
-  const filters = ["--filter", `label=${managedLabel}`, ...(kind ? ["--filter", `label=${kindLabel(kind)}`] : [])];
+/** Managed containers, of one kind and one run when given (podman ANDs label filters). */
+async function liveNames(kind?: Kind, runId?: string): Promise<string[]> {
+  const labels = [managedLabel, ...(kind ? [kindLabel(kind)] : []), ...(runId ? [runLabel(runId)] : [])];
+  const filters = labels.flatMap((label) => ["--filter", `label=${label}`]);
   const names = await checkedPodman(["ps", "--all", ...filters, "--format", "{{.Names}}"], "list managed containers");
   if (!names) return [];
   const values = names.split("\n");
@@ -62,13 +65,13 @@ async function liveNames(kind?: Kind): Promise<string[]> {
   return values;
 }
 
-function sharedArgs(name: string, timeoutMs: number, kind: Kind): string[] {
+function sharedArgs(name: string, runId: string, timeoutMs: number, kind: Kind): string[] {
   const verification = kind === "check";
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   if (!uid || gid === undefined) throw new Error("Neon worker requires an unprivileged Linux identity");
   return [
-    "create", "--name", name, "--label", managedLabel, "--label", kindLabel(kind), "--pull=never",
+    "create", "--name", name, "--label", managedLabel, "--label", kindLabel(kind), "--label", runLabel(runId), "--pull=never",
     "--userns=keep-id", "--user", `${uid}:${gid}`, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
     "--pids-limit=128", "--cpus=2", verification ? "--memory=1g" : "--memory=2g",
     "--timeout", String(Math.ceil(timeoutMs / 1000)), "--stop-timeout=2",
@@ -78,13 +81,15 @@ function sharedArgs(name: string, timeoutMs: number, kind: Kind): string[] {
   ];
 }
 
-const verifier = [
+const unpackCandidate = [
   "umask 077",
   "mkdir /tmp/candidate",
   "tar --extract --file /run/neon-candidate.tar --directory /tmp/candidate --no-same-owner --no-same-permissions",
   "cd /tmp/candidate",
-  "exec /bin/bash /run/neon-verify.sh",
-].join(" && ");
+];
+const verifier = [...unpackCandidate, "exec /bin/bash /run/neon-verify.sh"].join(" && ");
+// The command is an argument, not part of this script; both streams go to stdout so the log keeps their order.
+const checker = [...unpackCandidate, 'exec /bin/bash -o pipefail -c "$1" 2>&1'].join(" && ");
 
 export class WorkerRunner {
   readonly #config: ResolvedWorkerConfig;
@@ -150,6 +155,13 @@ export class WorkerRunner {
     if (meta.kind === "verify") {
       // The script's output may contain repository details. Keep it out of the protocol.
       result = { outcome: "verification", sha: meta.sha, passed: code === "0" };
+    } else if (meta.kind === "check") {
+      // The next dev turn needs to know why a check is red: here the end of its output is part of the result.
+      const logs = await podman(["logs", "--tail", "400", "--", name], 4 * 1024 * 1024);
+      result = {
+        outcome: "check", sha: meta.sha, passed: code === "0", exitCode: Number(code),
+        log: logs.code === 0 ? logs.stdout.slice(-maxCheckLog) : "The output of the check could not be read.",
+      };
     } else {
       result = { outcome: "interrupted", message: "Provider did not produce a usable terminal response." };
       if (code === "0") {
@@ -177,18 +189,23 @@ export class WorkerRunner {
     const attempt = this.#attemptPaths(request);
     const previous = await this.#status(request);
     if (!("state" in previous) || previous.state !== "missing") return previous;
-    const verification = request.op === "verifyStart";
-    const output = verification ? undefined : request.output;
-    const kind: Kind = verification ? "check" : output ? "read" : "write";
+    const output = request.op === "start" ? request.output : undefined;
+    const kind: Kind = request.op !== "start" ? "check" : output ? "read" : "write";
     if ((await liveNames(kind)).length >= config.slots[kind]) throw new Error(`No free ${kind} slot in the worker`);
 
-    const timeoutMs = verification ? config.verifyTimeoutMs : config.attemptTimeoutMs;
-    const args = sharedArgs(name, timeoutMs, kind);
-    const metadata = verification ? { kind: "verify", sha: request.sha }
-      : { kind: "provider", provider: request.provider, ...(output ? { output } : {}) };
+    const timeoutMs = request.op !== "start" ? config.verifyTimeoutMs : Math.min(config.attemptTimeoutMs, request.timeoutMs ?? Infinity);
+    const args = sharedArgs(name, runId, timeoutMs, kind);
+    const metadata = request.op === "start" ? { kind: "provider", provider: request.provider, ...(output ? { output } : {}) }
+      : { kind: request.op === "checkStart" ? "check" : "verify", sha: request.sha };
     await mkdir(attempt.dir, { mode: 0o700, recursive: true });
     await this.#clearInputs(request);
-    if (verification) {
+    if (request.op === "checkStart") {
+      const archive = await trustedSpoolFile(config, runId, "candidate.tar");
+      await copyFile(archive, attempt.archive, constants.COPYFILE_EXCL);
+      await chmod(attempt.archive, 0o600);
+      args.push("--volume", `${attempt.archive}:/run/neon-candidate.tar:ro`,
+        "--entrypoint", "/bin/sh", config.image, "-e", "-c", checker, "neon-check", request.command);
+    } else if (request.op === "verifyStart") {
       const archive = await trustedSpoolFile(config, runId, "candidate.tar");
       const script = await trustedSpoolFile(config, runId, "verify.sh");
       // The spool is readable by a host supplementary group. The sandbox
@@ -228,6 +245,8 @@ export class WorkerRunner {
       await atomicJSON(attempt.request, {
         provider: request.provider, cwd: "/workspace", prompt: request.prompt, resumeId: request.resumeId,
         model: request.model, effort: request.effort, output,
+        // The provider stops a little before its container, so that a timeout still leaves a usable result.
+        ...(request.timeoutMs === undefined ? {} : { timeoutMs: Math.max(5000, timeoutMs - 15_000) }),
       });
     }
     await atomicJSON(attempt.metadata, metadata);
@@ -246,6 +265,7 @@ export class WorkerRunner {
     switch (request.op) {
       case "start":
       case "verifyStart":
+      case "checkStart":
         return this.#start(request);
       case "status":
         return this.#status(request);
@@ -258,7 +278,7 @@ export class WorkerRunner {
         if ((await liveNames()).length > 0) throw new Error("Managed containers remain after reconciliation");
         return { ok: true, reconciled: true };
       case "candidate": {
-        if ((await liveNames("write")).length > 0) throw new Error("Candidate checkout is still in use");
+        if ((await liveNames("write", request.runId)).length > 0) throw new Error("Candidate checkout is still in use");
         const result = await this.#storedResult(request);
         if (result?.outcome !== "candidate") throw new Error("Attempt has no candidate result");
         return { ok: true, files: await candidateChanges(this.#config, request.runId) };

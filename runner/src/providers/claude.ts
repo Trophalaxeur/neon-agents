@@ -108,7 +108,7 @@ export async function runClaude(request: ProviderRequest): Promise<ProviderResul
   } catch (error) {
     return failureResult(error);
   }
-  const process = launch('claude', claudeArgs(request), request.cwd);
+  const process = launch('claude', claudeArgs(request), request.cwd, request.timeoutMs);
   process.child.stdin.end(request.prompt);
   let terminal: JsonObject | undefined;
   const signalsBySession = new Map<string, ClaudeSignals>();

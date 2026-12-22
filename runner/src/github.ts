@@ -25,6 +25,9 @@ export type Issue = {
   url: string;
 };
 export type Pull = { number: number; url: string; headSha: string; state: string };
+/** What GitHub says of one pull request; `mergeSha` is the commit the merge left on the base branch. */
+export type PullState = Pull & { merged: boolean; mergeSha?: string };
+export type MergeRequest = { number: number; headSha: string; title: string; message: string };
 export type PullDraft = { head: string; base: string; marker: string; title: string; body: string };
 export type ListedIssue = Issue & { labels: string[]; authorId: number; authorType: string };
 /** The first label is the one reconciliation lists by: a lost acknowledgement finds the issue again there. */
@@ -45,6 +48,11 @@ export interface GitHubPort {
   getOrCreateIssue(repo: Repo, draft: IssueDraft, allowPost: boolean, beforeWrite?: () => void): Promise<ListedIssue | null>;
   /** Idempotent: the same patch twice leaves the same issue. `labels` replaces the whole set. */
   updateIssue(repo: Repo, issue: number, patch: IssuePatch): Promise<ListedIssue>;
+  pull(repo: Repo, number: number): Promise<PullState>;
+  /** Squash-merges a pull request whose head is still `headSha`; GitHub refuses it otherwise. */
+  mergePull(repo: Repo, merge: MergeRequest): Promise<void>;
+  /** Head of the integration branch, created at `from` when it does not exist yet. */
+  ensureIntegration(repo: Repo, from: string): Promise<string>;
 }
 
 type GitHubOptions = { appId: number; installationId: number; privateKey: string };
@@ -86,7 +94,10 @@ const requestOptions = {
 };
 const exec = promisify(execFile);
 const shaPattern = /^[0-9a-f]{40}$/;
-const workBranchPattern = /^neon\/issue-[1-9][0-9]*$/;
+/** `neon/issue-7` (POC flow) or `neon/lot-pilote/v1-us2` (a story of a lot); a later pull request adds `-2`. */
+const workBranchPattern = /^neon\/(?:issue-[1-9][0-9]*|[a-z][a-z0-9-]{0,39}\/v[1-9][0-9]{0,5}-us[1-9][0-9]{0,3}(?:-[2-9])?)$/;
+/** Where the stories of approved lots are merged; `main` only moves by a promotion. */
+export const integrationBranch = "neon/integration";
 
 export function repoPath(repo: Repo): { owner: string; repo: string } {
   if (
@@ -130,6 +141,22 @@ export function checkIssueDraft(draft: IssueDraft): string {
 export function checkWorkBranch(branch: string): string {
   if (!workBranchPattern.test(branch)) throw new TypeError("Invalid Neon branch");
   return branch;
+}
+
+/**
+ * The refspec and lease of an allowed push. A work branch must be absent, or still at the `expected` SHA Neon
+ * published before. The integration branch only takes a fast-forward, which the remote enforces.
+ */
+export function pushArguments(args: string[], url: string): string[] | undefined {
+  const [operation, candidate, branch, expected] = args;
+  if (operation !== "push" || candidate === undefined || !shaPattern.test(candidate) || branch === undefined || args.length > 4) return undefined;
+  if (expected !== undefined && !shaPattern.test(expected)) return undefined;
+  if (branch === integrationBranch) {
+    return expected === undefined ? ["push", "--no-recurse-submodules", "--", url, `${candidate}:refs/heads/${branch}`] : undefined;
+  }
+  const ref = `refs/heads/${checkWorkBranch(branch)}`;
+  // An empty lease atomically requires an absent ref. It cannot replace an existing branch.
+  return ["push", "--no-recurse-submodules", `--force-with-lease=${ref}:${expected ?? ""}`, "--", url, `${candidate}:${ref}`];
 }
 
 function issueNumberFromUrl(repo: Repo, url: string): number | undefined {
@@ -467,20 +494,52 @@ export class Github implements GitHubPort {
     );
   }
 
+  async pull(repo: Repo, number: number): Promise<PullState> {
+    const client = await this.client(repo);
+    const { data } = await this.request("read pull request", () =>
+      client.rest.pulls.get({ ...repoPath(repo), pull_number: checkIssue(number) }),
+    );
+    return {
+      number: data.number, url: data.html_url, headSha: data.head.sha, state: data.state, merged: data.merged,
+      // Before a merge this field names GitHub's test merge commit, which proves nothing.
+      ...(data.merged && data.merge_commit_sha ? { mergeSha: data.merge_commit_sha } : {}),
+    };
+  }
+
+  async mergePull(repo: Repo, merge: MergeRequest): Promise<void> {
+    const client = await this.client(repo);
+    await this.request("merge pull request", () =>
+      client.rest.pulls.merge({
+        ...repoPath(repo), pull_number: checkIssue(merge.number), sha: merge.headSha, merge_method: "squash",
+        commit_title: merge.title, commit_message: merge.message,
+      }),
+    );
+  }
+
+  async ensureIntegration(repo: Repo, from: string): Promise<string> {
+    const existing = await this.branchSha(repo, integrationBranch);
+    if (existing) return existing;
+    if (!shaPattern.test(from)) throw new TypeError("Invalid integration start");
+    const client = await this.client(repo);
+    await this.request("create integration branch", () =>
+      client.rest.git.createRef({ ...repoPath(repo), ref: `refs/heads/${integrationBranch}`, sha: from }),
+    );
+    return from;
+  }
+
   async git(repo: Repo, args: string[], cwd: string): Promise<string> {
     const path = repoPath(repo);
     const [operation, first, second] = args;
     const url = `https://github.com/${path.owner}/${path.repo}.git`;
+    const push = pushArguments(args, url);
     let command: string[];
-    if (args.length === 2 && operation === "fetch" && first !== undefined && shaPattern.test(first)) {
+    if (push) {
+      command = push;
+    } else if (args.length === 2 && operation === "fetch" && first !== undefined && shaPattern.test(first)) {
       command = ["fetch", "--no-tags", "--no-recurse-submodules", "--", url, first];
     } else if (args.length === 3 && operation === "fetch" && first === "--depth=1" && second !== undefined) {
       const ref = shaPattern.test(second) ? second : `refs/heads/${checkBranch(second)}`;
       command = ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", url, ref];
-    } else if (args.length === 3 && operation === "push" && first !== undefined && shaPattern.test(first) && second !== undefined) {
-      const ref = `refs/heads/${checkWorkBranch(second)}`;
-      // An empty lease atomically requires an absent ref. It cannot replace an existing branch.
-      command = ["push", "--no-recurse-submodules", `--force-with-lease=${ref}:`, "--", url, `${first}:${ref}`];
     } else {
       throw new TypeError("Unsupported GitHub git operation");
     }

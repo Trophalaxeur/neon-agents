@@ -2,19 +2,20 @@
 // branches in a local bare repository. It enforces the same identities, markers and branch rules as the
 // real port, counts every remote mutation and can lose the acknowledgement of one write (fault injection).
 import { execFile, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import {
-  GitHubConflictError, GitHubTransportError, checkBranch, checkIssue, checkIssueDraft, checkLabel, checkWorkBranch, markerPresent,
-  orderedComments, renderedBody, repoPath, type Comment, type GitHubPort, type Issue, type IssueDraft, type IssuePatch,
-  type ListedIssue, type Pull, type PullDraft, type Repo,
+  GitHubConflictError, GitHubTransportError, checkBranch, checkIssue, checkIssueDraft, checkLabel, checkWorkBranch, integrationBranch,
+  markerPresent, orderedComments, pushArguments, renderedBody, repoPath, type Comment, type GitHubPort, type Issue, type IssueDraft,
+  type IssuePatch, type ListedIssue, type MergeRequest, type Pull, type PullDraft, type PullState, type Repo,
 } from './github.js';
 
 export const simBotId = 900;
-export type SimFault = 'comment' | 'pull' | 'push' | 'issue';
+export const simFaults = ['comment', 'pull', 'push', 'issue', 'merge'] as const;
+export type SimFault = typeof simFaults[number];
 /** Author of the issues the scenario writes, standing for the maintainer or a teammate. */
 export const simHumanId = 17;
 
@@ -51,6 +52,8 @@ export interface SimCounters {
   /** Absent in documents written before Neon created issues. */
   issueCreates?: number;
   issueUpdates?: number;
+  /** Merges by Neon, not by a human. Absent in documents written before Neon merged. */
+  merges?: number;
 }
 
 interface SimDocument {
@@ -257,6 +260,29 @@ export class SimulatedGithub implements GitHubPort {
     return this.toListed(repo, updated);
   }
 
+  async pull(repo: Repo, number: number): Promise<PullState> {
+    const pull = this.read(repo).pulls.find((item) => item.number === number);
+    if (!pull) throw new GitHubTransportError('read pull request', 404);
+    return { ...this.toPull(repo, pull), merged: pull.merged, ...(pull.mergeSha ? { mergeSha: pull.mergeSha } : {}) };
+  }
+
+  async mergePull(repo: Repo, merge: MergeRequest): Promise<void> {
+    const pull = await this.pull(repo, merge.number);
+    if (pull.state !== 'open') throw new GitHubTransportError('merge pull request', 405);
+    if (pull.headSha !== merge.headSha) throw new GitHubTransportError('merge pull request', 409);
+    this.merge(merge.number, true, merge.title + '\n\n' + merge.message);
+    this.mutate((document) => { document.counters.merges = (document.counters.merges ?? 0) + 1; });
+    this.lose('merge');
+  }
+
+  async ensureIntegration(repo: Repo, from: string): Promise<string> {
+    this.read(repo);
+    const existing = this.ref(integrationBranch);
+    if (existing) return existing;
+    git(this.remote, ['update-ref', 'refs/heads/' + integrationBranch, from, '0'.repeat(40)]);
+    return from;
+  }
+
   async labelReview(repo: Repo, number: number): Promise<void> {
     this.read(repo);
     this.mutate((document) => {
@@ -271,16 +297,15 @@ export class SimulatedGithub implements GitHubPort {
     this.read(repo);
     const [operation, first, second] = args;
     const url = 'file://' + this.remote;
+    const push = pushArguments(args, url);
     let command: string[];
-    if (args.length === 2 && operation === 'fetch' && first !== undefined && shaPattern.test(first)) {
+    if (push) {
+      command = push;
+    } else if (args.length === 2 && operation === 'fetch' && first !== undefined && shaPattern.test(first)) {
       command = ['fetch', '--no-tags', '--no-recurse-submodules', '--', url, first];
     } else if (args.length === 3 && operation === 'fetch' && first === '--depth=1' && second !== undefined) {
       const ref = shaPattern.test(second) ? second : 'refs/heads/' + checkBranch(second);
       command = ['fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', '--', url, ref];
-    } else if (args.length === 3 && operation === 'push' && first !== undefined && shaPattern.test(first) && second !== undefined) {
-      const ref = 'refs/heads/' + checkWorkBranch(second);
-      // Same rule as the real port: an empty lease requires an absent ref.
-      command = ['push', '--no-recurse-submodules', '--force-with-lease=' + ref + ':', '--', url, first + ':' + ref];
     } else {
       throw new TypeError('Unsupported GitHub git operation');
     }
@@ -333,36 +358,55 @@ export class SimulatedGithub implements GitHubPort {
     });
   }
 
+  /** Closes an issue, or a pull request without merging it. */
   closeIssue(number: number): void {
     this.mutate((document) => {
       const issue = document.issues.find((item) => item.number === number);
       if (!issue) throw new Error('Unknown issue #' + number);
       issue.state = 'closed';
+      const pull = document.pulls.find((item) => item.number === number);
+      if (pull) pull.state = 'closed';
     });
   }
 
-  /** Merges an open pull request into its base and returns the new base SHA. */
-  merge(number: number, squash = false): string {
-    const pull = this.read().pulls.find((item) => item.number === number);
-    if (pull?.state !== 'open') throw new Error('Pull request #' + number + ' is not open');
-    const temp = mkdtempSync(join(tmpdir(), 'neon-sim-merge-'));
-    let mergeSha: string;
+  /** A human commits a file straight to a branch and returns the new head. */
+  commitFile(branch: string, path: string, content: string): string {
+    return this.withClone(branch, (work) => {
+      const file = join(work, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
+      git(work, ['add', '--', path]);
+      git(work, ['commit', '--quiet', '-m', 'Edit ' + path]);
+    });
+  }
+
+  private withClone(branch: string, change: (work: string) => void): string {
+    const temp = mkdtempSync(join(tmpdir(), 'neon-sim-clone-'));
     try {
       const work = join(temp, 'clone');
-      git(temp, ['clone', '--quiet', '--branch', pull.base, 'file://' + this.remote, work]);
+      git(temp, ['clone', '--quiet', '--branch', checkBranch(branch), 'file://' + this.remote, work]);
+      change(work);
+      git(work, ['push', '--quiet', 'origin', 'HEAD:refs/heads/' + branch]);
+      return git(work, ['rev-parse', 'HEAD']).trim();
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
+  /** Merges an open pull request into its base and returns the new base SHA. */
+  merge(number: number, squash = false, message = ''): string {
+    const pull = this.read().pulls.find((item) => item.number === number);
+    if (pull?.state !== 'open') throw new Error('Pull request #' + number + ' is not open');
+    const title = message || 'Merge pull request #' + number + ' from ' + pull.head;
+    const mergeSha = this.withClone(pull.base, (work) => {
       git(work, ['fetch', '--quiet', 'origin', 'refs/heads/' + pull.head + ':refs/remotes/origin/' + pull.head]);
-      const title = 'Merge pull request #' + number + ' from ' + pull.head;
       if (squash) {
         git(work, ['merge', '--quiet', '--squash', 'origin/' + pull.head]);
         git(work, ['commit', '--quiet', '-m', title]);
       } else {
         git(work, ['merge', '--quiet', '--no-ff', '-m', title, 'origin/' + pull.head]);
       }
-      git(work, ['push', '--quiet', 'origin', 'HEAD:refs/heads/' + pull.base]);
-      mergeSha = git(work, ['rev-parse', 'HEAD']).trim();
-    } finally {
-      rmSync(temp, { recursive: true, force: true });
-    }
+    });
     this.mutate((document) => {
       const stored = document.pulls.find((item) => item.number === number);
       const issue = document.issues.find((item) => item.number === number);

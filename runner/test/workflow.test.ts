@@ -107,6 +107,9 @@ class FixtureGithub implements GitHubPort {
   async listIssuesByLabel(): Promise<never> { throw new Error('Not used by the POC flow'); }
   async getOrCreateIssue(): Promise<never> { throw new Error('Not used by the POC flow'); }
   async updateIssue(): Promise<never> { throw new Error('Not used by the POC flow'); }
+  async pull(): Promise<never> { throw new Error('Not used by the POC flow'); }
+  async mergePull(): Promise<never> { throw new Error('Not used by the POC flow'); }
+  async ensureIntegration(): Promise<never> { throw new Error('Not used by the POC flow'); }
 }
 
 class FixtureWorker {
@@ -136,6 +139,8 @@ class FixtureWorker {
         this.active = request;
         this.verification.push(request);
         return { ok: true, state: 'running' };
+      case 'checkStart':
+        throw new Error('The POC flow runs one verifier, no contract check');
       case 'candidate':
         assert.equal(this.active, undefined);
         return { ok: true, files: this.files.get(request.runId) ?? [] };
@@ -188,6 +193,10 @@ function harness(t: TestContext, fixture = false) {
       pushes.push({ runId, sha, ref });
       gh.branches.set(ref, sha);
     },
+    stats() { throw new Error('The POC flow measures no change'); },
+    async update() { throw new Error('The POC flow follows no integration branch'); },
+    async contains() { throw new Error('The POC flow proves no merge'); },
+    async recordJournal() { throw new Error('The POC flow writes no journal'); },
   };
   let state = new State(config.statePath);
   const createController = () => new Controller(config, state, gh, worker.call, work, event => {

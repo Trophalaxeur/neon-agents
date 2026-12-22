@@ -102,8 +102,50 @@ test('a version 2 state migrates to lot statuses, worker slots and lots without 
   assert.throws(() => state.addAttempt({ attemptId: 'a-2', runId: 'missing', stage: 'dev', startedAt: 1 }), /FOREIGN KEY/)
   const raw = new DatabaseSync(path, { readOnly: true })
   t.after(() => raw.close())
-  assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 3)
+  assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, stateMigrations.length)
   assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(), [])
+})
+
+test('a version 3 state keeps its proposed lots and takes the statuses of an execution', (t) => {
+  const path = database(t)
+  const legacy = new DatabaseSync(path)
+  const lot = { repoId: 7, lot: 'lot-pilote', version: 1, runId: 'run-1', status: 'proposed', hash: 'h', createdAt: 2000, steeringIssue: 21,
+    route: 'prepare-backlog', stories: [] }
+  legacy.exec(stateMigrations.slice(0, 3).join('') + `
+    INSERT INTO repo_cursors VALUES (7, 1000, 1000);
+    PRAGMA user_version = 3;
+  `)
+  legacy.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)').run('run-1', 7, 21, 'waiting_approval', 2000, JSON.stringify(run))
+  legacy.prepare('INSERT INTO lots VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(7, 'lot-pilote', 1, 'run-1', 'proposed', 'h', 2000, JSON.stringify(lot))
+  legacy.close()
+
+  const state = new State(path)
+  t.after(() => state.close())
+  const kept = state.getLot(7, 'lot-pilote', 1)!
+  assert.deepEqual(kept, lot)
+  state.saveLot({ ...kept, status: 'approved' })
+  state.addLot({ ...kept, version: 2, status: 'proposed' })
+  // One admission per lot: a second approved version is refused by the schema itself.
+  assert.throws(() => state.saveLot({ ...kept, version: 2, status: 'approved' }), /UNIQUE/)
+  assert.deepEqual(state.listLots(7, 'approved').map((item) => item.version), [1])
+})
+
+test('a decision is numbered per issue, answered once, and calibration is one setting per repository', (t) => {
+  const state = new State(database(t))
+  t.after(() => state.close())
+  state.initRepo(run.repoId, 1000)
+  state.addRun(run)
+  const decision = state.openDecision(run, 'Keep the plugin system?', ['keep', 'simplify'], 2000)
+  assert.equal(decision.decisionId, 'D1')
+  assert.equal(state.openDecision(run, 'Another one?', ['keep'], 2100).decisionId, 'D2')
+  state.answerDecision(decision, 55, 3000, 'simplify')
+  assert.throws(() => state.answerDecision(decision, 56, 3100, 'keep'), /already answered/)
+  assert.deepEqual(state.listDecisions('run-1').map((item) => [item.decisionId, item.option]), [['D1', 'simplify'], ['D2', undefined]])
+  assert.equal(state.getDecision(run.repoId, run.issueNumber, 'D9'), undefined)
+  assert.equal(state.calibration(run.repoId), undefined)
+  state.setCalibration(run.repoId, 'off', 3000, 'github:17')
+  state.setCalibration(run.repoId, 'on', 3100, 'github:17')
+  assert.equal(state.calibration(run.repoId), 'on')
 })
 
 test('redaction runs before the journal and the artifacts are written', (t) => {

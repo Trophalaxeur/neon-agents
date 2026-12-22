@@ -169,6 +169,9 @@ class RoutedGithub implements GitHubPort {
   listIssuesByLabel(repo: Repo, label: string) { return this.of(repo).listIssuesByLabel(repo, label); }
   getOrCreateIssue(...args: Parameters<GitHubPort['getOrCreateIssue']>) { return this.of(args[0]).getOrCreateIssue(...args); }
   updateIssue(...args: Parameters<GitHubPort['updateIssue']>) { return this.of(args[0]).updateIssue(...args); }
+  pull(repo: Repo, number: number) { return this.of(repo).pull(repo, number); }
+  mergePull(...args: Parameters<GitHubPort['mergePull']>) { return this.of(args[0]).mergePull(...args); }
+  ensureIntegration(repo: Repo, from: string) { return this.of(repo).ensureIntegration(repo, from); }
 }
 
 interface SimProject {
@@ -387,7 +390,8 @@ function check(expect: Expectation, context: CheckContext): string[] {
       }
       for (const story of lot.stories) {
         const issue = snapshot.issues.find((item) => item.number === story.issue);
-        const marked = story.action === 'reuse' || story.action === 'steering' || issue?.body.includes('<!-- neon:lot:' + name + ':story:' + story.key + ' -->');
+        const marked = story.action === 'reuse' || story.action === 'steering'
+          || new RegExp('<!-- neon:lot:' + name + ':v\\d+:story:' + story.key + ' -->').test(issue?.body ?? '');
         if (!issue || !marked) failures.push('lot ' + name + ': ' + story.key + ' does not point at its issue');
       }
     }

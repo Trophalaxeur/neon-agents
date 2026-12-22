@@ -20,6 +20,10 @@ export const usageSchema = z.strictObject({
   totalTokens: tokens.optional(),
 });
 
+/** One command line, read by the controller from the contract at the approved policy commit. */
+export const checkCommand = z.string().min(1).max(500).refine((value) => !/[\x00-\x1f]/.test(value), "One command line");
+export const maxCheckLog = 8000;
+
 export const requestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("start"),
@@ -31,11 +35,15 @@ export const requestSchema = z.discriminatedUnion("op", [
     model: modelLabel.optional(),
     effort: modelLabel.optional(),
     quotaFixture: z.boolean().optional(),
+    /** Time the role may take, within the worker's own cap. */
+    timeoutMs: z.number().int().min(5000).max(3_600_000).optional(),
     /** Read-only attempt: checkout mounted read-only, the role's structured output instead of a candidate. */
     output: outputId.optional(),
   }).refine((value) => value.output === undefined || (!value.quotaFixture && value.resumeId === undefined),
     "A read-only attempt starts a fresh session without the quota fixture"),
   z.strictObject({ op: z.literal("verifyStart"), ...attempt, sha }),
+  /** One check of the repository contract, on the candidate archive the controller staged for `sha`. */
+  z.strictObject({ op: z.literal("checkStart"), ...attempt, sha, command: checkCommand }),
   z.strictObject({ op: z.literal("status"), ...attempt }),
   z.strictObject({ op: z.literal("stop"), ...attempt }),
   z.strictObject({ op: z.literal("candidate"), ...attempt }),
@@ -56,7 +64,11 @@ export const providerResultSchema = z.strictObject({
 }).refine((value) => (value.outcome === "output") === (value.output !== undefined), "An output goes with outcome output, and only with it");
 
 const verificationResult = z.strictObject({ outcome: z.literal("verification"), sha, passed: z.boolean() });
-export const resultSchema = z.union([providerResultSchema, verificationResult]);
+/** `log` is the end of what the check printed; the controller redacts it before storing it. */
+const checkResult = z.strictObject({
+  outcome: z.literal("check"), sha, passed: z.boolean(), exitCode: z.number().int(), log: z.string().max(maxCheckLog),
+});
+export const resultSchema = z.union([providerResultSchema, verificationResult, checkResult]);
 
 export const changeSchema = z.strictObject({
   path: z.string().min(1).max(4096),

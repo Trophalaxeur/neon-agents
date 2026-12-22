@@ -1,0 +1,429 @@
+// What the lot flows share around a compute graph ("the graph computes, Marcel acts and waits"): a queued run
+// opens a graph thread, driven in the background; its worker turns are attempts with deterministic ids, so a
+// restart adopts or retries them; quota, shutdown and repeated failures have one path each.
+import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
+import type { CandidateWork, ReadMaterial } from './candidate.js';
+import { sha, type ControlConfig, type Project } from './config.js';
+import { GitHubTransportError, integrationBranch, type GitHubPort } from './github.js';
+import type { GateDecision } from './guards.js';
+import { parseOutput, type ReadOutputId } from './outputs.js';
+import type { Hypothesis, ProviderResult } from './providers/index.js';
+import { redact } from './redact.js';
+import { buildPrompt, resolveRole, type Role } from './roles.js';
+import { selectRoute, type RouteFacts } from './routing.js';
+import type { Attempt, EventInput, EventType, Provider, Run, RunStatus, SlotKind, State } from './state.js';
+import type { WorkerRequest, WorkerResponse } from './worker/index.js';
+
+export type FinishedResult = Extract<WorkerResponse, { state: 'finished' }>['result'];
+
+const minute = 60_000;
+const day = 24 * 60 * minute;
+/** Failed turns (lost, transient or invalid output) of one call before the thread is blocked. */
+const maxFailures = 3;
+/** Drive failures (worker or GitHub unavailable, a bug) of one thread before the run is blocked. */
+const maxDriveFailures = 3;
+const maxQuestions = 3;
+const workerPollMs = 5000;
+const maxPrompt = 120_000;
+
+export interface FlowContext {
+  cfg: ControlConfig;
+  state: State;
+  gh: GitHubPort;
+  worker: (request: WorkerRequest) => Promise<WorkerResponse>;
+  work: CandidateWork;
+  roles: Map<string, Role>;
+  now: () => number;
+  log: (event: string, fields?: Record<string, unknown>) => void;
+  pause: (ms: number) => Promise<void>;
+  /** One store for every graph thread, opened on first use. */
+  checkpointer: () => BaseCheckpointSaver;
+  event(type: EventType, run: Run | undefined, fields?: Partial<EventInput>): void;
+  gate(decision: GateDecision, run: Run | undefined, fields?: Partial<EventInput>): void;
+  effect(run: Run, actionKey: string, type: string, payload?: Record<string, unknown>): void;
+  /** `rule` names the cause, for the resume that follows. */
+  block(run: Run, reason: string, rule?: string): void;
+  /** A heads-up mail with a link to the issue, sent once per key. */
+  mail(run: Run, key: string, subject: string, body: string): void;
+  hypotheses(run: Run, attempt: Attempt, hypotheses: Hypothesis[]): void;
+  /** Handles a failure of the state itself (freeze and alert); false for any other error. */
+  storageFailed(error: unknown): Promise<boolean>;
+}
+
+/** A provider is held until its quota window resets: the thread waits, the run is not blocked. */
+export class ProviderHeld extends Error {
+  constructor(readonly provider: Provider, readonly until: number) {
+    super(provider + ' held until ' + new Date(until).toISOString());
+  }
+}
+
+export function plainText(value: string, max: number): string {
+  return redact(value).replace(/[\x00-\x1f\x7f]/g, ' ').replaceAll('@', '＠').trim().slice(0, max);
+}
+
+export interface FlowShape {
+  profile: string;
+  /** Stage of the thread's own attempt. */
+  stage: string;
+  /** Letter of the thread ids: `<run id>-p1`. */
+  letter: string;
+  /** Run status while a thread is driven. */
+  working: RunStatus;
+  /** Role name of the thread in the journal. */
+  role: string;
+  /** What the thread does, for messages. */
+  label: string;
+}
+
+interface TurnOpening {
+  provider?: Provider;
+  events: { type: EventType; data: Record<string, unknown> }[];
+  request: WorkerRequest;
+}
+
+interface TurnClosing {
+  outcome: string;
+  content?: unknown;
+  data?: Record<string, unknown>;
+}
+
+/** One worker turn of a graph node. */
+export interface Turn {
+  /** Unique within the thread; the try number follows it in the attempt id. */
+  key: string;
+  stage: string;
+  slot: SlotKind;
+  actor: string;
+  /** For messages: `The dev agent`. */
+  label: string;
+  role: string;
+  roleVersion: string;
+  schema: string;
+  /** Outcomes that end the call with a content; lost and transient ones are retried. */
+  accepted: readonly string[];
+  open(attemptId: string, failures: number): TurnOpening | { blocked: string };
+  close(result: FinishedResult): TurnClosing;
+  /** Runs in the transaction that records the end of the turn, hence once. */
+  recorded?(attempt: Attempt, content: unknown): void;
+}
+
+export type TurnResult = { kind: 'done'; attempt: Attempt; content: unknown } | { kind: 'blocked'; reason: string };
+
+export interface RoleCall {
+  name: string;
+  key: string;
+  input: Record<string, unknown>;
+  inputs: { type: string; ref: string }[];
+  facts?: Omit<RouteFacts, 'retries'>;
+  /** Earlier rounds of the same work: they count as retries for the route. */
+  rounds?: number;
+  /** Attempt whose provider session continues, when the route keeps its provider; a review never does. */
+  resume?: Attempt;
+}
+
+/** Where the work of a lot starts: the integration branch, or the base branch until the first story creates it. */
+export interface LotBase {
+  ref: string;
+  sha: string;
+}
+
+export async function lotBase(gh: GitHubPort, project: Project): Promise<LotBase> {
+  for (const ref of [integrationBranch, project.baseRef]) {
+    const head = await gh.branchSha(project, ref);
+    if (head) return { ref, sha: sha.parse(head) };
+  }
+  throw new GitHubTransportError('read configured base');
+}
+
+export abstract class GraphFlow {
+  private readonly drives = new Map<string, Promise<void>>();
+
+  protected constructor(protected readonly ctx: FlowContext, private readonly shape: FlowShape) {}
+
+  /** Runs one thread to its outcome and records it. */
+  protected abstract drive(project: Project, run: Run, thread: Attempt): Promise<void>;
+
+  steering(project: Project, issueNumber: number): Project['steeringIssues'][number] | undefined {
+    return project.steeringIssues.find((item) => item.number === issueNumber);
+  }
+
+  /** Starts queued runs and resumes the interrupted ones: restart, provider hold, failed drive. */
+  protected driveRuns(project: Project): void {
+    for (const run of this.ctx.state.listRuns(['queued', this.shape.working, 'waiting_quota'])) {
+      if (run.repoId !== project.id || run.profile !== this.shape.profile || this.drives.has(run.runId)) continue;
+      if (run.nextAt !== undefined && run.nextAt > this.ctx.now()) continue;
+      if (run.status === 'queued') this.begin(run);
+      else if (!this.openThread(run.runId)) continue;
+      else if (run.status === 'waiting_quota' || run.nextAt !== undefined) {
+        this.ctx.state.tx(() => {
+          this.ctx.state.saveRun({ ...run, status: this.shape.working, nextAt: undefined, updatedAt: this.ctx.now() });
+          this.ctx.event('run.resumed', run, { data: { cause: run.status === 'waiting_quota' ? 'quota-available' : 'retry-due' } });
+        });
+      }
+      this.launch(project, run.runId);
+    }
+  }
+
+  /** Resolves once every drive started so far, and those they lead to, have ended. */
+  async settle(): Promise<void> {
+    while (this.drives.size) await Promise.all([...this.drives.values()]);
+  }
+
+  private threads(runId: string): Attempt[] {
+    return this.ctx.state.listAttempts(runId).filter((attempt) => attempt.stage === this.shape.stage && attempt.parentId === undefined);
+  }
+
+  private openThread(runId: string): Attempt | undefined {
+    return this.threads(runId).find((attempt) => attempt.endedAt === undefined);
+  }
+
+  protected requireRun(runId: string): Run {
+    const run = this.ctx.state.getRun(runId);
+    if (!run) throw new Error('Unknown run ' + runId);
+    return run;
+  }
+
+  private begin(run: Run): void {
+    const { stage, letter, working, role } = this.shape;
+    const attemptId = run.runId + '-' + letter + (this.threads(run.runId).length + 1);
+    const at = this.ctx.now();
+    this.ctx.state.tx(() => {
+      this.ctx.state.saveRun({ ...run, stage, status: working, nextAt: undefined, updatedAt: at });
+      this.ctx.state.addAttempt({ attemptId, runId: run.runId, stage, startedAt: at });
+      this.ctx.event('step.started', run, { stepId: stage, attemptId, data: { role, graph: stage } });
+    });
+  }
+
+  private launch(project: Project, runId: string): void {
+    const drive = this.driveOpen(project, runId)
+      .catch((error: unknown) => this.failed(runId, error))
+      .catch((error: unknown) => this.ctx.log(this.shape.stage + '_drive_unrecorded', { runId, error: error instanceof Error ? error.message : 'unknown' }))
+      .finally(() => this.drives.delete(runId));
+    this.drives.set(runId, drive);
+  }
+
+  private async driveOpen(project: Project, runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const thread = this.openThread(runId);
+    if (thread && run.baseSha) await this.drive(project, run, thread);
+  }
+
+  private async failed(runId: string, error: unknown): Promise<void> {
+    if (await this.ctx.storageFailed(error)) return;
+    const { stage, label } = this.shape;
+    if (error instanceof Error && error.name === 'AbortError') {
+      // The controller is stopping: the thread stays open and resumes from its checkpoint after the restart.
+      this.ctx.log(stage + '_drive_stopped', { runId });
+      return;
+    }
+    const run = this.requireRun(runId);
+    const thread = this.openThread(runId);
+    if (!thread) return;
+    const at = this.ctx.now();
+    if (error instanceof ProviderHeld) {
+      this.ctx.state.tx(() => {
+        this.ctx.state.saveRun({ ...run, status: 'waiting_quota', nextAt: error.until, updatedAt: at });
+        this.ctx.event('run.waiting', run, { stepId: run.stage, data: { reason: 'quota', provider: error.provider, until: error.until } });
+      });
+      return;
+    }
+    const failures = (thread.failures ?? 0) + 1;
+    this.ctx.log(stage + '_drive_failed', { runId, failures, error: error instanceof Error ? error.message.slice(0, 300) : 'unknown' });
+    this.ctx.state.tx(() => {
+      if (failures >= maxDriveFailures) {
+        this.ctx.state.saveAttempt({ ...thread, endedAt: at, outcome: 'failed' });
+        this.ctx.block(run, 'The ' + label + ' failed ' + failures + ' times; see the controller journal.');
+        return;
+      }
+      const nextAt = at + minute * 2 ** (failures - 1);
+      this.ctx.state.saveAttempt({ ...thread, nextAt, failures });
+      this.ctx.state.saveRun({ ...run, nextAt, updatedAt: at });
+      this.ctx.event('run.waiting', run, { stepId: run.stage, data: { reason: 'retry', cause: 'drive-failed', retries: failures, until: nextAt } });
+    });
+  }
+
+  /** Answered questions of the run and of the blocked runs it replaces, oldest first. */
+  protected answers(run: Run): { questionId: string; question: string; answer: string }[] {
+    const earlier = run.resumedFrom ? this.answers(this.requireRun(run.resumedFrom)) : [];
+    return earlier.concat(this.ctx.state.listQuestions(run.runId).flatMap(({ questionId, text, answer }) =>
+      answer === undefined ? [] : [{ questionId, question: text, answer }]));
+  }
+
+  /** Ends the thread in the transaction that records its outcome; false when it was recorded before. */
+  protected endThread(run: Run, thread: Attempt, outcome: string, data: Record<string, unknown> = {}): boolean {
+    if (this.ctx.state.getAttempt(thread.attemptId)?.endedAt !== undefined) return false;
+    const at = this.ctx.now();
+    this.ctx.state.saveAttempt({ ...thread, endedAt: at, outcome });
+    this.ctx.event('step.finished', run, { stepId: this.shape.stage, attemptId: thread.attemptId, data: {
+      outcome, durationMs: at - thread.startedAt, ...data,
+    } });
+    return true;
+  }
+
+  /** Opens `Q<n>` on the steering issue, or blocks the run when its question budget is spent. */
+  protected ask(run: Run, stage: string, message: string): void {
+    const question = plainText(message, 1000);
+    if (!question || this.ctx.state.listQuestions(run.runId).length >= maxQuestions) {
+      this.ctx.block(run, 'No valid clarification is available within the question budget.');
+      return;
+    }
+    const opened = this.ctx.state.openQuestion(run.runId, question, this.ctx.now());
+    this.ctx.event('run.waiting', run, { stepId: stage, data: { reason: 'question', questionId: opened.questionId, question } });
+    this.ctx.effect(run, 'question-' + opened.questionId, 'question', {
+      id: opened.questionId, body: opened.questionId + ' · ' + question + '\n\nReply with `/neon answer ' + opened.questionId + ' <answer>`.',
+    });
+    this.ctx.mail(run, opened.questionId, opened.questionId + ' needs your answer', question);
+  }
+
+  /** One worker turn: adopts one started before a restart, retries the lost, transient or invalid ones. */
+  protected async turn(run: Run, thread: Attempt, turn: Turn): Promise<TurnResult> {
+    const prefix = thread.attemptId + '-' + turn.key + '-';
+    let failures = 0;
+    for (let index = 1; ; index++) {
+      const attemptId = prefix + index;
+      let attempt = this.ctx.state.getAttempt(attemptId);
+      let fresh = false;
+      if (!attempt) {
+        if (failures >= maxFailures) return { kind: 'blocked', reason: turn.label + ' failed ' + failures + ' times in a row.' };
+        const started = await this.startTurn(run, thread, turn, attemptId, failures);
+        if ('blocked' in started) return { kind: 'blocked', reason: started.blocked };
+        attempt = started.attempt;
+      }
+      if (attempt.endedAt === undefined) {
+        attempt = this.finishTurn(run, turn, attempt, await this.awaitWorker(run, attempt));
+        fresh = true;
+      }
+      const outcome = attempt.outcome ?? '';
+      if (turn.accepted.includes(outcome)) return { kind: 'done', attempt, content: this.contentOf(run.runId, attemptId) };
+      if (outcome === 'quota') {
+        const provider = attempt.provider ?? 'codex';
+        if (fresh) throw new ProviderHeld(provider, this.ctx.state.providerHold(provider)?.until ?? this.ctx.now() + 30 * minute);
+        continue;
+      }
+      if (['retry', 'interrupted', 'invalid_output'].includes(outcome)) {
+        failures++;
+        continue;
+      }
+      return { kind: 'blocked', reason: turn.label + ' stopped with ' + outcome + '.' };
+    }
+  }
+
+  private async startTurn(run: Run, thread: Attempt, turn: Turn, attemptId: string, failures: number):
+    Promise<{ attempt: Attempt } | { blocked: string }> {
+    const opening = turn.open(attemptId, failures);
+    if ('blocked' in opening) return opening;
+    const cap = this.ctx.cfg.workerSlots[turn.slot];
+    let attempt: Attempt | undefined;
+    for (;;) {
+      attempt = this.ctx.state.tx(() => {
+        const slot = this.ctx.state.freeSlot(turn.slot, cap);
+        if (!slot) return undefined;
+        const added: Attempt = { attemptId, runId: run.runId, stage: turn.stage, provider: opening.provider, startedAt: this.ctx.now(), slot, parentId: thread.attemptId };
+        this.ctx.state.addAttempt(added);
+        for (const { type, data } of opening.events) this.ctx.event(type, run, { stepId: turn.stage, attemptId, actor: turn.actor, data });
+        return added;
+      });
+      if (attempt) break;
+      await this.ctx.pause(workerPollMs);
+    }
+    const response = await this.ctx.worker(opening.request);
+    if (!response.ok) this.ctx.log('worker_start_unconfirmed', { runId: run.runId, attemptId });
+    return { attempt };
+  }
+
+  private async awaitWorker(run: Run, attempt: Attempt): Promise<FinishedResult | undefined> {
+    for (;;) {
+      const response = await this.ctx.worker({ op: 'status', runId: run.runId, attemptId: attempt.attemptId });
+      if (!response.ok || !('state' in response)) throw new Error('Worker status unavailable');
+      if (response.state === 'running') {
+        await this.ctx.pause(workerPollMs);
+        continue;
+      }
+      return response.state === 'finished' ? response.result : undefined;
+    }
+  }
+
+  private finishTurn(run: Run, turn: Turn, attempt: Attempt, result: FinishedResult | undefined): Attempt {
+    const at = this.ctx.now();
+    const { outcome, content, data }: TurnClosing = result ? turn.close(result) : { outcome: 'interrupted' };
+    const provider: ProviderResult | undefined = result && 'message' in result ? result : undefined;
+    return this.ctx.state.tx(() => {
+      const current = this.ctx.state.getAttempt(attempt.attemptId)!;
+      if (current.endedAt !== undefined) return current;
+      const ended: Attempt = { ...attempt, endedAt: at, outcome, ...(provider?.sessionId ? { sessionId: provider.sessionId } : {}) };
+      this.ctx.state.saveAttempt(ended);
+      const artifacts = content === undefined ? [] : [this.ctx.state.addArtifact({
+        runId: run.runId, stepId: turn.stage, attemptId: attempt.attemptId, role: turn.role, roleVersion: turn.roleVersion,
+        schema: turn.schema, createdAt: at, content,
+      })];
+      if (outcome === 'quota' && attempt.provider) {
+        const resetAt = provider?.resetAt;
+        this.ctx.state.holdProvider(attempt.provider, resetAt && resetAt > at ? Math.min(resetAt, at + 30 * day) : at + 30 * minute, at);
+      }
+      this.ctx.event('step.finished', run, { stepId: turn.stage, attemptId: attempt.attemptId, actor: turn.actor, data: {
+        outcome, provider: attempt.provider, durationMs: at - attempt.startedAt, artifacts,
+        ...(provider?.usage ? { usage: provider.usage } : {}), ...data,
+      } });
+      if (content !== undefined) turn.recorded?.(ended, this.contentOf(run.runId, attempt.attemptId));
+      return ended;
+    });
+  }
+
+  private contentOf(runId: string, attemptId: string): unknown {
+    const artifact = this.ctx.state.listArtifacts(runId).find((item) => item.attemptId === attemptId);
+    if (!artifact) throw new Error('The output of ' + attemptId + ' is missing from the artifacts');
+    return artifact.content;
+  }
+
+  /** One agent turn of a role: its route, prompt and output come from the role file and the project contract. */
+  protected roleTurn(project: Project, run: Run, thread: Attempt, material: ReadMaterial, call: RoleCall): Promise<TurnResult> {
+    const { name } = call;
+    const extension = material.projectRoles[name];
+    const role = resolveRole(this.ctx.roles, name, extension === undefined ? undefined : { text: extension, policySha: project.policySha });
+    const output = role.header.output === 'dev@1' ? undefined : role.header.output satisfies ReadOutputId;
+    const label = 'The ' + name + ' agent';
+    return this.turn(run, thread, {
+      key: call.key, stage: name, slot: role.header.access, actor: 'role:' + name, label, role: name, roleVersion: role.version,
+      schema: role.header.output, accepted: output ? ['output'] : ['candidate', 'needs_input', 'blocked'],
+      open: (attemptId, failures) => {
+        const route = selectRoute(role, { ...call.facts, retries: failures + (call.rounds ?? 0) }, this.ctx.cfg, material.contract.models[name]);
+        const until = this.ctx.state.providerHold(route.provider)?.until;
+        if (until && until > this.ctx.now()) throw new ProviderHeld(route.provider, until);
+        // A turn that failed may have broken its session: the retry starts a fresh one on the same checkout.
+        const resumeId = !failures && call.resume?.provider === route.provider ? call.resume.sessionId : undefined;
+        const prompt = buildPrompt(role, call.input);
+        if (prompt.length > maxPrompt) return { blocked: 'The ' + name + ' brief exceeds the prompt limit (' + prompt.length + ' characters).' };
+        return {
+          provider: route.provider,
+          events: [
+            { type: 'route.selected', data: {
+              role: name, provider: route.provider, model: route.model ?? 'provider-default', effort: route.effort ?? 'provider-default', rule: route.rule,
+            } },
+            { type: 'step.started', data: {
+              role: name, roleVersion: role.version, persona: role.header.persona, provider: route.provider, inputs: call.inputs,
+            } },
+          ],
+          request: {
+            op: 'start', runId: run.runId, attemptId, provider: route.provider, baseSha: run.baseSha!, prompt, timeoutMs: role.header.budget.timeoutMs,
+            ...(output ? { output } : {}), ...(resumeId ? { resumeId } : {}),
+            ...(route.model ? { model: route.model } : {}), ...(route.effort ? { effort: route.effort } : {}),
+          },
+        };
+      },
+      close: (result) => {
+        if (!('message' in result)) return { outcome: 'invalid_output' };
+        const message = result.message ? { message: plainText(result.message, 500) } : {};
+        if (!output) {
+          return ['candidate', 'needs_input', 'blocked'].includes(result.outcome)
+            ? { outcome: result.outcome, content: { outcome: result.outcome, message: result.message, hypotheses: result.hypotheses ?? [] }, data: message }
+            : { outcome: result.outcome === 'output' ? 'invalid_output' : result.outcome, data: message };
+        }
+        if (result.outcome !== 'output') return { outcome: result.outcome, data: message };
+        const parsed = parseOutput(output, result.output);
+        return parsed.ok ? { outcome: 'output', content: parsed.value } : { outcome: 'invalid_output', data: { error: parsed.error } };
+      },
+      ...(output ? {} : { recorded: (attempt: Attempt, content: unknown) =>
+        this.ctx.hypotheses(run, attempt, (content as { hypotheses: Hypothesis[] }).hypotheses) }),
+    });
+  }
+}

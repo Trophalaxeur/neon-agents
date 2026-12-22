@@ -2,12 +2,12 @@
 // `gate.decided`, so a refusal shows in the trace at the same level as a success.
 import type { Comment, Issue } from './github.js';
 import type { Project } from './config.js';
-import type { Run } from './state.js';
+import type { Decision, Lot, Run } from './state.js';
 
 export type Verdict = 'allowed' | 'refused' | 'deferred';
 
 export interface GateDecision {
-  gate: 'admission' | 'answer' | 'publication' | 'effect' | 'breaker' | 'plan' | 'budget';
+  gate: 'admission' | 'answer' | 'publication' | 'effect' | 'breaker' | 'plan' | 'budget' | 'approval' | 'decision' | 'resume' | 'merge';
   rule: string;
   verdict: Verdict;
   reason: string;
@@ -43,6 +43,86 @@ export function commandGate(project: Project, activatedAt: number, comment: Comm
   return decision(gate, 'maintainer-command', 'allowed', 'Authorised maintainer command.');
 }
 
+/** Commands on lots live on the steering issue of the lot. */
+export function steeringGate(steering: { lot: string } | undefined): GateDecision {
+  return steering ? decision('admission', 'steering-issue', 'allowed', 'The issue steers lot ' + steering.lot + '.')
+    : decision('admission', 'steering-issue', 'refused', 'This command only works on a steering issue.');
+}
+
+/** A steering issue prepares one lot after another; the next one waits for the approved one to end. */
+export function lotStartGate(issueNumber: number, active: Run | undefined, approved: Lot | undefined, issue?: Issue): GateDecision {
+  const target = 'issue:' + issueNumber;
+  if (approved) {
+    return decision('admission', 'lot-in-progress', 'refused', 'Lot ' + approved.lot + '@v' + approved.version + ' is approved and not finished.', { target });
+  }
+  return issueGate(issueNumber, active, issue);
+}
+
+/** Whether `/neon execute <lot>@v<version>` names the lot that waits for an approval. Whether it drifted is read apart. */
+export function approvalGate(facts: {
+  steeringLot: string; lot: string; version: number; found: Lot | undefined; latest: Lot | undefined; active: Run | undefined; profiles: string[];
+}): GateDecision {
+  const { found, latest, active } = facts;
+  const target = facts.lot + '@v' + facts.version;
+  const refused = (rule: string, reason: string) => decision('approval', rule, 'refused', reason, { target });
+  if (facts.lot !== facts.steeringLot) return refused('lot-known', 'This issue steers lot ' + facts.steeringLot + ', not ' + facts.lot + '.');
+  if (!found || !latest) return refused('lot-known', 'There is no ' + target + '.');
+  if (found.version !== latest.version) return refused('lot-version', target + ' was replaced by v' + latest.version + '.');
+  if (found.status === 'approved' || found.status === 'done') return refused('one-admission', target + ' is already ' + found.status + '.');
+  if (found.status === 'stale') return refused('lot-version', target + ' no longer matches its issues; prepare a new lot with `/neon start`.');
+  if (!facts.profiles.includes(found.route)) return refused('profile', 'This project does not allow the ' + found.route + ' profile.');
+  if (found.status === 'proposing') return decision('approval', 'lot-published', 'deferred', target + ' is not confirmed on GitHub yet; the approval waits for it.', { target });
+  if (active && active.runId !== found.runId) return refused('one-run-per-issue', 'Another run is active on this issue (' + active.status + ').');
+  return decision('approval', 'lot-unchanged', 'allowed', target + ' is the latest version and its issues are unchanged.', { target });
+}
+
+export function decisionGate(found: Decision | undefined, decisionId: string, option: string, at: number): GateDecision {
+  const target = decisionId;
+  if (!found || at < found.createdAt) return decision('decision', 'decision-id', 'refused', 'There is no open decision ' + decisionId + ' on this issue.', { target });
+  if (found.option !== undefined) return decision('decision', 'decision-open', 'refused', decisionId + ' is already answered: ' + found.option + '.', { target });
+  if (!found.options.includes(option)) {
+    return decision('decision', 'decision-option', 'refused', 'The options of ' + decisionId + ' are: ' + found.options.join(', ') + '.', { target });
+  }
+  return decision('decision', 'decision-option', 'allowed', decisionId + ' is answered: ' + option + '.', { target });
+}
+
+/** Items only a human can do: `- [ ] 👤 …` in an issue. */
+export function openHumanItems(body: string): number {
+  return [...body.matchAll(/^\s*[-*] \[ \] *👤/gmu)].length;
+}
+
+export interface MergeFacts {
+  /** SHA the checks passed on, and what the pull request holds now. */
+  verifiedSha?: string;
+  headSha: string;
+  /** Integration head the checks ran against, and the current one. */
+  checkedAgainst?: string;
+  integrationHead: string;
+  issuesOpen: boolean;
+  pendingDecisions: string[];
+  humanItems: number;
+  /** Set while the maintainer still merges: stories merged so far, and how many the project asks for. */
+  calibration?: { merged: number; limit: number };
+}
+
+/** Everything Neon's own merge depends on. `deferred` waits for a human, `refused` for a state that must change. */
+export function mergeGate(facts: MergeFacts): GateDecision {
+  const target = 'branch:neon/integration';
+  const merge = (rule: string, verdict: Verdict, reason: string, extra: Partial<GateDecision> = {}) => decision('merge', rule, verdict, reason, { target, ...extra });
+  if (!facts.verifiedSha || facts.headSha !== facts.verifiedSha) return merge('verified-sha', 'refused', 'The pull request head is not the verified SHA.');
+  if (facts.checkedAgainst !== facts.integrationHead) return merge('base-unmoved', 'refused', 'The integration branch moved since the checks ran.');
+  if (!facts.issuesOpen) return merge('open-issue', 'refused', 'The steering issue or the story issue is closed.');
+  if (facts.pendingDecisions.length) return merge('decision-pending', 'deferred', 'Waiting for ' + facts.pendingDecisions.join(', ') + '.');
+  if (facts.humanItems) {
+    return merge('human-item', 'deferred', 'An issue still has an unchecked 👤 item.', { counters: { items: facts.humanItems } });
+  }
+  if (facts.calibration) {
+    const { merged, limit } = facts.calibration;
+    return merge('calibration', 'deferred', 'Calibration: the maintainer merges this story.', { limit, counters: { merged } });
+  }
+  return merge('verified-sha', 'allowed', 'The verified SHA is the head and the integration branch has not moved.');
+}
+
 export function issueGate(issueNumber: number, existing: Run | undefined, issue?: Issue): GateDecision {
   const target = 'issue:' + issueNumber;
   if (existing) return decision('admission', 'one-run-per-issue', 'refused', 'The issue already has a run (' + existing.status + ').', { target });
@@ -67,6 +147,14 @@ export function publicationGate(run: Run, issueOpen: boolean): GateDecision {
     return decision('publication', 'verified-sha', 'refused', 'The candidate is not the verified SHA.', { target });
   }
   return decision('publication', 'verified-sha', 'allowed', 'The verified SHA is the candidate.', { target });
+}
+
+/** The checks fail on the integration branch itself and one story could not repair it. */
+export function redIntegrationBreaker(runs: Run[], since: number): GateDecision {
+  const red = runs.filter((run) => run.status === 'blocked' && run.baseRed && run.updatedAt > since).length;
+  return red
+    ? decision('breaker', 'integration-red', 'refused', 'The checks fail on neon/integration and the story could not repair it.', { counters: { red } })
+    : decision('breaker', 'integration-red', 'allowed', 'No story is blocked by a red integration branch.');
 }
 
 /** More than `limit` runs blocked since the operator last resumed Neon pauses it. */

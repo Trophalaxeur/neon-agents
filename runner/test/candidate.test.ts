@@ -78,6 +78,6 @@ test('rejects candidate changes outside the Markdown boundary and a rewritten ve
   assert.throws(() => checkChanges([change('scripts/neon-verify.sh', 'echo fake')]), /outside/);
   assert.throws(() => checkChanges([
     { ...change('docs/neon-poc/link.md', '/tmp/other'), mode: '120000' },
-  ]), /regular Markdown/);
+  ]), /regular text files/);
   await assert.rejects(() => work.prepare(project, runId, baseSha), /export attributes/);
 });

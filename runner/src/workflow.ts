@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { silentAlerts, type Alerts } from './alerts.js';
 import type { CandidateWork } from './candidate.js';
 import type { ControlConfig, Project } from './config.js';
@@ -7,8 +8,10 @@ import { sha } from './config.js';
 import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError } from './github.js';
 import type { Comment, GitHubPort, PullDraft } from './github.js';
 import type { ProviderResult } from './providers/index.js';
+import { lotBase, type FlowContext } from './graph-flow.js';
+import { NodeSqliteSaver } from './graphs/checkpointer.js';
 import {
-  answerGate, blockedRunsBreaker, commandGate, issueGate, mentionsCommand, publicationGate, type GateDecision,
+  answerGate, blockedRunsBreaker, commandGate, issueGate, lotStartGate, mentionsCommand, publicationGate, redIntegrationBreaker, type GateDecision,
 } from './guards.js';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import { issueDraft, updatedBody } from './lot.js';
@@ -16,6 +19,8 @@ import { PrepareFlow, prepareProfile } from './prepare-flow.js';
 import { redact } from './redact.js';
 import { loadRoles, type Role } from './roles.js';
 import { frozenMarker, type Attempt, type Effect, type EventInput, type EventType, type InboxItem, type Provider, type Run, type State } from './state.js';
+import { StoryFlow, storyProfile } from './story-flow.js';
+import { storyPull } from './story.js';
 import type { WorkerRequest, WorkerResponse } from './worker/index.js';
 
 type Worker = (request: WorkerRequest) => Promise<WorkerResponse>;
@@ -33,7 +38,15 @@ export function parseCommand(body: string) {
   if (body.length > 16_384) return undefined;
   const normalized = body.replaceAll('\r\n', '\n');
   const firstLine = normalized.split('\n')[0];
-  if (firstLine?.trimEnd() === '/neon start') return { command: 'start' } as const;
+  const command = firstLine?.trimEnd();
+  if (command === '/neon start') return { command: 'start' } as const;
+  if (command === '/neon resume') return { command: 'resume' } as const;
+  const calibration = /^\/neon calibration (on|off)$/.exec(command ?? '')?.[1];
+  if (calibration) return { command: 'calibration', calibration: calibration as 'on' | 'off' } as const;
+  const approval = /^\/neon execute ([a-z][a-z0-9-]{0,39})@v([1-9]\d{0,5})$/.exec(command ?? '');
+  if (approval) return { command: 'execute', lot: approval[1]!, version: Number(approval[2]) } as const;
+  const choice = /^\/neon answer (D[1-9]\d{0,7}) +([A-Za-z]{1,20})$/.exec(command ?? '');
+  if (choice) return { command: 'answer', questionId: choice[1]!, answer: choice[2]! } as const;
   const match = /^\/neon answer (Q[1-9]\d{0,7}) +([^\n]*)([\s\S]*)$/.exec(normalized);
   if (!match) return undefined;
   const answer = (match[2]! + match[3]!).trim();
@@ -53,6 +66,11 @@ function questionText(message: string): string {
   return redact(message).replace(/[\x00-\x1f\x7f]/g, ' ').replaceAll('@', '＠').trim().slice(0, 1000);
 }
 
+/** Reason of a resumption asked by a comment: the same comment then resumes the blocked run of its issue. */
+function liftedBy(commentId: number): string {
+  return 'resume command ' + commentId;
+}
+
 function oneLine(text: string, max: number): string {
   return redact(text).replace(/[\x00-\x1f\x7f]/g, ' ').replaceAll('@', '＠').trim().slice(0, max);
 }
@@ -63,6 +81,7 @@ function effectTarget(run: Run, type: string, payload: Record<string, unknown>):
   if (type === 'label') return 'pull:#' + String(payload.pr);
   if (type === 'issue') return 'issue:new:' + String(payload.key);
   if (type === 'issue-update') return 'issue:story:' + String(payload.key);
+  if (type === 'mail') return 'mail:' + String(payload.subject);
   return 'issue:#' + run.issueNumber;
 }
 
@@ -111,8 +130,11 @@ export interface ControllerOptions {
   saver?: BaseCheckpointSaver;
 }
 
+/** Runs driven by the lot flows, on steering issues; any other profile is the POC flow. */
+const lotProfiles: ReadonlySet<string> = new Set([prepareProfile, storyProfile]);
+
 function owns(project: Project, run: Run): boolean {
-  return project.id === run.repoId && (run.profile === prepareProfile
+  return project.id === run.repoId && (lotProfiles.has(run.profile)
     ? project.steeringIssues.some((item) => item.number === run.issueNumber)
     : project.issueNumbers.includes(run.issueNumber));
 }
@@ -125,6 +147,7 @@ export class Controller {
   private booted = false;
   private githubAvailableAt = 0;
   private readonly prepare: PrepareFlow;
+  private readonly story: StoryFlow;
 
   constructor(
     private readonly cfg: ControlConfig,
@@ -138,26 +161,31 @@ export class Controller {
     options: ControllerOptions = {},
   ) {
     const usesLots = cfg.projects.some((project) => project.steeringIssues.length > 0);
-    this.prepare = new PrepareFlow({
+    let saver = options.saver;
+    const context: FlowContext = {
       cfg, state, gh, worker, work, now, log,
       roles: options.roles ?? (usesLots ? loadRoles() : new Map()),
       pause: options.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
-      ...(options.saver ? { saver: options.saver } : {}),
+      checkpointer: () => saver ??= new NodeSqliteSaver(join(dirname(cfg.statePath), 'graphs.sqlite3')),
       event: (type, run, fields) => this.event(type, run, fields),
       gate: (decision, run, fields) => this.gate(decision, run, fields),
       effect: (run, actionKey, type, payload) => this.effect(run, actionKey, type, payload),
-      block: (run, reason) => this.block(run, reason),
+      block: (run, reason, rule) => this.block(run, reason, rule),
+      mail: (run, key, subject, body) => this.mailEffect(run, key, subject, body),
+      hypotheses: (run, attempt, hypotheses) => this.recordHypotheses(run, attempt, hypotheses),
       storageFailed: async (error) => {
         if (!storageFailure(error)) return false;
         await this.freeze(error);
         return true;
       },
-    });
+    };
+    this.prepare = new PrepareFlow(context);
+    this.story = new StoryFlow(context, this.prepare);
   }
 
-  /** Resolves once the preparations running in the background have recorded their outcome. */
+  /** Resolves once the graph threads running in the background have recorded their outcome. */
   async settle(): Promise<void> {
-    await this.prepare.settle();
+    await Promise.all([this.prepare.settle(), this.story.settle()]);
   }
 
   private get frozenMarker(): string {
@@ -204,7 +232,11 @@ export class Controller {
       });
     }
     if (!projects.length) return;
-    const control = this.state.getControl();
+    let control = this.state.getControl();
+    if (control.paused) {
+      for (const project of projects) await this.githubGuard(() => this.liftPause(project));
+      control = this.state.getControl();
+    }
     if (!this.booted) {
       for (const project of projects) this.state.initRepo(project.id, this.now());
       const reconciled = await this.worker({ op: 'reconcile' });
@@ -232,7 +264,9 @@ export class Controller {
     for (const project of projects) {
       polled = await this.githubGuard(() => this.poll(project)) && polled;
       await this.githubGuard(() => this.flush(project));
+      await this.githubGuard(() => this.approveDeferred(project));
       await this.githubGuard(() => this.checkOpenPulls(project));
+      await this.githubGuard(() => this.story.advance(project));
     }
     if (polled) this.lastPollAt = this.now();
     if (await this.breaker(projects[0]!, control.changedAt)) return;
@@ -244,14 +278,15 @@ export class Controller {
   }
 
   private async breaker(project: Project, since: number): Promise<boolean> {
-    const decision = blockedRunsBreaker(this.state.listRuns(['blocked']), since);
-    if (decision.verdict !== 'refused') return false;
+    const blocked = this.state.listRuns(['blocked']);
+    const decision = [redIntegrationBreaker(blocked, since), blockedRunsBreaker(blocked, since)].find((item) => item.verdict === 'refused');
+    if (!decision) return false;
     this.state.tx(() => {
       this.state.setPaused(true, this.now(), 'controller', 'circuit breaker: ' + decision.reason, project.id);
       this.gate(decision, undefined, { repoId: project.id });
     });
     await this.alerts.heartbeat('down', 'Neon paused by a circuit breaker: ' + decision.reason);
-    await this.alert('circuit breaker: ' + decision.rule, decision.reason + '\nInspect the blocked runs with `neon trace list`, then `neon admin resume`.\n',
+    await this.alert('circuit breaker: ' + decision.rule, decision.reason + '\nInspect the blocked runs with `neon trace list`, then reply `/neon resume` on an issue Neon follows.\n',
       { repoId: project.id });
     return true;
   }
@@ -301,7 +336,23 @@ export class Controller {
     this.state.advanceCursor(project.id, Math.max(cursor.highWatermark, upperBound));
   }
 
+  /**
+   * `/neon resume` is the one command read during a pause, or no comment could end it. The comment itself is
+   * then processed like any other, and resumes the blocked run of its issue.
+   */
+  private async liftPause(project: Project): Promise<void> {
+    const { changedAt } = this.state.getControl();
+    const comments = await this.gh.listComments(project, new Date(changedAt).toISOString());
+    const request = comments.find((comment) => watched(project).includes(comment.issueNumber) && !this.state.getInbox(project.id, comment.id)
+      && timing(comment) > changedAt && parseCommand(comment.body)?.command === 'resume' && commandGate(project, changedAt, comment, true).verdict === 'allowed');
+    if (request) this.state.setPaused(false, this.now(), 'github:' + request.authorId, liftedBy(request.id), project.id);
+  }
+
   private pullDraft(run: Run): PullDraft {
+    if (run.story) {
+      const { lot, story } = this.story.target(run);
+      return storyPull(run, lot, story);
+    }
     return {
       head: run.branch, base: run.baseRef, marker: marker(run, 'pull'),
       title: 'Neon POC: documentation for issue #' + run.issueNumber,
@@ -312,7 +363,7 @@ export class Controller {
 
   private async checkOpenPulls(project: Project): Promise<void> {
     for (const run of this.state.listRuns(['pr_open'])) {
-      if (!owns(project, run)) continue;
+      if (!owns(project, run) || run.story) continue;
       try {
         const pull = await this.gh.getOrOpenPull(project, this.pullDraft(run), false);
         if (!pull || pull.headSha !== run.verifiedSha || pull.number !== run.prNumber) {
@@ -364,16 +415,28 @@ export class Controller {
         continue;
       }
       Object.assign(item, command);
-      if (command.command === 'answer') {
+      const save = (decided: InboxItem) => { this.state.addInbox(decided); };
+      if (command.command === 'answer' && command.questionId.startsWith('Q')) {
         this.state.tx(() => {
           this.applyAnswer(item);
           this.state.addInbox(item);
         });
         continue;
       }
-      const existing = this.state.findRun(project.id, comment.issueNumber);
+      if (command.command !== 'start') {
+        if (command.command === 'answer') this.story.decide(project, item, save);
+        else if (command.command === 'calibration') this.story.calibrate(project, item, save);
+        else if (command.command === 'execute') await this.story.approve(project, item, save);
+        else await this.story.resume(project, item, save, this.state.getControl().reason === liftedBy(comment.id));
+        continue;
+      }
+      const steering = this.prepare.steering(project, comment.issueNumber);
+      const latest = this.state.findRun(project.id, comment.issueNumber);
+      const existing = steering && latest?.status === 'closed' ? undefined : latest;
       const issue = existing ? undefined : await this.gh.issue(project, comment.issueNumber);
-      const admission = issueGate(comment.issueNumber, existing, issue);
+      const admission = steering
+        ? lotStartGate(comment.issueNumber, existing, this.state.listLots(project.id, 'approved').find((lot) => lot.lot === steering.lot), issue)
+        : issueGate(comment.issueNumber, existing, issue);
       if (!issue || admission.verdict !== 'allowed') {
         this.state.tx(() => {
           this.state.addInbox(item);
@@ -381,9 +444,9 @@ export class Controller {
         });
         continue;
       }
-      const base = await this.gh.branchSha(project, project.baseRef);
-      if (!base) throw new GitHubTransportError('read configured base');
-      const run: Run = this.prepare.steering(project, comment.issueNumber) ? this.prepare.newRun(project, issue, sha.parse(base)) : {
+      const base = steering ? undefined : await this.gh.branchSha(project, project.baseRef);
+      if (!steering && !base) throw new GitHubTransportError('read configured base');
+      const run: Run = steering ? this.prepare.newRun(project, issue, await lotBase(this.gh, project)) : {
         runId: randomUUID(), repoId: project.id, issueNumber: comment.issueNumber,
         profile: 'poc-docs', stage: 'dev', status: 'queued', baseRef: project.baseRef,
         baseSha: sha.parse(base), specificationsRef: project.policySha, promptVersion: 'poc-docs-1',
@@ -400,7 +463,15 @@ export class Controller {
           data: { commentId: comment.id, profile: run.profile, promptVersion: run.promptVersion, baseSha: run.baseSha, contract: run.specificationsRef },
         });
       });
-      this.log('run_accepted', { runId: run.runId, commentId: item.commentId, issue: run.issueNumber, baseSha: base });
+      this.log('run_accepted', { runId: run.runId, commentId: item.commentId, issue: run.issueNumber, baseSha: run.baseSha });
+    }
+  }
+
+  /** Approvals read before the preview was confirmed on GitHub. */
+  private async approveDeferred(project: Project): Promise<void> {
+    for (const item of this.state.listInbox('deferred_execute')) {
+      if (item.repoId !== project.id || this.state.getLot(project.id, item.lot!, item.version!)?.status === 'proposing') continue;
+      await this.story.approve(project, item, (decided) => this.state.saveInbox(decided));
     }
   }
 
@@ -441,10 +512,22 @@ export class Controller {
     if (added) this.event('effect.intent', run, { stepId: run.stage, data: { actionKey, type, target: effectTarget(run, type, payload) } });
   }
 
-  private block(run: Run, reason: string): void {
-    this.state.saveRun({ ...run, status: 'blocked', feedback: reason, updatedAt: this.now() });
-    this.event('run.blocked', run, { stepId: run.stage, data: { reason } });
-    this.effect(run, 'blocked', 'comment', { body: 'Neon paused this run. ' + reason + '\nRun: `' + run.runId + '`.' });
+  /** A mail is a heads-up with a link; decisions stay on GitHub. */
+  private mailEffect(run: Run, key: string, subject: string, body: string): void {
+    const project = this.cfg.projects.find((item) => item.id === run.repoId)!;
+    const link = 'https://github.com/' + project.owner + '/' + project.name + '/issues/' + run.issueNumber;
+    this.effect(run, 'mail-' + key, 'mail', { subject: oneLine(subject, 150), body: redact(body).slice(0, 4000) + '\n\n' + link + '\n' });
+  }
+
+  private block(run: Run, reason: string, rule?: string): void {
+    const blockedFrom = run.status === 'blocked' ? run.blockedFrom : { status: run.status, stage: run.stage };
+    this.state.saveRun({ ...run, status: 'blocked', feedback: reason, blockedFrom, blockedBy: rule, updatedAt: this.now() });
+    this.event('run.blocked', run, { stepId: run.stage, data: { reason, ...(rule ? { rule } : {}) } });
+    // A resumed run can block again: each block has its own comment.
+    let key = 'blocked';
+    for (let count = 2; this.state.getEffect(run.runId, key); count++) key = 'blocked-' + count;
+    this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + '\nRun: `' + run.runId + '`.' });
+    if (lotProfiles.has(run.profile)) this.mailEffect(run, key, (run.story ? run.story.key + ' of ' + run.story.lot : 'The preparation') + ' is blocked', reason);
     this.log('run_blocked', { runId: run.runId, reason });
   }
 
@@ -492,7 +575,7 @@ export class Controller {
       }, undefined, { schema: 'verification@1', content: result });
       return;
     }
-    if (attempt.stage !== 'dev' || !attempt.provider) throw new Error('Provider result received for a non-provider attempt');
+    if (attempt.stage !== 'dev' || !attempt.provider || result.outcome === 'check') throw new Error('Provider result received for a non-provider attempt');
     if (result.outcome === 'candidate') {
       const proposed = await this.worker({ op: 'candidate', runId: run.runId, attemptId: attempt.attemptId });
       if (!proposed.ok || !('files' in proposed)) {
@@ -617,9 +700,10 @@ export class Controller {
 
   private async dispatch(project: Project): Promise<void> {
     this.prepare.dispatch(project);
+    await this.story.dispatch(project);
     if (this.openPocAttempt()) return;
     const run = this.state.listRuns(['queued', 'waiting_quota']).find((entry) =>
-      (!entry.nextAt || entry.nextAt <= this.now()) && entry.profile !== prepareProfile && owns(project, entry),
+      (!entry.nextAt || entry.nextAt <= this.now()) && !lotProfiles.has(entry.profile) && owns(project, entry),
     );
     if (!run) return;
     const issue = await this.gh.issue(project, run.issueNumber);
@@ -630,6 +714,9 @@ export class Controller {
       });
       return;
     }
+    const kind = run.stage === 'verify' ? 'check' : 'write';
+    const freeSlot = () => this.state.freeSlot(kind, this.cfg.workerSlots[kind]);
+    if (!freeSlot()) return;
     const attempts = this.state.listAttempts(run.runId);
     if (attempts.length >= maxAttempts) {
       this.state.tx(() => this.block(run, 'The run reached its overall attempt budget.'));
@@ -679,12 +766,15 @@ export class Controller {
         ...(route && 'effort' in route && route.effort ? { effort: route.effort } : {}),
       };
     }
-    this.state.tx(() => {
+    const claimed = this.state.tx(() => {
+      // A story turn may have taken the slot while this one was being prepared.
+      const slot = freeSlot();
+      if (!slot) return false;
       this.state.saveRun({
         ...run, provider: provider ?? run.provider, status: run.stage === 'verify' ? 'verifying' : 'running',
         nextAt: undefined, updatedAt: this.now(),
       });
-      this.state.addAttempt({ attemptId, runId: run.runId, stage: run.stage, provider, startedAt: this.now(), slot: run.stage === 'verify' ? 'check:0' : 'write:0' });
+      this.state.addAttempt({ attemptId, runId: run.runId, stage: run.stage, provider, startedAt: this.now(), slot });
       if (run.status === 'waiting_quota' || run.nextAt !== undefined) {
         this.event('run.resumed', run, { data: { cause: run.status === 'waiting_quota' ? 'quota-available' : 'retry-due' } });
       }
@@ -700,7 +790,9 @@ export class Controller {
         stepId: run.stage, attemptId, actor: provider ? 'role:dev' : 'controller',
         data: { role: provider ? 'dev' : 'verifier', roleVersion: run.promptVersion, provider, inputs: inputRefs(run, this.state) },
       });
+      return true;
     });
+    if (!claimed) return;
     this.log('attempt_started', { runId: run.runId, attemptId, provider, stage: run.stage });
     const result = await this.worker(request);
     if (!result.ok) {
@@ -715,6 +807,10 @@ export class Controller {
       if (inFlightOnly && effect.status === 'pending') continue;
       if ((effect.type === 'push' || effect.type === 'pull') && run.status !== 'publishing') continue;
       if ((effect.type === 'issue' || effect.type === 'issue-update') && run.status !== 'proposing') continue;
+      if (effect.type === 'mail') {
+        await this.sendMail(run, effect);
+        continue;
+      }
       const pending = effect.status === 'pending';
       const effectInFlight: Effect = { ...effect, status: 'sending', attempts: effect.attempts + 1 };
       let writeStarted = !pending;
@@ -730,10 +826,11 @@ export class Controller {
         const permit = (await this.gh.issue(project, run.issueNumber)).state === 'open';
         if (!permit && pending && effect.type !== 'evidence') {
           this.state.tx(() => {
-            this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
             this.state.saveEffect({ ...effectInFlight, status: 'done' });
             this.gate({ gate: 'effect', rule: 'open-issue', verdict: 'refused', reason: 'The issue closed before the effect was sent.',
               target: effectTarget(run, effect.type, effect.payload) }, run, { data: { actionKey: effect.actionKey } });
+            if (run.status === 'closed') return;
+            this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
             this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed' } });
           });
           continue;
@@ -742,16 +839,18 @@ export class Controller {
           const decision = publicationGate(run, permit);
           this.gate(decision, run, { sourceKey: 'publication:' + run.runId + ':' + run.verifiedSha + ':' + decision.verdict });
           if (decision.verdict !== 'allowed' || !run.verifiedSha) throw new GitHubConflictError('check publication gate');
-          const existing = await this.gh.branchSha(project, run.branch);
-          if (existing === null) {
+          // Absent, or still at the SHA Neon published before: anything else is somebody's work.
+          if (await this.gh.branchSha(project, run.branch) === (run.publishedSha ?? null)) {
             beforeWrite();
-            await this.work.push(project, run.runId, run.verifiedSha, run.branch);
+            await this.work.push(project, run.runId, run.verifiedSha, run.branch, run.publishedSha);
           }
           const head = await this.gh.branchSha(project, run.branch);
           if (head !== run.verifiedSha) throw new GitHubConflictError('reconcile published head');
           this.state.tx(() => {
             done();
-            this.effect(run, 'pull', 'pull');
+            const published: Run = { ...run, publishedSha: run.verifiedSha };
+            this.state.saveRun(published);
+            this.effect(published, run.story ? 'pull-' + run.verifiedSha!.slice(0, 12) : 'pull', 'pull');
           });
         } else if (effect.type === 'pull') {
           if (await this.gh.branchSha(project, run.branch) !== run.verifiedSha) {
@@ -763,6 +862,13 @@ export class Controller {
             continue;
           }
           if (pull.headSha !== run.verifiedSha) throw new GitHubConflictError('compare PR head');
+          if (run.story) {
+            this.state.tx(() => {
+              done(pull.number);
+              this.storyPullOpen(run, pull.number);
+            });
+            continue;
+          }
           this.state.tx(() => {
             done(pull.number);
             this.state.saveRun({ ...run, status: pull.state === 'open' ? 'pr_open' : 'closed', prNumber: pull.number, updatedAt: this.now() });
@@ -839,6 +945,28 @@ export class Controller {
     }
   }
 
+  /** The merge gate takes over from here; a pull request closed meanwhile is its concern too. */
+  private storyPullOpen(run: Run, pr: number): void {
+    const { story } = this.story.target(run);
+    const opened: Run = { ...run, status: 'pr_open', prNumber: pr, pulls: run.prNumber === pr ? run.pulls : (run.pulls ?? 0) + 1, updatedAt: this.now() };
+    this.state.saveRun(opened);
+    this.event('run.waiting', opened, { data: { reason: 'merge', pr, sha: run.verifiedSha } });
+    this.effect(opened, 'label-' + pr, 'label', { pr });
+    this.effect(opened, 'evidence-' + run.verifiedSha!.slice(0, 12), 'evidence', {
+      body: story.key + ' · ' + story.title + ': the checks passed on `' + run.verifiedSha + '`, pull request #' + pr + '.\nRun: `' + run.runId + '`.',
+    });
+    this.log('pr_reconciled', { runId: run.runId, pr, sha: run.verifiedSha });
+  }
+
+  private async sendMail(run: Run, effect: Effect): Promise<void> {
+    const subject = String(effect.payload.subject);
+    await this.alerts.mail(subject, String(effect.payload.body));
+    this.state.tx(() => {
+      this.state.saveEffect({ ...effect, status: 'done', attempts: effect.attempts + 1 });
+      this.event('alert.sent', run, { data: { channel: 'mail', cause: subject } });
+    });
+  }
+
   private defer(effect: Effect, run: Run, conflict = false, retryAt?: number): void {
     const failed = conflict || effect.attempts >= 5;
     this.state.tx(() => {
@@ -848,7 +976,7 @@ export class Controller {
         data: { actionKey: effect.actionKey, type: effect.type, attempts: effect.attempts, conflict, nextAt: failed ? undefined : nextAt },
       });
       if (failed && ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(effect.type)) {
-        this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.');
+        this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.', 'effect');
       }
     });
     this.log('effect_reconciliation', { runId: run.runId, action: effect.actionKey, blocked: failed, attempts: effect.attempts });

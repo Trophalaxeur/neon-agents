@@ -175,7 +175,7 @@ async function quotaResetAt(client: AppServer): Promise<number | undefined> {
 }
 
 export async function runCodex(request: ProviderRequest): Promise<ProviderResult> {
-  const process = launch('codex', codexArgs(request.cwd), request.cwd);
+  const process = launch('codex', codexArgs(request.cwd), request.cwd, request.timeoutMs);
   const client = new AppServer(process);
   const readOnly = request.output !== undefined;
   const policy = readOnly ? readOnlySandbox : { ...sandbox, writableRoots: [request.cwd] };

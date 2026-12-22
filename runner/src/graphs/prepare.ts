@@ -26,6 +26,8 @@ export interface PrepareBrief {
   /** Existing story issues, for a project whose backlog lives in issues. */
   issues: SnapshotIssue[];
   budgets: Project['budgets'];
+  /** Why the preparation this one replaces was blocked. */
+  stopped?: string;
 }
 
 export type RoleResult<T> = { kind: 'output'; value: T } | { kind: 'blocked'; reason: string };
@@ -71,7 +73,7 @@ export function needsReview(stories: StoryDraft[]): boolean {
 }
 
 function request(brief: PrepareBrief) {
-  return { lot: brief.lot, steering: brief.steering, answers: brief.answers };
+  return { lot: brief.lot, steering: brief.steering, answers: brief.answers, ...(brief.stopped ? { previousAttemptStopped: brief.stopped } : {}) };
 }
 
 function required<T>(value: T | undefined, what: string): T {

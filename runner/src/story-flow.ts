@@ -1,0 +1,608 @@
+// Story lifecycle of an approved lot, homemade around the story graph. One story at a time per lot: its run lives
+// on the steering issue, works on the integration branch, and unlocks the next story only when its merge is proven
+// on that branch. What GitHub says is read again at every step; nothing here trusts what an agent reports.
+import { randomUUID } from 'node:crypto';
+import { CandidateRejected, journalDir, storyPolicy, type ReadMaterial } from './candidate.js';
+import type { Project } from './config.js';
+import { GraphFlow, lotBase, plainText, type FlowContext, type LotBase } from './graph-flow.js';
+import {
+  buildStoryGraph, runStory, threadStatus, type CheckResult, type DevInput, type DevResult, type StoryBrief, type StoryOutcome, type StoryPorts,
+} from './graphs/story.js';
+import { GitHubTransportError, integrationBranch, type Issue, type PullState } from './github.js';
+import {
+  approvalGate, decisionGate, mergeGate, openHumanItems, steeringGate, type GateDecision,
+} from './guards.js';
+import { amendLot, driftedStories, type RemoteStories } from './lot.js';
+import type { ProportionalityOutput, QaOutput } from './outputs.js';
+import { reviewRules, rightsFor, type Rights } from './policy.js';
+import type { PrepareFlow } from './prepare-flow.js';
+import type { Attempt, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
+import {
+  decisionBody, journalEntry, journalPath, lotDoneBody, lotLabel, reviewDecision, reviewOptions, storyBranch, storyMerge,
+} from './story.js';
+
+export const storyProfile = 'story';
+/** Refusals by GitHub of a merge every gate allowed (405, 409) before the run is blocked. */
+const maxMergeRefusals = 3;
+const outcomeSchema = 'story-outcome@1';
+/** Blocks about the pull request itself: once it is back in order the run goes on where it was. */
+const pullRules = ['pr-closed', 'pr-head', 'merge-refused', 'merge-proof', 'integration-missing'];
+
+/** A turn that cannot succeed (a check that never runs): the thread ends blocked, with the reason. */
+class TurnBlocked extends Error {}
+
+/** Writes the inbox item with its decision, in the transaction that applies the command. */
+type SaveItem = (item: InboxItem) => void;
+
+export class StoryFlow extends GraphFlow {
+  constructor(ctx: FlowContext, private readonly prepare: PrepareFlow) {
+    super(ctx, { profile: storyProfile, stage: 'story', letter: 's', working: 'running', role: 'story-graph', label: 'story' });
+  }
+
+  async dispatch(project: Project): Promise<void> {
+    await this.start(project);
+    this.driveRuns(project);
+  }
+
+  /** The lot and story of a run. */
+  target(run: Run): { lot: Lot; story: LotStory } {
+    const named = run.story;
+    const lot = named && this.ctx.state.getLot(run.repoId, named.lot, named.version);
+    const story = lot?.stories.find((item) => item.key === named?.key);
+    if (!lot || !story) throw new Error('Unknown lot story for run ' + run.runId);
+    return { lot, story };
+  }
+
+  private runsOf(lot: Lot): Run[] {
+    return this.ctx.state.listRunsForIssue(lot.repoId, lot.steeringIssue)
+      .filter((run) => run.story?.lot === lot.lot && run.story.version === lot.version);
+  }
+
+  /** Stories whose merge is proven and journaled. */
+  private mergedKeys(lot: Lot): Set<string> {
+    return new Set(this.runsOf(lot).filter((run) => run.journalSha).map((run) => run.story!.key));
+  }
+
+  // Commands of the maintainer on the steering issue.
+
+  private origin(item: InboxItem, name: string, verdict: string): Partial<EventInput> {
+    return {
+      repoId: item.repoId, issueNumber: item.issueNumber, actor: 'github:' + item.authorId,
+      sourceKey: ['comment', item.repoId, item.commentId, name, verdict].join(':'), data: { commentId: item.commentId, command: item.command },
+    };
+  }
+
+  /** Journals the verdict on a command; a refusal is also answered on the issue, through any run it already has. */
+  private judge(item: InboxItem, name: string, decision: GateDecision, save: SaveItem, reply = true): void {
+    const run = this.ctx.state.findRun(item.repoId, item.issueNumber);
+    this.ctx.gate(decision, run?.status === 'closed' ? undefined : run, this.origin(item, name, decision.verdict));
+    if (decision.verdict === 'refused' && reply && run) this.ctx.effect(run, 'reply-' + item.commentId, 'comment', { body: decision.reason });
+    save({ ...item, decision: decision.verdict === 'allowed' ? 'accepted' : decision.verdict === 'deferred' ? 'deferred_' + name : 'ignored', runId: run?.runId });
+  }
+
+  /** `/neon execute <lot>@v<N>`: the issues are read again, and an edited lot is proposed again instead. */
+  async approve(project: Project, item: InboxItem, save: SaveItem): Promise<void> {
+    const { state } = this.ctx;
+    const steering = this.steering(project, item.issueNumber);
+    const [name, version] = [item.lot!, item.version!];
+    const active = state.findRun(project.id, item.issueNumber);
+    const lot = state.getLot(project.id, name, version);
+    let decision = steeringGate(steering);
+    if (steering && decision.verdict === 'allowed') {
+      decision = approvalGate({
+        steeringLot: steering.lot, lot: name, version, found: lot, latest: state.latestLot(project.id, name),
+        active: active?.status === 'closed' ? undefined : active, profiles: project.profiles,
+      });
+    }
+    let remote: RemoteStories | undefined;
+    if (lot && decision.verdict === 'allowed') {
+      remote = await this.remoteStories(project, lot, new Set());
+      const drifted = driftedStories(lot, remote);
+      if (drifted.length) {
+        decision = { ...decision, rule: 'lot-unchanged', verdict: 'refused', counters: { drifted: drifted.length },
+          reason: 'The issues of ' + drifted.join(', ') + ' changed since ' + lotLabel(lot) + ' was proposed.' };
+      }
+    }
+    const base = remote && decision.verdict === 'refused' ? await lotBase(this.ctx.gh, project) : undefined;
+    const issue = base ? await this.ctx.gh.issue(project, item.issueNumber) : undefined;
+    state.tx(() => {
+      if (lot && remote && base && issue) {
+        // The refusal is answered by the next version, or by the reason why there is none.
+        this.judge(item, 'execute', decision, save, false);
+        this.redraft(project, lot, remote, new Set(), issue, base);
+        return;
+      }
+      this.judge(item, 'execute', decision, save);
+      if (!lot || decision.verdict !== 'allowed') return;
+      const at = this.ctx.now();
+      state.saveLot({ ...lot, status: 'approved', approval: { by: item.authorId, at, commentId: item.commentId } });
+      const prepared = this.requireRun(lot.runId);
+      this.ctx.event('approval.recorded', prepared, { ...this.origin(item, 'execute', 'recorded'), data: {
+        lot: lot.lot, version, hash: lot.hash, stories: lot.stories.length, commentId: item.commentId,
+      } });
+      if (prepared.status === 'closed') return;
+      state.saveRun({ ...prepared, status: 'closed', updatedAt: at });
+      this.ctx.event('run.finished', prepared, { data: { status: 'closed', reason: 'approved' } });
+    });
+  }
+
+  /** `/neon answer D<n> <option>`: the merge gate reads it, or the story goes back to the dev role. */
+  decide(project: Project, item: InboxItem, save: SaveItem): void {
+    const { state } = this.ctx;
+    const steering = steeringGate(this.steering(project, item.issueNumber));
+    const option = item.answer!.trim().toLowerCase();
+    state.tx(() => {
+      const found = state.getDecision(item.repoId, item.issueNumber, item.questionId!);
+      const decision = steering.verdict === 'allowed' ? decisionGate(found, item.questionId!, option, item.createdAt) : steering;
+      this.judge(item, 'decision', decision, save);
+      if (!found || decision.verdict !== 'allowed') return;
+      state.answerDecision(found, item.commentId, item.createdAt, option);
+      const run = this.requireRun(found.runId);
+      this.ctx.event('decision.answered', run, { ...this.origin(item, 'decision', 'recorded'), data: { decisionId: found.decisionId, option } });
+      if (option === 'simplify' && run.status !== 'closed') state.saveRun({ ...run, rework: 'The maintainer asks for the smaller option. ' + found.text });
+    });
+  }
+
+  /** `/neon calibration on|off`: who merges the verified stories of the project. */
+  calibrate(project: Project, item: InboxItem, save: SaveItem): void {
+    this.ctx.state.tx(() => {
+      const decision = steeringGate(this.steering(project, item.issueNumber));
+      this.judge(item, 'calibration', decision, save);
+      if (decision.verdict === 'allowed') this.ctx.state.setCalibration(project.id, item.calibration!, this.ctx.now(), 'github:' + item.authorId);
+    });
+  }
+
+  /**
+   * `/neon resume` on a blocked run. A pull request back in order or an effect GitHub now accepts continues the same
+   * run; anything else starts a new run, on a fresh base, that knows why this one stopped.
+   */
+  async resume(project: Project, item: InboxItem, save: SaveItem, liftedPause: boolean): Promise<void> {
+    const { state, gh } = this.ctx;
+    const steering = steeringGate(this.steering(project, item.issueNumber));
+    const run = state.findRun(project.id, item.issueNumber);
+    if (steering.verdict !== 'allowed' || run?.status !== 'blocked') {
+      if (liftedPause) save({ ...item, decision: 'accepted' });
+      else {
+        state.tx(() => this.judge(item, 'resume', steering.verdict !== 'allowed' ? steering : {
+          gate: 'resume', rule: 'blocked-run', verdict: 'refused', reason: 'No run is blocked on this issue; there is nothing to resume.',
+        }, save));
+      }
+      return;
+    }
+    const pull = run.prNumber === undefined ? undefined : await gh.pull(project, run.prNumber);
+    const settled = pull && (pull.merged || (pull.state === 'open' && pull.headSha === run.verifiedSha && pullRules.includes(run.blockedBy ?? '')));
+    const allowed = (rule: string, reason: string): GateDecision => ({ gate: 'resume', rule, verdict: 'allowed', reason });
+    const refused = (rule: string, reason: string): GateDecision => ({ gate: 'resume', rule, verdict: 'refused', reason });
+    const cause = this.origin(item, 'resume', 'resumed');
+    const continued: Run = { ...run, feedback: undefined, blockedBy: undefined, blockedFrom: undefined, mergeRefusals: undefined, mergeVerdict: undefined, updatedAt: this.ctx.now() };
+    if (settled) {
+      state.tx(() => {
+        this.judge(item, 'resume', allowed('pull-request', 'Pull request #' + run.prNumber + (pull.merged ? ' is merged.' : ' is open on the verified SHA.')), save);
+        state.saveRun({ ...continued, stage: 'publish', status: 'pr_open' });
+        this.ctx.event('run.resumed', run, { ...cause, data: { cause: 'resume', pr: run.prNumber } });
+      });
+      return;
+    }
+    if (run.blockedBy === 'effect' && run.blockedFrom) {
+      const { status, stage } = run.blockedFrom;
+      state.tx(() => {
+        this.judge(item, 'resume', allowed('blocked-effect', 'The blocked effects are sent again.'), save);
+        for (const effect of state.listBlockedEffects(run.runId)) state.saveEffect({ ...effect, status: 'pending', attempts: 0, nextAt: this.ctx.now() });
+        state.saveRun({ ...continued, status, stage });
+        this.ctx.event('run.resumed', run, { ...cause, data: { cause: 'resume', from: stage } });
+      });
+      return;
+    }
+    const open = pull?.state === 'open';
+    const limit = project.budgets.prPerStory;
+    const problem = open && pull.headSha !== run.publishedSha
+      ? refused('pr-head', 'Pull request #' + run.prNumber + ' holds commits Neon did not verify. Merge it yourself, or remove them, then resume.')
+      : pull && !open && (run.pulls ?? 0) >= limit
+        ? { ...refused('pr-per-story', 'The story used its pull request budget (' + limit + '). Reopen pull request #' + run.prNumber + ', then resume.'), limit }
+        : undefined;
+    if (problem) {
+      state.tx(() => this.judge(item, 'resume', problem, save));
+      return;
+    }
+    const base = run.story ? undefined : await lotBase(gh, project);
+    const issue = await gh.issue(project, item.issueNumber);
+    state.tx(() => {
+      this.judge(item, 'resume', allowed('blocked-run', 'A new run replaces the blocked one.'), save);
+      state.saveRun({ ...run, status: 'closed', updatedAt: this.ctx.now(), ...(pull && !open ? { prNumber: undefined, publishedSha: undefined } : {}) });
+      this.ctx.event('run.finished', run, { ...cause, data: { status: 'closed', reason: 'resumed' } });
+      // The next story of the lot is this one again: `start` opens its run.
+      if (!base) return;
+      const next = this.prepare.newRun(project, issue, base, run);
+      state.addRun(next);
+      this.ctx.event('run.admitted', next, { data: { profile: next.profile, baseSha: next.baseSha, contract: next.specificationsRef, resumedFrom: run.runId } });
+    });
+  }
+
+  /** Stories of the lot not merged yet, as their issues read now. */
+  private async remoteStories(project: Project, lot: Lot, merged: ReadonlySet<string>): Promise<RemoteStories> {
+    const remote = new Map<string, Issue>();
+    for (const story of lot.stories) if (!merged.has(story.key)) remote.set(story.key, await this.ctx.gh.issue(project, story.issue!));
+    return remote;
+  }
+
+  /** Replaces a lot whose issues changed by its next version, to approve again. Called in a transaction. */
+  private redraft(project: Project, lot: Lot, remote: RemoteStories, merged: ReadonlySet<string>, steering: Issue, base: LotBase): void {
+    const { state } = this.ctx;
+    const prepared = this.requireRun(lot.runId);
+    const run = prepared.status === 'closed' ? this.prepare.newRun(project, steering, base) : prepared;
+    const version = state.latestLot(lot.repoId, lot.lot)!.version + 1;
+    const amended = amendLot(lot, { version, runId: run.runId, createdAt: this.ctx.now() }, remote, merged);
+    if ('refused' in amended) {
+      // A proposed lot can still be fixed and approved; an approved one has nothing left that anyone approved.
+      if (lot.status === 'approved') state.saveLot({ ...lot, status: 'stale' });
+      const body = 'The issues of `' + lotLabel(lot) + '` changed and no new version can be proposed. ' + amended.refused;
+      this.ctx.effect(prepared, 'stale-' + this.ctx.now(), 'comment', { body });
+      this.ctx.mail(prepared, 'stale-' + this.ctx.now(), lotLabel(lot) + ' cannot go on', body);
+      return;
+    }
+    if (run !== prepared) {
+      state.addRun(run);
+      this.ctx.event('run.admitted', run, { data: { profile: run.profile, baseSha: run.baseSha, contract: run.specificationsRef, amends: lotLabel(lot) } });
+    }
+    this.prepare.amend(run, lot, amended.lot);
+  }
+
+  // One story: from the approved lot to a run.
+
+  /** Opens the run of the next story of each approved lot with none active. */
+  private async start(project: Project): Promise<void> {
+    const { state, gh } = this.ctx;
+    for (const lot of state.listLots(project.id, 'approved')) {
+      if (!this.steering(project, lot.steeringIssue) || (state.findRun(project.id, lot.steeringIssue)?.status ?? 'closed') !== 'closed') continue;
+      const merged = this.mergedKeys(lot);
+      const story = lot.stories.find((item) => !merged.has(item.key) && item.deps.every((dep) => merged.has(dep) || !lot.stories.some(({ key }) => key === dep)));
+      if (!story) continue;
+      const steering = await gh.issue(project, lot.steeringIssue);
+      if (steering.state !== 'open') continue;
+      const issue = story.issue === lot.steeringIssue ? steering : await gh.issue(project, story.issue!);
+      if (driftedStories({ ...lot, stories: [story] }, new Map([[story.key, issue]])).length) {
+        const remote = await this.remoteStories(project, lot, merged);
+        const base = await lotBase(gh, project);
+        state.tx(() => this.redraft(project, lot, remote, merged, steering, base));
+        continue;
+      }
+      const from = await lotBase(gh, project);
+      const baseSha = from.ref === integrationBranch ? from.sha : await gh.ensureIntegration(project, from.sha);
+      state.tx(() => {
+        const run = this.newRun(project, lot, story, issue, baseSha);
+        state.addRun(run);
+        this.ctx.event('run.admitted', run, { data: {
+          profile: run.profile, promptVersion: run.promptVersion, lot: lotLabel(lot), story: story.key, issue: story.issue, baseSha,
+          baseProven: this.proven(run), contract: run.specificationsRef, resumedFrom: run.resumedFrom,
+        } });
+        if (from.ref !== integrationBranch) this.ctx.event('decision.recorded', run, { data: { decision: 'create-integration', reason: 'first story of the project', sha: baseSha } });
+      });
+    }
+  }
+
+  private newRun(project: Project, lot: Lot, story: LotStory, issue: Issue, baseSha: string): Run {
+    const at = this.ctx.now();
+    const previous = this.runsOf(lot).filter((run) => run.story?.key === story.key).at(-1);
+    return {
+      runId: randomUUID(), repoId: project.id, issueNumber: lot.steeringIssue, profile: storyProfile, stage: 'story', status: 'queued',
+      baseRef: integrationBranch, baseSha, specificationsRef: project.policySha, promptVersion: 'story-1',
+      branch: previous?.publishedSha ? previous.branch : storyBranch(lot.lot, lot.version, story.key, (previous?.pulls ?? 0) + 1),
+      brief: { title: issue.title.slice(0, 256), body: issue.body.slice(0, 12_000) }, createdAt: at, updatedAt: at,
+      story: { lot: lot.lot, version: lot.version, key: story.key, issue: issue.number },
+      ...(previous ? {
+        resumedFrom: previous.runId, feedback: previous.feedback, prNumber: previous.prNumber, publishedSha: previous.publishedSha, pulls: previous.pulls,
+      } : {}),
+    };
+  }
+
+  /** The checks passed on this integration head already, journal entries aside. */
+  private proven(run: Run): boolean {
+    return this.ctx.state.listRuns(['closed']).some((item) => item.repoId === run.repoId && item.integrationProven && item.journalSha === run.baseSha);
+  }
+
+  // The compute graph of one story.
+
+  protected async drive(project: Project, run: Run, thread: Attempt): Promise<void> {
+    const { story } = this.target(run);
+    const stop = (reason: string) => this.record(run.runId, thread, { kind: 'blocked', reason, cycles: 0 });
+    let material: ReadMaterial;
+    try {
+      material = await this.ctx.work.prepareRead(project, run.runId, run.baseSha!);
+    } catch (error) {
+      if (error instanceof GitHubTransportError) throw error;
+      stop('Could not read the repository contract v2 and its roles at the policy commit.');
+      return;
+    }
+    if (!material.contract.checks.some((check) => check.blocking)) {
+      stop('The repository contract declares no blocking check: nothing could prove a candidate.');
+      return;
+    }
+    const graph = buildStoryGraph(this.ports(project, run, thread, story, material), this.ctx.checkpointer(), { retry: { maxAttempts: 1 } });
+    const started = await threadStatus(graph, thread.attemptId) !== 'absent';
+    let outcome: StoryOutcome;
+    try {
+      outcome = await runStory(graph, thread.attemptId, started ? undefined : this.brief(project, run, story, material));
+    } catch (error) {
+      if (!(error instanceof TurnBlocked)) throw error;
+      stop(error.message);
+      return;
+    }
+    this.record(run.runId, thread, outcome);
+  }
+
+  private brief(project: Project, run: Run, story: LotStory, { contract }: ReadMaterial): StoryBrief {
+    const shared = { runId: run.runId, baseSha: run.baseSha!, criteria: story.criteria, checks: contract.checks };
+    // The verified change, merged with a newer integration head: only the checks run again, and nothing is corrected.
+    if (run.candidateSha && run.candidateSha !== run.verifiedSha) return { ...shared, qa: false, fixCycles: 0, candidate: run.candidateSha };
+    return {
+      ...shared, qa: contract.qa, fixCycles: project.budgets.fixCycles, baseline: !this.proven(run),
+      ...(run.feedback ? { feedback: [run.feedback] } : {}),
+    };
+  }
+
+  private ports(project: Project, run: Run, thread: Attempt, story: LotStory, material: ReadMaterial): StoryPorts {
+    const { contract } = material;
+    // A story and a fix write under the same rights; the route was checked against the project at the approval.
+    const rights = rightsFor('story', contract, project.writePaths);
+    const answers = this.answers(run);
+    const subject = {
+      key: story.key, title: story.title, issue: story.issue, size: story.size, criteria: story.criteria, refs: story.refs, text: run.brief.body,
+    };
+    const inputs = [{ type: 'issue', ref: '#' + story.issue }, { type: 'base', ref: run.baseSha! }, { type: 'contract', ref: project.policySha }];
+    const shared = { story: subject, base: run.baseSha!, specification: contract.refs, answers };
+    const changed = (sha: string) => this.ctx.work.stats(run.runId, run.baseSha!, sha);
+    return {
+      dev: async ({ cycle, feedback }: DevInput): Promise<DevResult> => {
+        const result = await this.roleTurn(project, run, thread, material, {
+          name: 'dev', key: 'dev-' + cycle, facts: { size: story.size }, rounds: cycle - 1, resume: this.lastDevTurn(run, thread, cycle),
+          input: { ...shared, writePaths: rights.write, neverWrite: rights.excluded, checks: contract.checks.map(({ name, run: command }) => ({ name, command })), feedback },
+          inputs: [...inputs, ...answers.map((item) => ({ type: 'answer', ref: item.questionId })), ...(feedback.length ? [{ type: 'feedback', ref: feedback.length + ' items' }] : [])],
+        });
+        if (result.kind === 'blocked') return result;
+        const { message } = result.content as { message: string };
+        if (result.attempt.outcome === 'needs_input') return { kind: 'needs_input', question: message };
+        if (result.attempt.outcome === 'blocked') return { kind: 'blocked', reason: 'The dev agent stopped: ' + plainText(message, 500) };
+        return this.candidate(run, story, rights, result.attempt);
+      },
+      check: async (check, sha, cycle) => {
+        const key = 'check' + contract.checks.findIndex((item) => item.name === check.name) + '-' + cycle;
+        const result = await this.turn(run, thread, {
+          key, stage: 'check:' + check.name, slot: 'check', actor: 'controller', label: 'The ' + check.name + ' check', role: 'verifier',
+          roleVersion: 'contract@' + project.policySha.slice(0, 12), schema: 'check@1', accepted: ['passed', 'failed'],
+          open: (attemptId) => {
+            this.ctx.work.stageVerification(run.runId, sha);
+            return {
+              events: [{ type: 'step.started', data: { role: 'verifier', check: check.name, inputs: [{ type: cycle ? 'candidate' : 'base', ref: sha }] } }],
+              request: { op: 'checkStart', runId: run.runId, attemptId, sha, command: check.run },
+            };
+          },
+          close: (closed) => closed.outcome === 'check' && closed.sha === sha
+            ? { outcome: closed.passed ? 'passed' : 'failed', content: { name: check.name, ...closed }, data: { exitCode: closed.exitCode } } : { outcome: 'invalid_output' },
+        });
+        if (result.kind === 'blocked') throw new TurnBlocked(result.reason);
+        const { passed, log } = result.content as CheckResult;
+        return { passed, log };
+      },
+      qa: async (sha, _criteria, cycle) => {
+        const result = await this.roleTurn(project, run, thread, material, {
+          name: 'qa', key: 'qa-' + cycle, input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha }],
+        });
+        return result.kind === 'done' ? result.content as QaOutput : { verdict: 'concerns', notes: 'The review did not run. ' + result.reason };
+      },
+      proportionality: async (sha, cycle) => {
+        const result = await this.roleTurn(project, run, thread, material, {
+          name: 'proportionality', key: 'proportionality-' + cycle, inputs: [...inputs, { type: 'candidate', ref: sha }],
+          input: { ...shared, candidate: sha, changes: changed(sha), rules: reviewRules(story, changed(sha)) },
+        });
+        return result.kind === 'done' ? result.content as ProportionalityOutput
+          : { verdict: 'needs_human', criterion: '', alternative: '', reason: 'The review did not run. ' + result.reason };
+      },
+    };
+  }
+
+  /** The dev turn whose session a new one continues: the previous cycle, or the last one of an earlier thread. */
+  private lastDevTurn(run: Run, thread: Attempt, cycle: number): Attempt | undefined {
+    const current = thread.attemptId + '-dev-' + cycle + '-';
+    return this.ctx.state.listAttempts(run.runId)
+      .filter((item) => item.stage === 'dev' && item.sessionId && !item.attemptId.startsWith(current) && ['candidate', 'needs_input'].includes(item.outcome ?? '')).at(-1);
+  }
+
+  /** Commits what the dev turn left in its checkout, if it stays inside the write paths of the story. */
+  private async candidate(run: Run, story: LotStory, rights: Rights, attempt: Attempt): Promise<DevResult> {
+    const { attemptId } = attempt;
+    const exported = await this.ctx.worker({ op: 'candidate', runId: run.runId, attemptId });
+    const boundary = (decision: Pick<GateDecision, 'verdict' | 'reason'>, data: Record<string, unknown> = {}) => this.ctx.gate(
+      { gate: 'publication', rule: 'write-paths', ...decision }, run, { stepId: 'dev', attemptId, sourceKey: 'boundary:' + attemptId, data });
+    if (!exported.ok || !('files' in exported)) {
+      const reason = 'The worker refused to export the change: ' + ('error' in exported ? plainText(exported.error, 300) : 'unexpected response') + '.';
+      boundary({ verdict: 'refused', reason });
+      return { kind: 'refused', reason };
+    }
+    let sha: string;
+    try {
+      sha = this.ctx.work.create(run.runId, run.baseSha!, exported.files, storyPolicy(rights), {
+        message: story.key + ': ' + story.title + '\n\nLot: ' + run.story!.lot + '@v' + run.story!.version + '\nRun: ' + run.runId, at: attempt.endedAt!,
+      });
+    } catch (error) {
+      if (!(error instanceof CandidateRejected)) throw error;
+      boundary({ verdict: 'refused', reason: plainText(error.message, 300) });
+      return { kind: 'refused', reason: error.message };
+    }
+    const rules = reviewRules(story, this.ctx.work.stats(run.runId, run.baseSha!, sha));
+    boundary({ verdict: 'allowed', reason: 'Every changed path is one the story may write.' }, { candidateSha: sha, files: exported.files.length, ...(rules.length ? { review: rules } : {}) });
+    return { kind: 'candidate', sha, review: rules.length > 0 };
+  }
+
+  /** Records the graph outcome once: publication, question or block. */
+  private record(runId: string, thread: Attempt, outcome: StoryOutcome): void {
+    const { state } = this.ctx;
+    const at = this.ctx.now();
+    state.tx(() => {
+      const run = this.requireRun(runId);
+      if (!this.endThread(run, thread, outcome.kind, { cycles: outcome.cycles })) return;
+      state.addArtifact({ runId, stepId: 'story', attemptId: thread.attemptId, role: 'controller', roleVersion: run.promptVersion ?? 'unknown', schema: outcomeSchema, createdAt: at, content: outcome });
+      const { story } = this.target(run);
+      if (outcome.kind === 'needs_input') {
+        this.ask(run, 'dev', outcome.question);
+        return;
+      }
+      if (outcome.kind === 'blocked') {
+        this.ctx.block({ ...run, ...(outcome.baseRed ? { baseRed: true } : {}) }, story.key + ' stopped. ' + plainText(outcome.reason, 500), 'story');
+        return;
+      }
+      const { sha, review } = outcome;
+      const rechecked = run.candidateSha === sha && run.verifiedSha !== undefined;
+      const next: Run = {
+        ...run, stage: 'publish', status: 'publishing', candidateSha: sha, verifiedSha: sha, feedback: undefined, updatedAt: at,
+        checkedAgainst: rechecked ? run.checkedAgainst : run.baseSha, mergeVerdict: undefined,
+      };
+      state.saveRun(next);
+      this.ctx.event('decision.recorded', next, { data: { decision: 'publish', reason: 'checks passed', sha, cycles: outcome.cycles } });
+      this.ctx.effect(next, 'push-' + sha.slice(0, 12), 'push', { sha });
+      if (review && review.verdict !== 'pass') {
+        const decision = state.openDecision(next, reviewDecision(story, review), reviewOptions, at);
+        this.ctx.event('decision.requested', next, { data: { decisionId: decision.decisionId, verdict: review.verdict, options: decision.options } });
+        this.ctx.effect(next, 'decision-' + decision.decisionId, 'comment', { body: decisionBody(decision) });
+        this.ctx.mail(next, decision.decisionId, decision.decisionId + ' needs your decision', decision.text);
+      }
+    });
+  }
+
+  // From the open pull request to the proven merge.
+
+  /** Follows each open pull request of a story: merge it when every gate allows it, prove the merge, journal it. */
+  async advance(project: Project): Promise<void> {
+    for (const run of this.ctx.state.listRuns(['pr_open'])) {
+      if (run.repoId === project.id && run.profile === storyProfile) await this.advanceRun(project, run);
+    }
+  }
+
+  private block(run: Run, rule: string, reason: string): void {
+    this.ctx.state.tx(() => this.ctx.block(run, reason, rule));
+  }
+
+  private async advanceRun(project: Project, run: Run): Promise<void> {
+    const { gh, state, work } = this.ctx;
+    const pull = await gh.pull(project, run.prNumber!);
+    const name = 'Pull request #' + pull.number;
+    if (pull.merged) return this.merged(project, run, pull);
+    if (pull.state !== 'open') return this.block(run, 'pr-closed', name + ' was closed without a merge. Reopen it, then reply `/neon resume`.');
+    if (pull.headSha !== run.verifiedSha) {
+      return this.block(run, 'pr-head', name + ' holds commits Neon did not verify. Merge it yourself, or remove them, then reply `/neon resume`.');
+    }
+    if (run.rework) {
+      state.tx(() => {
+        state.saveRun({ ...run, stage: 'story', status: 'queued', feedback: run.rework, rework: undefined, candidateSha: undefined, verifiedSha: undefined, updatedAt: this.ctx.now() });
+        this.ctx.event('decision.recorded', run, { data: { decision: 'rework', reason: 'asked by the maintainer' } });
+      });
+      return;
+    }
+    const head = await gh.branchSha(project, integrationBranch);
+    if (!head) return this.block(run, 'integration-missing', 'The branch ' + integrationBranch + ' is gone.');
+    if (head !== run.checkedAgainst) return this.update(project, run, head);
+    const { lot, story } = this.target(run);
+    const issues = await Promise.all([...new Set([lot.steeringIssue, story.issue!])].map((number) => gh.issue(project, number)));
+    const { contract } = await work.prepareRead(project, run.runId, run.baseSha!);
+    const decision = mergeGate({
+      verifiedSha: run.verifiedSha, headSha: pull.headSha, checkedAgainst: run.checkedAgainst, integrationHead: head,
+      issuesOpen: issues.every((issue) => issue.state === 'open'), humanItems: issues.reduce((total, issue) => total + openHumanItems(issue.body), 0),
+      pendingDecisions: state.listDecisions(run.runId).filter((item) => item.option === undefined).map((item) => item.decisionId),
+      calibration: this.calibration(project.id, contract.calibration),
+    });
+    const mergeVerdict = decision.rule + ':' + decision.verdict;
+    const allowed = decision.verdict === 'allowed';
+    const judged: Run = { ...run, mergeVerdict, ...(allowed ? { stage: 'merge' } : {}) };
+    if (mergeVerdict !== run.mergeVerdict) {
+      state.tx(() => {
+        state.saveRun(judged);
+        this.ctx.gate(decision, judged, { stepId: 'merge', data: { pr: pull.number, sha: pull.headSha } });
+        if (decision.rule === 'calibration') {
+          this.ctx.mail(judged, 'ready-' + pull.number, story.key + ' is ready to merge', story.key + ' · ' + story.title + '\nPull request #' + pull.number + ' into ' + integrationBranch + '.');
+        }
+      });
+    }
+    if (allowed) await this.merge(project, judged, lot, story);
+  }
+
+  /** Set while the maintainer merges: on request, or until enough stories of the project went through. */
+  private calibration(repoId: number, limit: number): { merged: number; limit: number } | undefined {
+    const setting = this.ctx.state.calibration(repoId);
+    const merged = this.ctx.state.listRuns(['closed']).filter((run) => run.repoId === repoId && run.journalSha).length;
+    return setting === 'on' || (setting === undefined && merged < limit) ? { merged, limit } : undefined;
+  }
+
+  /** The integration branch moved: the change is merged with it, and the checks run again on the result. */
+  private async update(project: Project, run: Run, head: string): Promise<void> {
+    const candidateSha = await this.ctx.work.update(project, run.runId, run.verifiedSha!, head, {
+      message: 'Merge ' + integrationBranch + ' into ' + run.branch, at: this.ctx.now(),
+    });
+    if (!candidateSha) return this.block(run, 'merge-conflict', 'The change conflicts with ' + integrationBranch + '. Reply `/neon resume` to write it again on the new base.');
+    this.ctx.state.tx(() => {
+      this.ctx.state.saveRun({ ...run, stage: 'story', status: 'queued', candidateSha, checkedAgainst: head, updatedAt: this.ctx.now() });
+      this.ctx.event('decision.recorded', run, { data: { decision: 'recheck', reason: 'the integration branch moved', from: run.checkedAgainst, to: head, candidateSha } });
+    });
+  }
+
+  private async merge(project: Project, run: Run, lot: Lot, story: LotStory): Promise<void> {
+    try {
+      await this.ctx.gh.mergePull(project, storyMerge(run, lot, story));
+    } catch (error) {
+      if (!(error instanceof GitHubTransportError) || (error.status !== 405 && error.status !== 409)) throw error;
+      const refusals = (run.mergeRefusals ?? 0) + 1;
+      const refused = { ...run, mergeRefusals: refusals };
+      if (refusals >= maxMergeRefusals) this.block(refused, 'merge-refused', 'GitHub refused to merge pull request #' + run.prNumber + ' ' + refusals + ' times.');
+      else this.ctx.state.saveRun(refused);
+      return;
+    }
+    const pull = await this.ctx.gh.pull(project, run.prNumber!);
+    if (pull.merged) await this.merged(project, run, pull);
+  }
+
+  /** The proof that unlocks the next story: the merge commit is on the integration branch, then the journal entry. */
+  private async merged(project: Project, run: Run, pull: PullState): Promise<void> {
+    const { gh, state, work } = this.ctx;
+    const { lot, story } = this.target(run);
+    const head = await gh.branchSha(project, integrationBranch);
+    if (!head || !pull.mergeSha || !await work.contains(project, run.runId, head, pull.mergeSha)) {
+      return this.block(run, 'merge-proof', 'Pull request #' + pull.number + ' is merged, but its commit is not on ' + integrationBranch + '.');
+    }
+    let proven = run;
+    if (run.mergeSha !== pull.mergeSha) {
+      proven = { ...run, stage: 'journal', mergeSha: pull.mergeSha, mergedBy: run.stage === 'merge' ? 'neon' : 'maintainer', updatedAt: this.ctx.now() };
+      state.tx(() => {
+        state.saveRun(proven);
+        this.ctx.gate({ gate: 'merge', rule: 'merge-proof', verdict: 'allowed', reason: 'The merge commit is on ' + integrationBranch + '.', target: 'branch:' + integrationBranch }, proven,
+          { data: { pr: pull.number, mergeSha: pull.mergeSha, by: proven.mergedBy } });
+      });
+    }
+    const path = journalPath(proven);
+    const journalSha = await work.recordJournal(project, run.runId, head, {
+      path, content: this.journal(proven, lot, story), message: 'journal: ' + story.key + ' of ' + lotLabel(lot), at: proven.updatedAt,
+    });
+    // The next story may skip its baseline when nothing but journal entries separates this head from the checked commit.
+    const integrationProven = work.stats(run.runId, run.verifiedSha!, journalSha).every((change) => change.path.startsWith(journalDir));
+    state.tx(() => {
+      const closed: Run = { ...proven, status: 'closed', journalSha, integrationProven, updatedAt: this.ctx.now() };
+      state.saveRun(closed);
+      this.ctx.event('run.finished', closed, { data: { status: 'closed', reason: 'merged', pr: pull.number, mergeSha: pull.mergeSha, journalSha, integrationProven } });
+      const merged = this.mergedKeys(lot);
+      if (!lot.stories.every((item) => merged.has(item.key))) return;
+      state.saveLot({ ...lot, status: 'done' });
+      const body = lotDoneBody(lot, this.runsOf(lot), integrationBranch);
+      this.ctx.effect(closed, 'lot-done', 'comment', { body });
+      this.ctx.mail(closed, 'lot-done', lotLabel(lot) + ' is done', body);
+    });
+  }
+
+  private journal(run: Run, lot: Lot, story: LotStory): string {
+    const { state } = this.ctx;
+    const chain: Run[] = [run];
+    for (let id = run.resumedFrom; id; id = chain[0]!.resumedFrom) chain.unshift(this.requireRun(id));
+    const outcomes = chain.flatMap(({ runId }) => state.listArtifacts(runId)).filter((item) => item.schema === outcomeSchema).map((item) => item.content as StoryOutcome);
+    return journalEntry({
+      run, lot, story, candidates: outcomes.filter((item) => item.kind === 'candidate'),
+      questions: chain.flatMap(({ runId }) => state.listQuestions(runId)), decisions: chain.flatMap(({ runId }) => state.listDecisions(runId)),
+      hypotheses: chain.flatMap(({ runId }) => state.listEvents({ runId })).filter((event) => event.type === 'hypothesis.recorded'),
+    });
+  }
+}

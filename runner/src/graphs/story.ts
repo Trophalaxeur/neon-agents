@@ -1,7 +1,9 @@
-// Story compute graph: dev → [checks ∥ qa] → synthesis → back to dev (at most fixCycles) → typed outcome.
+// Story compute graph: baseline? → dev → [checks ∥ qa? ∥ proportionality?] → synthesis → back to dev (at most
+// fixCycles) → typed outcome. A thread may also start from an existing candidate, to check it again on a new base.
 // The graph never waits for a human and never writes to GitHub: the lifecycle records its outcome.
 import { Annotation, END, Send, START, StateGraph, type RetryPolicy } from '@langchain/langgraph';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
+import type { ProportionalityOutput } from '../outputs.js';
 
 export interface CheckSpec {
   name: string;
@@ -16,10 +18,19 @@ export interface StoryBrief {
   checks: CheckSpec[];
   qa: boolean;
   fixCycles: number;
+  /** Run the checks on the base first: nothing proves it is green. */
+  baseline?: boolean;
+  /** Check this existing commit instead of starting with a dev turn. */
+  candidate?: string;
+  /** What the maintainer or an earlier run already said about the work. */
+  feedback?: string[];
 }
 
 export type DevResult =
-  | { kind: 'candidate'; sha: string }
+  /** `review`: the change needs a proportionality review. */
+  | { kind: 'candidate'; sha: string; review?: boolean }
+  /** The change left its boundary: nothing was built from it, the dev role may correct it. */
+  | { kind: 'refused'; reason: string }
   | { kind: 'needs_input'; question: string }
   | { kind: 'blocked'; reason: string };
 
@@ -37,10 +48,15 @@ export interface QaVerdict {
   notes: string;
 }
 
+export interface Review extends ProportionalityOutput {
+  sha: string;
+}
+
 export type StoryOutcome =
-  | { kind: 'candidate'; sha: string; cycles: number; checks: CheckResult[]; qa: QaVerdict[] }
+  | { kind: 'candidate'; sha: string; cycles: number; checks: CheckResult[]; qa: QaVerdict[]; review?: Review }
   | { kind: 'needs_input'; question: string; cycles: number }
-  | { kind: 'blocked'; reason: string; cycles: number };
+  /** `baseRed`: the checks already failed on the base, and the story did not repair them. */
+  | { kind: 'blocked'; reason: string; cycles: number; baseRed?: boolean };
 
 export interface DevInput {
   brief: StoryBrief;
@@ -52,8 +68,10 @@ export interface DevInput {
 /** Side effects of the graph nodes: worker calls in production, scripted in simulation. */
 export interface StoryPorts {
   dev(input: DevInput): Promise<DevResult>;
-  check(check: CheckSpec, sha: string): Promise<{ passed: boolean; log: string }>;
-  qa(sha: string, criteria: string[]): Promise<{ verdict: 'pass' | 'concerns'; notes: string }>;
+  /** `cycle` 0 is the baseline. */
+  check(check: CheckSpec, sha: string, cycle: number): Promise<{ passed: boolean; log: string }>;
+  qa(sha: string, criteria: string[], cycle: number): Promise<{ verdict: 'pass' | 'concerns'; notes: string }>;
+  proportionality?(sha: string, cycle: number): Promise<ProportionalityOutput>;
 }
 
 export interface StoryGraphOptions {
@@ -66,11 +84,18 @@ export interface StoryGraphOptions {
 interface CheckTask {
   check: CheckSpec;
   sha: string;
+  cycle: number;
 }
 
 interface QaTask {
   sha: string;
   criteria: string[];
+  cycle: number;
+}
+
+interface ReviewTask {
+  sha: string;
+  cycle: number;
 }
 
 const logLimit = 4000;
@@ -83,9 +108,12 @@ const StoryState = Annotation.Root({
   brief: Annotation<StoryBrief>(),
   cycle: Annotation<number>({ reducer: last, default: () => 0 }),
   candidateSha: Annotation<string | undefined>({ reducer: last, default: () => undefined }),
+  needsReview: Annotation<boolean>({ reducer: last, default: () => false }),
   feedback: Annotation<string[]>({ reducer: last, default: () => [] }),
   checkResults: Annotation<CheckResult[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
   qaVerdicts: Annotation<QaVerdict[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
+  reviews: Annotation<Review[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
+  redBase: Annotation<boolean>({ reducer: last, default: () => false }),
   outcome: Annotation<StoryOutcome | undefined>({ reducer: last, default: () => undefined }),
 });
 
@@ -101,50 +129,80 @@ function synthesize(state: Story): Partial<Story> {
   });
   const qa = state.qaVerdicts.filter((item) => item.sha === candidateSha);
   const failed = results.filter((item) => item.blocking && !item.passed);
-  if (!failed.length) return { outcome: { kind: 'candidate', sha: candidateSha, cycles: cycle, checks: results, qa } };
+  const review = state.reviews.find((item) => item.sha === candidateSha);
+  const simplify = review?.verdict === 'simplify' && !state.reviews.some((item) => item !== review && item.verdict === 'simplify');
+  if (!failed.length && (!simplify || cycle > brief.fixCycles)) {
+    return { outcome: { kind: 'candidate', sha: candidateSha, cycles: cycle, checks: results, qa, ...(review ? { review } : {}) } };
+  }
   if (cycle > brief.fixCycles) {
     return { outcome: {
-      kind: 'blocked', cycles: cycle,
+      kind: 'blocked', cycles: cycle, ...(state.redBase ? { baseRed: true } : {}),
       reason: 'Blocking checks still fail after ' + brief.fixCycles + ' corrections: ' + failed.map((item) => item.name).join(', '),
     } };
   }
   // QA stays advisory: its notes help the next attempt but never trigger a correction on their own.
   const notes = qa.filter((item) => item.verdict === 'concerns').map((item) => 'qa: ' + item.notes);
-  return { feedback: failed.map((item) => item.name + ': ' + item.log).concat(notes) };
+  const smaller = review && review.verdict === 'simplify' ? ['proportionality: ' + review.reason + ' Smaller option: ' + review.alternative] : [];
+  return { feedback: failed.map((item) => item.name + ': ' + item.log).concat(smaller, notes) };
 }
 
 export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointSaver, options: StoryGraphOptions = {}) {
-  const policy = { retryPolicy: options.retry ?? { maxAttempts: 2 }, timeout: options.timeoutMs ?? 15 * 60_000 };
+  const policy = { retryPolicy: options.retry ?? { maxAttempts: 2 }, ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }) };
+  /** What runs in parallel on a candidate. */
+  const examine = (state: Story): Send[] | 'synthesis' => {
+    const sha = state.candidateSha;
+    if (!sha) throw new Error('Nothing to examine: no candidate');
+    const { brief, cycle } = state;
+    const sends: Send[] = brief.checks.map((check) => new Send('check', { check, sha, cycle }));
+    if (brief.qa) sends.push(new Send('qa', { sha, criteria: brief.criteria, cycle }));
+    if (state.needsReview && ports.proportionality) sends.push(new Send('proportionality', { sha, cycle }));
+    return sends.length ? sends : 'synthesis';
+  };
   return new StateGraph(StoryState)
+    .addNode('enter', (state: Story): Partial<Story> => ({
+      feedback: state.brief.feedback ?? [], ...(state.brief.candidate ? { candidateSha: state.brief.candidate, cycle: 1 } : {}),
+    }))
+    .addNode('baseline', async (state: Story): Promise<Partial<Story>> => {
+      const { brief } = state;
+      const results = await Promise.all(brief.checks.map(async (check) => ({ check, result: await ports.check(check, brief.baseSha, 0) })));
+      const red = results.filter(({ check, result }) => check.blocking && !result.passed);
+      return { redBase: red.length > 0, feedback: state.feedback.concat(
+        red.map(({ check, result }) => 'Already failing before this story, repair it first. ' + check.name + ': ' + result.log.slice(-logLimit))) };
+    })
     .addNode('dev', async (state: Story): Promise<Partial<Story>> => {
       const cycle = state.cycle + 1;
       const result = await ports.dev({ brief: state.brief, cycle, previousSha: state.candidateSha, feedback: state.feedback });
-      if (result.kind === 'candidate') return { cycle, candidateSha: result.sha, feedback: [] };
+      if (result.kind === 'candidate') return { cycle, candidateSha: result.sha, needsReview: result.review === true, feedback: [] };
       if (result.kind === 'needs_input') return { cycle, outcome: { kind: 'needs_input', question: result.question, cycles: cycle } };
+      if (result.kind === 'refused' && cycle <= state.brief.fixCycles) return { cycle, candidateSha: undefined, feedback: ['boundary: ' + result.reason] };
       return { cycle, outcome: { kind: 'blocked', reason: result.reason, cycles: cycle } };
     })
     .addNode('check', async (task: CheckTask): Promise<Partial<Story>> => {
-      const { passed, log } = await ports.check(task.check, task.sha);
+      const { passed, log } = await ports.check(task.check, task.sha, task.cycle);
       return { checkResults: [{
         name: task.check.name, sha: task.sha, passed, blocking: task.check.blocking, log: log.slice(-logLimit),
       }] };
     }, policy)
     .addNode('qa', async (task: QaTask): Promise<Partial<Story>> => {
-      const { verdict, notes } = await ports.qa(task.sha, task.criteria);
+      const { verdict, notes } = await ports.qa(task.sha, task.criteria, task.cycle);
       return { qaVerdicts: [{ sha: task.sha, verdict, notes: notes.slice(0, logLimit) }] };
     }, policy)
+    .addNode('proportionality', async (task: ReviewTask): Promise<Partial<Story>> => {
+      if (!ports.proportionality) throw new Error('No proportionality port');
+      return { reviews: [{ ...await ports.proportionality(task.sha, task.cycle), sha: task.sha }] };
+    }, policy)
     .addNode('synthesis', synthesize)
-    .addEdge(START, 'dev')
+    .addEdge(START, 'enter')
+    .addConditionalEdges('enter', (state: Story) => state.brief.candidate ? examine(state) : state.brief.baseline ? 'baseline' : 'dev',
+      ['baseline', 'dev', 'check', 'qa', 'proportionality', 'synthesis'])
+    .addEdge('baseline', 'dev')
     .addConditionalEdges('dev', (state: Story) => {
       if (state.outcome) return END;
-      const sha = state.candidateSha;
-      if (!sha) throw new Error('Dev finished without a candidate or an outcome');
-      const sends: Send[] = state.brief.checks.map((check) => new Send('check', { check, sha }));
-      if (state.brief.qa) sends.push(new Send('qa', { sha, criteria: state.brief.criteria }));
-      return sends.length ? sends : 'synthesis';
-    }, ['check', 'qa', 'synthesis', END])
+      return state.candidateSha ? examine(state) : 'dev';
+    }, ['dev', 'check', 'qa', 'proportionality', 'synthesis', END])
     .addEdge('check', 'synthesis')
     .addEdge('qa', 'synthesis')
+    .addEdge('proportionality', 'synthesis')
     .addConditionalEdges('synthesis', (state: Story) => state.outcome ? END : 'dev', ['dev', END])
     .compile({ checkpointer });
 }

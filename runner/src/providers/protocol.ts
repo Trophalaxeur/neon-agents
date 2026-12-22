@@ -11,6 +11,7 @@ export type ProviderRequest = {
   /** Unset: the provider's configured default, reported back in `usage` when the CLI exposes it. */
   model?: string;
   effort?: string;
+  timeoutMs?: number;
   /** Read-only role: no write sandbox, and its structured output instead of the dev envelope. */
   output?: ReadOutputId;
 };

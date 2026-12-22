@@ -30,12 +30,13 @@ function signalHandler(): AbortController {
 
 const providerInput = z.strictObject({
   provider: z.enum(['codex', 'claude']),
-  prompt: z.string().min(1).max(64_000),
+  prompt: z.string().min(1).max(128_000),
   cwd: z.string().min(1).max(256),
   resumeId: z.string().max(512).optional(),
   model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/).optional(),
   effort: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/).optional(),
   output: outputId.optional(),
+  timeoutMs: z.number().int().positive().optional(),
 });
 
 /** A read-only role writes its result to the separate `/out` mount: its output exceeds the log cap. */

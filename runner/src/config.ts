@@ -6,7 +6,9 @@ const path = z.string().refine(isAbsolute, 'Expected an absolute path');
 const positiveId = z.number().int().positive().safe();
 export const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const modelLabel = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/);
-export const lotName = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
+/** A lot names a directory of branches, `neon/<lot>/…`: it cannot be a branch Neon already uses. */
+export const lotName = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)
+  .refine((value) => value !== 'integration' && !/^issue-\d+$/.test(value), 'Reserved for a Neon branch');
 export const roleName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 export const labelName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:._ -]{0,49}$/);
 /** A repository path: a file, or a directory prefix ending with `/`. Never absolute, never `..`. */
@@ -137,8 +139,10 @@ export const repoContractV2Schema = z.strictObject({
   fixtures: z.array(repoPath).max(20).default([]),
   /** Project roles under `.neon/roles/<name>/ROLE.md`; each extends the built-in role of the same name. */
   roles: z.array(roleName).max(10).default([]),
-  /** Stories whose PR waits for the maintainer's merge before Neon merges on its own (M3). */
+  /** Stories whose PR waits for the maintainer's merge before Neon merges on its own. */
   calibration: z.number().int().min(0).max(10).default(3),
+  /** Advisory review of each candidate against its criteria, by a fresh session that never saw the dev turn. */
+  qa: z.boolean().default(true),
   /** Per-role route, bounded by the operator's allowed models. */
   models: z.record(roleName, routeOverride).default({}),
 }).refine((contract) => new Set(contract.checks.map((check) => check.name)).size === contract.checks.length,

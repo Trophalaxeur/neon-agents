@@ -1,6 +1,8 @@
 // Effective write rights of a run: profile ∩ repository contract ∩ operator bound, minus what Neon never writes.
 // Paths are repository paths: an entry ending with `/` covers a directory, any other entry one file.
+import type { ChangeStat } from './candidate.js';
 import type { Check, RepoContractV2 } from './config.js';
+import type { LotStory } from './state.js';
 
 export type Profile = 'prepare-backlog' | 'fix' | 'story';
 
@@ -61,4 +63,22 @@ export function rightsFor(profile: Profile, contract: RepoContractV2, operatorWr
 
 export function mayWrite(rights: Rights, path: string): boolean {
   return rights.write.some((entry) => covers(entry, path)) && !rights.excluded.some((entry) => covers(entry, path));
+}
+
+const lockFile = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum)$/;
+const dependencyManifest = /(?:^|\/)(?:package\.json|pnpm-workspace\.yaml|requirements[\w.-]*\.txt|pyproject\.toml|Cargo\.toml|go\.mod)$/;
+const serviceManifest = /(?:^|\/)(?:(?:Docker|Container)file[\w.-]*|(?:docker-)?compose[\w.-]*\.ya?ml|[\w.@-]+\.service)$/;
+/** Files and changed lines a story of each size is expected to stay within. */
+const expectedChange = { S: { files: 8, lines: 400 }, M: { files: 16, lines: 1000 }, L: { files: 30, lines: 2500 } } as const;
+
+/** Rules that send a change to the proportionality review: something the approved story never announced. */
+export function reviewRules(story: Pick<LotStory, 'size' | 'introduces'>, changes: ChangeStat[]): string[] {
+  const written = changes.filter((change) => !lockFile.test(change.path));
+  const touches = (pattern: RegExp) => changes.some((change) => pattern.test(change.path));
+  const bound = expectedChange[story.size];
+  const rules: string[] = [];
+  if (touches(dependencyManifest) && !story.introduces.includes('dependency')) rules.push('unannounced-dependency');
+  if (touches(serviceManifest) && !story.introduces.includes('service')) rules.push('unannounced-service');
+  if (written.length > bound.files || written.reduce((total, change) => total + change.lines, 0) > bound.lines) rules.push('wide-change');
+  return rules;
 }

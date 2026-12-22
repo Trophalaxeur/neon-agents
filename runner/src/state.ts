@@ -30,9 +30,14 @@ export interface InboxItem {
   authorId: number
   createdAt: number
   decision: string
-  command?: 'start' | 'answer'
+  command?: 'start' | 'answer' | 'execute' | 'resume' | 'calibration'
   questionId?: string
   answer?: string
+  /** `/neon execute <lot>@v<version>` */
+  lot?: string
+  version?: number
+  /** `/neon calibration on|off` */
+  calibration?: 'on' | 'off'
   runId?: string
 }
 
@@ -60,6 +65,33 @@ export interface Run {
   provider?: Provider
   nextAt?: number
   feedback?: string
+  /** Where a blocked run stopped: `/neon resume` puts it back there when only an effect failed. */
+  blockedFrom?: { status: RunStatus; stage: string }
+  /** Rule that blocked the run: it decides what `/neon resume` does. */
+  blockedBy?: string
+  /** Blocked run this one replaces: its answered questions still hold. */
+  resumedFrom?: string
+  /** The story of an approved lot this run implements; the run itself lives on the steering issue. */
+  story?: { lot: string; version: number; key: string; issue: number }
+  /** Integration head the verified SHA was checked against. */
+  checkedAgainst?: string
+  /** SHA Neon last confirmed on the remote work branch. */
+  publishedSha?: string
+  /** Pull requests opened for the story so far. */
+  pulls?: number
+  /** The maintainer sent the story back to the dev role, with this guidance. */
+  rework?: string
+  /** Last verdict of the merge gate, `<rule>:<verdict>`: a tick journals it only when it changes. */
+  mergeVerdict?: string
+  mergeRefusals?: number
+  mergedBy?: 'neon' | 'maintainer'
+  /** Proof of the merge: the commit on the integration branch, then the journal commit on top of it. */
+  mergeSha?: string
+  journalSha?: string
+  /** The journal commit differs from the verified SHA by journal entries only: the checks hold on it. */
+  integrationProven?: boolean
+  /** The checks already failed on the base before the story started, and still do. */
+  baseRed?: boolean
 }
 
 export interface Attempt {
@@ -85,7 +117,8 @@ export interface Attempt {
 
 export type SlotKind = 'write' | 'read' | 'check'
 
-export type LotStatus = 'proposing' | 'proposed'
+/** `stale`: replaced by the next version, or drifted from its issues. `done`: every story is merged. */
+export type LotStatus = 'proposing' | 'proposed' | 'approved' | 'stale' | 'done'
 
 export interface LotStory {
   key: string
@@ -99,6 +132,8 @@ export interface LotStory {
   /** `create` gets a new issue; `update` and `reuse` keep an existing one; `steering` is the steering issue itself. */
   action: 'create' | 'update' | 'reuse' | 'steering'
   issue?: number
+  /** Hash of the title and body the story's issue had when the lot was proposed: what the maintainer approves. */
+  textHash?: string
 }
 
 /** A lot manifest: `hash` covers the approved fields of the stories, never the issue numbers. */
@@ -115,6 +150,9 @@ export interface Lot {
   stories: LotStory[]
   /** What the request still needs after this lot, in the planner's words. Shown, not approved: outside the hash. */
   later?: string
+  /** What changed since the previous version, for a version made from edited issues. Shown, outside the hash. */
+  delta?: string[]
+  approval?: { by: number; at: number; commentId: number }
 }
 
 export interface Question {
@@ -127,6 +165,20 @@ export interface Question {
   answerCommentId?: number
   answeredAt?: number
   answer?: string
+}
+
+/** A choice `D<n>` left to the maintainer; it holds the merge, not the work. */
+export interface Decision {
+  runId: string
+  repoId: number
+  issueNumber: number
+  decisionId: string
+  text: string
+  options: string[]
+  createdAt: number
+  answerCommentId?: number
+  answeredAt?: number
+  option?: string
 }
 
 export interface Effect {
@@ -151,6 +203,7 @@ export type EventType =
   | 'gate.decided' | 'effect.intent' | 'effect.confirmed' | 'effect.uncertain' | 'effect.blocked'
   | 'run.waiting' | 'approval.recorded' | 'run.resumed' | 'run.blocked' | 'run.finished'
   | 'control.paused' | 'control.resumed' | 'alert.sent' | 'hypothesis.recorded'
+  | 'decision.requested' | 'decision.answered'
 
 export interface EventInput {
   type: EventType
@@ -226,7 +279,7 @@ export function frozenMarker(statePath: string): string {
 }
 
 const eventSchemaVersion = 1
-const schemaVersion = 3
+const schemaVersion = 4
 
 const migration1 = `
   CREATE TABLE repo_cursors (
@@ -423,8 +476,53 @@ const migration3 = `
   CREATE INDEX lots_run ON lots (run_id);
 `
 
+// Lot execution (M3): lot statuses after the proposal (table rebuild), one approved version per lot, decisions
+// left to the maintainer, calibration set by command.
+const migration4 = `
+  CREATE TABLE lots_v4 (
+    repo_id INTEGER NOT NULL REFERENCES repo_cursors,
+    lot TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version > 0),
+    run_id TEXT NOT NULL REFERENCES runs,
+    status TEXT NOT NULL CHECK (status IN ('proposing', 'proposed', 'approved', 'stale', 'done')),
+    hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    data TEXT NOT NULL CHECK (json_valid(data) AND json_type(data) = 'object'),
+    PRIMARY KEY (repo_id, lot, version)
+  ) STRICT;
+  INSERT INTO lots_v4 SELECT repo_id, lot, version, run_id, status, hash, created_at, data FROM lots;
+  DROP TABLE lots;
+  ALTER TABLE lots_v4 RENAME TO lots;
+  CREATE INDEX lots_run ON lots (run_id);
+  CREATE UNIQUE INDEX lots_approved ON lots (repo_id, lot) WHERE status = 'approved';
+
+  CREATE TABLE decisions (
+    repo_id INTEGER NOT NULL,
+    issue_number INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    run_id TEXT NOT NULL REFERENCES runs,
+    text TEXT NOT NULL,
+    options TEXT NOT NULL CHECK (json_valid(options) AND json_type(options) = 'array'),
+    created_at INTEGER NOT NULL,
+    answer_comment_id INTEGER,
+    answered_at INTEGER,
+    option TEXT,
+    PRIMARY KEY (repo_id, issue_number, ordinal),
+    CHECK ((answer_comment_id IS NULL) = (answered_at IS NULL)),
+    CHECK ((answer_comment_id IS NULL) = (option IS NULL))
+  ) STRICT;
+  CREATE INDEX decisions_run ON decisions (run_id, ordinal);
+
+  CREATE TABLE calibration (
+    repo_id INTEGER PRIMARY KEY REFERENCES repo_cursors,
+    setting TEXT NOT NULL CHECK (setting IN ('on', 'off')),
+    changed_at INTEGER NOT NULL,
+    actor TEXT NOT NULL
+  ) STRICT;
+`
+
 /** Schema migrations in order: entry n brings `user_version` n to n + 1. */
-export const stateMigrations: readonly string[] = [migration1, migration2, migration3]
+export const stateMigrations: readonly string[] = [migration1, migration2, migration3, migration4]
 
 export function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -483,6 +581,20 @@ function questionFromRow(row: Row): Question {
   return question
 }
 
+function decisionFromRow(row: Row): Decision {
+  const decision: Decision = {
+    runId: row.run_id as string, repoId: row.repo_id as number, issueNumber: row.issue_number as number,
+    decisionId: `D${row.ordinal}`, text: row.text as string, options: JSON.parse(row.options as string) as string[],
+    createdAt: row.created_at as number,
+  }
+  if (row.answer_comment_id !== null) {
+    decision.answerCommentId = row.answer_comment_id as number
+    decision.answeredAt = row.answered_at as number
+    decision.option = row.option as string
+  }
+  return decision
+}
+
 function effectFromRow(row: Row): Effect {
   const effect: Effect = {
     runId: row.run_id as string,
@@ -497,10 +609,9 @@ function effectFromRow(row: Row): Effect {
   return effect
 }
 
-function questionOrdinal(questionId: string): number {
-  if (!/^Q[1-9]\d*$/.test(questionId)) throw new Error('Invalid question identifier')
-  const ordinal = Number(questionId.slice(1))
-  if (!Number.isSafeInteger(ordinal)) throw new Error('Invalid question identifier')
+function ordinalOf(id: string, prefix: 'Q' | 'D'): number {
+  const ordinal = Number(id.slice(1))
+  if (!/^[QD][1-9]\d*$/.test(id) || !id.startsWith(prefix) || !Number.isSafeInteger(ordinal)) throw new Error('Invalid question identifier')
   return ordinal
 }
 
@@ -736,7 +847,7 @@ export class State {
       WHERE run_id = ? AND ordinal = ? AND (
         publication_comment_id IS NULL OR (publication_comment_id = ? AND published_at = ?)
       )
-    `).run(commentId, publishedAt, runId, questionOrdinal(questionId), commentId, publishedAt)
+    `).run(commentId, publishedAt, runId, ordinalOf(questionId, 'Q'), commentId, publishedAt)
     if (result.changes !== 1) throw new Error('Unknown or conflicting question publication')
   }
 
@@ -750,13 +861,56 @@ export class State {
         WHERE run_id = ? AND ordinal = ? AND answer_comment_id IS NULL
           AND publication_comment_id IS NOT NULL
           AND (published_at < ? OR (published_at = ? AND publication_comment_id < ?))
-      `).run(commentId, createdAt, answer, runId, questionOrdinal(questionId), createdAt, createdAt, commentId)
+      `).run(commentId, createdAt, answer, runId, ordinalOf(questionId, 'Q'), createdAt, createdAt, commentId)
       if (result.changes !== 1) return false
       delete run.questionId
       delete run.nextAt
       this.saveRun({ ...run, status: 'queued', updatedAt: Math.max(run.updatedAt, createdAt) })
       return true
     })
+  }
+
+  openDecision(run: Run, text: string, options: string[], createdAt: number): Decision {
+    return this.tx(() => {
+      const row = this.db.prepare(`
+        SELECT coalesce(max(ordinal), 0) AS last FROM decisions WHERE repo_id = ? AND issue_number = ?
+      `).get(run.repoId, run.issueNumber)
+      const ordinal = (row?.last as number) + 1
+      this.db.prepare(`
+        INSERT INTO decisions (repo_id, issue_number, ordinal, run_id, text, options, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(run.repoId, run.issueNumber, ordinal, run.runId, text, JSON.stringify(options), createdAt)
+      return this.getDecision(run.repoId, run.issueNumber, `D${ordinal}`)!
+    })
+  }
+
+  getDecision(repoId: number, issueNumber: number, decisionId: string): Decision | undefined {
+    const row = this.db.prepare(`
+      SELECT * FROM decisions WHERE repo_id = ? AND issue_number = ? AND ordinal = ?
+    `).get(repoId, issueNumber, ordinalOf(decisionId, 'D'))
+    return row && decisionFromRow(row)
+  }
+
+  listDecisions(runId: string): Decision[] {
+    return this.db.prepare('SELECT * FROM decisions WHERE run_id = ? ORDER BY ordinal').all(runId).map(decisionFromRow)
+  }
+
+  answerDecision(decision: Decision, commentId: number, answeredAt: number, option: string): void {
+    const result = this.db.prepare(`
+      UPDATE decisions SET answer_comment_id = ?, answered_at = ?, option = ?
+      WHERE repo_id = ? AND issue_number = ? AND ordinal = ? AND answer_comment_id IS NULL
+    `).run(commentId, answeredAt, option, decision.repoId, decision.issueNumber, ordinalOf(decision.decisionId, 'D'))
+    if (result.changes !== 1) throw new Error('Unknown or already answered decision')
+  }
+
+  calibration(repoId: number): 'on' | 'off' | undefined {
+    return this.db.prepare('SELECT setting FROM calibration WHERE repo_id = ?').get(repoId)?.setting as 'on' | 'off' | undefined
+  }
+
+  setCalibration(repoId: number, setting: 'on' | 'off', at: number, actor: string): void {
+    this.db.prepare(`
+      INSERT INTO calibration VALUES (?, ?, ?, ?)
+      ON CONFLICT (repo_id) DO UPDATE SET setting = excluded.setting, changed_at = excluded.changed_at, actor = excluded.actor
+    `).run(repoId, setting, at, actor)
   }
 
   addEffect(effect: Effect): boolean {
@@ -785,6 +939,10 @@ export class State {
       SELECT * FROM outbox WHERE status IN ('pending', 'sending', 'uncertain') AND next_at <= ?
       ORDER BY next_at, run_id, action_key
     `).all(now).map(effectFromRow)
+  }
+
+  listBlockedEffects(runId: string): Effect[] {
+    return this.db.prepare("SELECT * FROM outbox WHERE run_id = ? AND status = 'blocked' ORDER BY action_key").all(runId).map(effectFromRow)
   }
 
   saveEffect(effect: Effect): void {
@@ -986,13 +1144,18 @@ export class State {
     `).get(repoId, lot))
   }
 
+  listLots(repoId: number, status: LotStatus): Lot[] {
+    return this.db.prepare('SELECT data FROM lots WHERE repo_id = ? AND status = ? ORDER BY created_at, lot').all(repoId, status)
+      .map(row => document<Lot>(row)!)
+  }
+
   lotOfRun(runId: string): Lot | undefined {
     return document<Lot>(this.db.prepare(`
       SELECT data FROM lots WHERE run_id = ? ORDER BY version DESC LIMIT 1
     `).get(runId))
   }
 
-  /** Records issue numbers and the status; the approved fields, hence the hash, never change. */
+  /** Records issue numbers, the approval and the status; the approved fields, hence the hash, never change. */
   saveLot(lot: Lot): void {
     const result = this.db.prepare(`
       UPDATE lots SET status = ?, data = ?
