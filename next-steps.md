@@ -28,6 +28,12 @@ a full copy of the image (1.1 GB) that rootless podman writes for `--userns=keep
 copy: measure with `df`. Removing the image tag removes it too. Cleaned by hand on 2026-12-23 (69 % to 26 % of 30 GB, current
 version and the two before it kept). The Ansible role should do the same after each deployment. **Before the disk passes 80 %.**
 
+## The steering issue stays open after the promotion
+
+`Closes #<n>` names the story issue only: once `main` holds a lot of several stories, their issues close and the steering
+issue stays open (seen on `lot-5@v1`, 2026-12-23). Closing it takes an API call at the promotion, unless another lot of the
+same issue is in progress. **When closing it by hand gets tedious.**
+
 ## A story may weaken the tests that judge it
 
 `checkFiles` protects the files a check names (`node scripts/lint.mjs`), not what a tool finds by itself: with

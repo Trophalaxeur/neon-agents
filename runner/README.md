@@ -189,6 +189,8 @@ A green candidate is pushed and gets one pull request into `neon/integration`.
 issues are open, no `D<n>` is pending, no `- [ ] 👤` item is unchecked and calibration is over. If the branch moved, the
 change is merged with the new head and only the checks run again. The next story starts once the merge commit is proven
 on `neon/integration` and the journal commit (`.neon/journal/<lot>/v<N>-us<n>.md`, written by the controller) is on top.
+Neon merges one full pass after GitHub confirmed its comments on the story (result, assumptions): a `/neon change` posted
+in between is still taken. Later, the change needs a new issue.
 
 **Promotion.** `main` only moves by `/neon promote`. The command is recorded, then carried out: when GitHub's answer is
 lost, the next pass finds the commit on `main` and confirms instead of writing again. The story issues close when their

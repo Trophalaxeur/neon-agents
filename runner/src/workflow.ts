@@ -269,12 +269,13 @@ export class Controller {
       return;
     }
     let polled = true;
+    const unsent = this.state.runsWithUnsentComments();
     for (const project of projects) {
       polled = await this.githubGuard(() => this.poll(project)) && polled;
       await this.githubGuard(() => this.flush(project));
       await this.githubGuard(() => this.approveDeferred(project));
       await this.githubGuard(() => this.checkOpenPulls(project));
-      await this.githubGuard(() => this.story.advance(project));
+      await this.githubGuard(() => this.story.advance(project, unsent));
       await this.githubGuard(() => this.story.promotions(project));
       await this.githubGuard(() => this.sendReceipts(project));
     }
@@ -693,7 +694,7 @@ export class Controller {
       return '- **' + id + '** · ' + entry.choice + '\n  - Why: ' + entry.reason + (entry.alternatives.length ? '\n  - Instead of: ' + entry.alternatives.join('; ') + '.' : '');
     });
     this.effect(run, 'hypotheses-' + attempt.attemptId, 'comment', {
-      body: this.story.speaker('dev') + ' made these choices, which the issue does not settle. ' + (run.story ? 'If one is wrong, comment `/neon change <text>` with what to do instead.' : 'Reply on the issue if one is wrong.')
+      body: this.story.speaker('dev') + ' made these choices, which the issue does not settle. ' + (run.story ? 'If one is wrong, comment `/neon change <text>` with what to do instead, or open a new issue once the story is merged.' : 'Reply on the issue if one is wrong.')
         + '\n\n' + lines.join('\n'),
     });
   }

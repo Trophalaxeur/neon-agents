@@ -666,16 +666,19 @@ export class StoryFlow extends GraphFlow {
     const next = open.length ? 'answer ' + open.join(', ') + ' above. Nothing is merged before that.'
       : calibration ? 'your turn. Read ' + pull + ', then merge it with "Squash and merge", or ' + change + '. You merge '
         + (calibration.merged < calibration.limit ? 'the first ' + calibration.limit + ' stories yourself; this is number ' + (calibration.merged + 1) + '.' : 'every story while calibration is on.')
-      : 'nothing to do. Neon merges ' + pull + ' once nothing is pending; ' + change + '.';
+      : 'nothing to do. Neon merges ' + pull + ' in about a minute, once nothing is pending. Before that, ' + change + '; after that, ask in a new issue.';
     return resultBody({ run, story, url: repoUrl(project), outcome, report: outcome.report, changes: this.changes(run), voices: this.voices(run), next });
   }
 
   // From the open pull request to the proven merge.
 
-  /** Follows each open pull request of a story: merge it when every gate allows it, prove the merge, journal it. */
-  async advance(project: Project): Promise<void> {
+  /**
+   * Follows each open pull request of a story: merge it when every gate allows it, prove the merge, journal it.
+   * `unsent`: runs that still had a comment to send when this pass began.
+   */
+  async advance(project: Project, unsent: Set<string>): Promise<void> {
     for (const run of this.ctx.state.listRuns(['pr_open'])) {
-      if (run.repoId === project.id && run.profile === storyProfile) await this.advanceRun(project, run);
+      if (run.repoId === project.id && run.profile === storyProfile) await this.advanceRun(project, run, unsent.has(run.runId));
     }
   }
 
@@ -683,7 +686,7 @@ export class StoryFlow extends GraphFlow {
     this.ctx.state.tx(() => this.ctx.block(run, reason, rule));
   }
 
-  private async advanceRun(project: Project, run: Run): Promise<void> {
+  private async advanceRun(project: Project, run: Run, justSent: boolean): Promise<void> {
     const { gh, state, work } = this.ctx;
     const pull = await gh.pull(project, run.prNumber!);
     const name = 'Pull request #' + pull.number;
@@ -713,6 +716,8 @@ export class StoryFlow extends GraphFlow {
     });
     const mergeVerdict = decision.rule + ':' + decision.verdict;
     const allowed = decision.verdict === 'allowed';
+    // The comments say the maintainer may still ask for a change: a whole pass, with its poll, goes by before the merge.
+    if (allowed && (justSent || state.runsWithUnsentComments().has(run.runId))) return;
     const judged: Run = { ...run, mergeVerdict, ...(allowed ? { stage: 'merge' } : {}) };
     if (mergeVerdict !== run.mergeVerdict) {
       state.tx(() => {

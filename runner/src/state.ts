@@ -956,6 +956,11 @@ export class State {
     `).all(now).map(effectFromRow)
   }
 
+  /** Runs with a comment GitHub has not confirmed yet, those waiting for a retry included. */
+  runsWithUnsentComments(): Set<string> {
+    return new Set(this.listEffects(Number.MAX_SAFE_INTEGER).filter(({ type }) => type === 'comment' || type === 'evidence').map(({ runId }) => runId))
+  }
+
   listBlockedEffects(runId: string): Effect[] {
     return this.db.prepare("SELECT * FROM outbox WHERE run_id = ? AND status = 'blocked' ORDER BY action_key").all(runId).map(effectFromRow)
   }
