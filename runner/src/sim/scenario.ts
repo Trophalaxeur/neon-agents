@@ -49,6 +49,7 @@ const expectationSchema = z.strictObject({
     pushes: z.number().int().nonnegative(), labels: z.number().int().nonnegative(),
     issueCreates: z.number().int().nonnegative(), issueUpdates: z.number().int().nonnegative(),
     merges: z.number().int().nonnegative(), promotions: z.number().int().nonnegative(),
+    acknowledgements: z.number().int().nonnegative(),
   }).partial().default({}),
   /** Label → number of issues carrying it. */
   labelled: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
@@ -197,6 +198,8 @@ class RoutedGithub implements GitHubPort {
   getOrPostComment(...args: Parameters<GitHubPort['getOrPostComment']>) { return this.of(args[0]).getOrPostComment(...args); }
   getOrOpenPull(...args: Parameters<GitHubPort['getOrOpenPull']>) { return this.of(args[0]).getOrOpenPull(...args); }
   labelReview(repo: Repo, issue: number) { return this.of(repo).labelReview(repo, issue); }
+  author(repo: Repo) { return this.of(repo).author(repo); }
+  acknowledge(repo: Repo, comment: number) { return this.of(repo).acknowledge(repo, comment); }
   git(repo: Repo, args: string[], cwd: string) { return this.of(repo).git(repo, args, cwd); }
   listIssuesByLabel(repo: Repo, label: string) { return this.of(repo).listIssuesByLabel(repo, label); }
   getOrCreateIssue(...args: Parameters<GitHubPort['getOrCreateIssue']>) { return this.of(args[0]).getOrCreateIssue(...args); }

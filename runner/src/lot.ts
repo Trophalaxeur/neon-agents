@@ -294,6 +294,13 @@ export function amendLot(lot: Lot, identity: Pick<LotIdentity, 'version' | 'runI
   return { lot: withHash({ ...kept, ...identity, status: 'proposing', stories, delta }) };
 }
 
+/** Why a story is there and what it rests on, in one line of the preview. */
+function storyReason(story: LotStory): string {
+  const summary = line(story.summary, 400);
+  const sources = story.refs.map((ref) => /^#\d+$/.test(ref) ? ref : '`' + ref.replaceAll('`', "'") + '`').join(', ');
+  return '- **' + story.key + '** · ' + (summary.length < story.summary.length ? summary + '…' : summary) + (sources ? ' Sources: ' + sources + '.' : '');
+}
+
 export function previewBody(lot: Lot): string {
   const count = (action: LotStory['action']) => lot.stories.filter((story) => story.action === action).length;
   const rows = lot.stories.map((story) => '| ' + story.key + ' | ' + (story.issue ? '#' + story.issue : '—') + ' | ' + story.title.replaceAll('|', '/')
@@ -305,6 +312,7 @@ export function previewBody(lot: Lot): string {
   return [
     'Neon proposes lot `' + lot.lot + '@v' + lot.version + '` (`' + lot.hash.slice(0, 12) + '`). ' + summary, '',
     '| Story | Issue | Title | Size | Depends on |', '|---|---|---|---|---|', ...rows, '',
+    ...lot.stories.map(storyReason), '',
     ...(lot.delta?.length ? ['Changes since `v' + (lot.version - 1) + '`:', ...lot.delta.map((item) => '- ' + item), ''] : []),
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
     'Approve it with `/neon execute ' + lot.lot + '@v' + lot.version + '`. Nothing starts before that.',

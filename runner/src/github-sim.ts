@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import {
   GitHubConflictError, GitHubTransportError, checkBranch, checkIssue, checkIssueDraft, checkLabel, checkWorkBranch, integrationBranch,
-  markerPresent, orderedComments, pushArguments, renderedBody, repoPath, type Comment, type GitHubPort, type Issue, type IssueDraft,
+  markerPresent, orderedComments, pushArguments, renderedBody, repoPath, type Comment, type GitAuthor, type GitHubPort, type Issue, type IssueDraft,
   type IssuePatch, type ListedIssue, type MergeRequest, type Pull, type PullDraft, type PullState, type Repo,
 } from './github.js';
 
@@ -56,6 +56,8 @@ export interface SimCounters {
   merges?: number;
   /** Fast-forwards of a base branch. Absent in documents written before the promotion. */
   promotions?: number;
+  /** Comments with a 👀 from Neon. Absent in documents written before the receipts. */
+  acknowledgements?: number;
 }
 
 interface SimDocument {
@@ -67,6 +69,7 @@ interface SimDocument {
   pulls: SimPull[];
   counters: SimCounters;
   faults: SimFault[];
+  acknowledged?: number[];
 }
 
 export interface SimSnapshot {
@@ -309,6 +312,19 @@ export class SimulatedGithub implements GitHubPort {
       document.counters.promotions = (document.counters.promotions ?? 0) + 1;
     });
     this.lose('promote');
+  }
+
+  async author(repo: Repo): Promise<GitAuthor> {
+    this.read(repo);
+    return { name: gitEnv.GIT_AUTHOR_NAME, email: gitEnv.GIT_AUTHOR_EMAIL };
+  }
+
+  async acknowledge(repo: Repo, id: number): Promise<void> {
+    if (!this.read(repo).comments.some((comment) => comment.id === id)) throw new GitHubTransportError('acknowledge comment', 404);
+    this.mutate((document) => {
+      document.acknowledged = [...new Set(document.acknowledged).add(id)];
+      document.counters.acknowledgements = document.acknowledged.length;
+    });
   }
 
   async labelReview(repo: Repo, number: number): Promise<void> {

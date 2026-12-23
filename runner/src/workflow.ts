@@ -11,7 +11,7 @@ import type { ProviderResult } from './providers/index.js';
 import { lotBase, type FlowContext } from './graph-flow.js';
 import { NodeSqliteSaver } from './graphs/checkpointer.js';
 import {
-  answerGate, blockedRunsBreaker, commandGate, issueGate, lotStartGate, mentionsCommand, publicationGate, redIntegrationBreaker, type GateDecision,
+  answerGate, blockedRunsBreaker, commandGate, explainsRefusal, issueGate, lotStartGate, mentionsCommand, publicationGate, redIntegrationBreaker, type GateDecision,
 } from './guards.js';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import { issueDraft, updatedBody } from './lot.js';
@@ -33,6 +33,7 @@ const maxAttempts = 12;
 const maxTestFailures = 2;
 const maxQuestions = 3;
 const pollStaleAfter = 15 * minute;
+const receiptRefusals = [403, 404, 410, 422];
 
 export function parseCommand(body: string) {
   if (body.length > 16_384) return undefined;
@@ -270,6 +271,7 @@ export class Controller {
       await this.githubGuard(() => this.checkOpenPulls(project));
       await this.githubGuard(() => this.story.advance(project));
       await this.githubGuard(() => this.story.promotions(project));
+      await this.githubGuard(() => this.sendReceipts(project));
     }
     if (polled) this.lastPollAt = this.now();
     if (await this.breaker(projects[0]!, control.changedAt)) return;
@@ -414,12 +416,12 @@ export class Controller {
       const allowed = commandGate(project, cursor.activatedAt, comment, command !== undefined);
       if (!command || allowed.verdict !== 'allowed') {
         this.state.tx(() => {
-          this.state.addInbox(item);
+          this.state.addInbox({ ...item, ...(explainsRefusal(project, comment, allowed) ? { receipt: { reply: allowed.reason } } : {}) });
           this.gate(allowed, undefined, origin);
         });
         continue;
       }
-      Object.assign(item, command);
+      Object.assign(item, command, { receipt: {} });
       const save = (decided: InboxItem) => { this.state.addInbox(decided); };
       if (command.command === 'answer' && command.questionId.startsWith('Q')) {
         this.state.tx(() => {
@@ -445,7 +447,7 @@ export class Controller {
         : issueGate(comment.issueNumber, existing, issue);
       if (!issue || admission.verdict !== 'allowed') {
         this.state.tx(() => {
-          this.state.addInbox(item);
+          this.state.addInbox({ ...item, receipt: { reply: admission.reason } });
           this.gate(admission, existing?.status === 'closed' ? undefined : existing, origin);
         });
         continue;
@@ -473,6 +475,32 @@ export class Controller {
     }
   }
 
+  /** Shows the maintainer that a command was read, and why when it was refused. Both writes can be repeated safely. */
+  private async sendReceipts(project: Project): Promise<void> {
+    for (const { receipt, ...item } of this.state.listReceipts(project.id)) {
+      let replyId: number | undefined;
+      try {
+        await this.gh.acknowledge(project, item.commentId);
+        if (receipt?.reply) {
+          replyId = (await this.gh.getOrPostComment(project, item.issueNumber, '<!-- neon:reply:' + item.commentId + ' -->', receipt.reply, true))?.id;
+        }
+      } catch (error) {
+        // The comment is gone, the issue is locked or the reply is there twice: nothing more to tell.
+        const final = error instanceof GitHubConflictError || (error instanceof GitHubTransportError && !(error instanceof GitHubRateLimitError)
+          && receiptRefusals.includes(error.status ?? 0));
+        if (!final) throw error;
+        this.log('receipt_refused', { commentId: item.commentId });
+      }
+      this.state.tx(() => {
+        this.state.saveInbox(item);
+        if (replyId) {
+          this.event('effect.confirmed', undefined, { repoId: project.id, issueNumber: item.issueNumber,
+            data: { actionKey: 'reply-' + item.commentId, type: 'comment', remoteId: replyId } });
+        }
+      });
+    }
+  }
+
   /** Approvals read before the preview was confirmed on GitHub. */
   private async approveDeferred(project: Project): Promise<void> {
     for (const item of this.state.listInbox('deferred_execute')) {
@@ -493,6 +521,7 @@ export class Controller {
     });
     if (decision.verdict === 'refused') {
       item.decision = 'ignored';
+      item.receipt = { reply: decision.reason };
       this.gate(decision, run, origin(decision.verdict));
       return;
     }
@@ -506,7 +535,10 @@ export class Controller {
     if (!accepted) decision = { ...decision, rule: 'answer-after-question', verdict: 'refused', reason: 'The answer predates the published question.' };
     item.decision = accepted ? 'accepted' : 'ignored';
     this.gate(decision, run, origin(decision.verdict));
-    if (!accepted) return;
+    if (!accepted) {
+      item.receipt = { reply: decision.reason };
+      return;
+    }
     this.event('run.resumed', run, {
       ...origin('resumed'), data: { cause: 'answer', questionId: item.questionId, commentId: item.commentId, answer: item.answer!.slice(0, 500) },
     });

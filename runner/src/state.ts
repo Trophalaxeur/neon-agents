@@ -42,6 +42,8 @@ export interface InboxItem {
   commit?: string
   promotedFrom?: string
   runId?: string
+  /** Owed on GitHub: a 👀 on the command, and `reply` when it is refused or has a result to tell. Removed once sent. */
+  receipt?: { reply?: string }
 }
 
 export interface Run {
@@ -705,6 +707,12 @@ export class State {
     return this.db.prepare(`
       SELECT data FROM inbox WHERE decision = ? ORDER BY created_at, comment_id
     `).all(decision).map(row => document<InboxItem>(row)!)
+  }
+
+  listReceipts(repoId: number): InboxItem[] {
+    return this.db.prepare(`
+      SELECT data FROM inbox WHERE repo_id = ? AND json_type(data, '$.receipt') = 'object' ORDER BY created_at, comment_id
+    `).all(repoId).map(row => document<InboxItem>(row)!)
   }
 
   addInbox(item: InboxItem): boolean {

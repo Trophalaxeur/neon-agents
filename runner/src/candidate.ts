@@ -127,10 +127,6 @@ const safeGitEnv = {
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_TERMINAL_PROMPT: '0',
-  GIT_AUTHOR_NAME: 'Neon',
-  GIT_AUTHOR_EMAIL: 'neon@users.noreply.github.com',
-  GIT_COMMITTER_NAME: 'Neon',
-  GIT_COMMITTER_EMAIL: 'neon@users.noreply.github.com',
 };
 
 function git(cwd: string, args: string[], input?: string, env: Record<string, string> = {}): Buffer {
@@ -184,6 +180,13 @@ export class GitCandidateWork implements CandidateWork {
     return { local: join(this.workspace, runId), spool: join(this.spool, runId) };
   }
 
+  /** Commits carry the account Neon writes with: on GitHub, a made-up address can belong to somebody else. */
+  private async sign(project: Project, local: string): Promise<void> {
+    const { name, email } = await this.gh.author(project);
+    git(local, ['config', 'user.name', name]);
+    git(local, ['config', 'user.email', email]);
+  }
+
   /** Fetches the base and the policy commit into the run's local repository, once. */
   private async materialize(project: Project, runId: string, baseSha: string) {
     sha.parse(baseSha);
@@ -205,6 +208,7 @@ export class GitCandidateWork implements CandidateWork {
     }
     const localBase = git(paths.local, ['rev-parse', 'refs/heads/neon-base']).toString().trim();
     if (localBase !== baseSha) throw new Error('Persistent base SHA mismatch');
+    await this.sign(project, paths.local);
     return paths;
   }
 
@@ -353,6 +357,7 @@ export class GitCandidateWork implements CandidateWork {
 
   async update(project: Project, runId: string, candidateSha: string, head: string, options: CommitOptions): Promise<string | undefined> {
     const { local } = this.paths(runId);
+    await this.sign(project, local);
     await this.fetch(project, local, candidateSha);
     await this.fetch(project, local, head);
     let tree: string;
@@ -385,6 +390,7 @@ export class GitCandidateWork implements CandidateWork {
     await this.fetch(project, local, head);
     // One entry per story: it is there already after a lost acknowledgement, or once an older state was restored.
     if (git(local, ['ls-tree', head, '--', entry.path]).length) return head;
+    await this.sign(project, local);
     const blob = git(local, ['hash-object', '-w', '--stdin'], entry.content).toString().trim();
     const index = { GIT_INDEX_FILE: join(local, '.git', 'neon-journal-' + randomUUID()) };
     try {

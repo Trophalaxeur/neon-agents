@@ -101,6 +101,8 @@ class FixtureGithub implements GitHubPort {
     }
     return pull;
   }
+  async acknowledge(): Promise<void> {}
+  async author() { return { name: 'neon-test[bot]', email: '9+neon-test[bot]@example.org' }; }
   async labelReview(_project: unknown, pull: number): Promise<void> { this.labels.push(pull); }
   async git(): Promise<string> { throw new Error('Tests must not use a remote Git transport'); }
   // The POC flow never touches issues other than its own: these exist for the lot flow.

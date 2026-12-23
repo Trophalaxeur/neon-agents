@@ -82,12 +82,14 @@ export class StoryFlow extends GraphFlow {
     };
   }
 
-  /** Journals the verdict on a command; a refusal is also answered on the issue, through any run it already has. */
+  /** Journals the verdict on a command; a refusal is also explained on the issue. */
   private judge(item: InboxItem, name: string, decision: GateDecision, save: SaveItem, reply = true): void {
     const run = this.ctx.state.findRun(item.repoId, item.issueNumber);
     this.ctx.gate(decision, run?.status === 'closed' ? undefined : run, this.origin(item, name, decision.verdict));
-    if (decision.verdict === 'refused' && reply && run) this.ctx.effect(run, 'reply-' + item.commentId, 'comment', { body: decision.reason });
-    save({ ...item, decision: decision.verdict === 'allowed' ? 'accepted' : decision.verdict === 'deferred' ? 'deferred_' + name : 'ignored', runId: run?.runId });
+    save({
+      ...item, decision: decision.verdict === 'allowed' ? 'accepted' : decision.verdict === 'deferred' ? 'deferred_' + name : 'ignored', runId: run?.runId,
+      ...(decision.verdict === 'refused' && reply ? { receipt: { reply: decision.reason } } : {}),
+    });
   }
 
   /** `/neon execute <lot>@v<N>`: the issues are read again, and an edited lot is proposed again instead. */
@@ -206,12 +208,13 @@ export class StoryFlow extends GraphFlow {
         }
       }
       state.tx(() => {
-        const run = state.findRun(project.id, item.issueNumber);
-        save({ ...item, decision: 'accepted', runId: run?.runId });
+        save({
+          ...item, decision: 'accepted', runId: state.findRun(project.id, item.issueNumber)?.runId,
+          receipt: { reply: '`' + project.baseRef + '` moved from `' + item.promotedFrom + '` to `' + commit + '`.' },
+        });
         this.ctx.event('decision.recorded', undefined, { ...this.origin(item, 'promote', 'recorded'), data: {
           decision: 'promote', reason: 'asked by the maintainer', branch: project.baseRef, from: item.promotedFrom, to: commit, commentId: item.commentId,
         } });
-        if (run) this.ctx.effect(run, 'reply-' + item.commentId, 'comment', { body: '`' + project.baseRef + '` moved from `' + item.promotedFrom + '` to `' + commit + '`.' });
       });
       this.ctx.log('promoted', { repoId: project.id, branch: project.baseRef, from: item.promotedFrom, to: commit });
     }

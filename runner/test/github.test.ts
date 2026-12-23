@@ -274,3 +274,16 @@ test("a promotion never forces the branch", async () => {
   await assert.rejects(github.fastForward(repo, "main", candidateSha), (error) => error instanceof GitHubTransportError && error.status === 422);
   await assert.rejects(github.fastForward(repo, "main", "HEAD"), TypeError);
 });
+
+test("commits belong to the App's own bot account, and a receipt is a reaction on the comment", async () => {
+  const github = mockGithub(async (request, url) => {
+    assert.equal(request.method, "POST");
+    assert.equal(url.pathname, `${ownerPath}/issues/comments/7/reactions`);
+    assert.deepEqual(await request.json(), { content: "eyes" });
+    return response({ id: 1, content: "eyes" });
+  });
+  await github.acknowledge(repo, 7);
+  assert.deepEqual(await github.author(repo), {
+    name: "neon-test[bot]", email: `${appAuthor.id}+neon-test[bot]@users.noreply.github.com`,
+  });
+});

@@ -95,6 +95,8 @@ provider defaults (Codex 0.179.0 accepts both on `turn/start` and reports `threa
 State schema 3 adds the lot statuses of a run (`preparing`, `proposing`, `waiting_approval`), worker slots per kind
 on attempts and the `lots` table (one manifest per lot version). A version 2 state migrates when the controller starts.
 
+**Commits.** Neon's commits carry the App's bot account (`<id>+<app>[bot]@users.noreply.github.com`), read from GitHub.
+
 **Operator configuration.** `projects` takes up to five entries; one controller polls them all. A project gains:
 
 | Field | Default | Meaning |
@@ -130,8 +132,8 @@ one revision at most). Agents run read-only: checkout mounted read-only, Codex `
 tools, structured output written to `/out` and validated by the controller. The outcome is recorded in one transaction:
 gates, an all-or-nothing reservation in the 24-hour issue budget, the manifest `lot@vN` (hash of the approved fields),
 then outbox effects that create the story issues (label `neon:proposed`, marker `<!-- neon:lot:<lot>:story:<key> -->`)
-or update reused ones, and finally post the preview on the steering issue. The run then waits for approval
-(`/neon execute <lot>@v<N>`, next section). A `fix` or `story` route proposes a one-item lot on the steering issue without creating
+or update reused ones, and finally post the preview on the steering issue, with the reason and the sources of each story.
+The run then waits for approval (`/neon execute <lot>@v<N>`, next section). A `fix` or `story` route proposes a one-item lot on the steering issue without creating
 an issue; a missing decision becomes `Q<n>` on the steering issue. A lost acknowledgement is reconciled by listing the
 `neon:proposed` issues of the bot and matching the marker (no Search API).
 
@@ -145,7 +147,9 @@ and update listed story issues), `flood` (1,000 stories), `bad-ref`, `cycle`, `o
 State schema 4 adds the story fields of a run, the `decisions` table and the calibration setting. Older states migrate
 when the controller starts.
 
-**Commands.** All on the steering issue, by an authorised maintainer, unedited, on the first line of the comment.
+**Commands.** All on the steering issue, by an authorised maintainer, unedited, on the first line of the comment. Neon puts
+a 👀 on each command it read (within a minute, `pollMs`) and replies when it refuses one or when `main` moved. Anybody else
+gets neither: the refusal is only in the journal.
 
 | Command | Effect |
 |---|---|

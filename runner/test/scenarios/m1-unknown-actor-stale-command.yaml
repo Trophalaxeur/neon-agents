@@ -1,5 +1,5 @@
 id: m1-unknown-actor-stale-command
-title: Commands from an unknown actor, a bot, a quote or an edit are refused and journaled; a valid one still starts the run
+title: Commands from an unknown actor, a bot, a quote or an edit are refused and journaled, and only the maintainer is told why; a valid one still starts the run
 covers: [P8b]
 steps:
   - issue: { title: Document the fictional account status, body: Set the status of the fictional account to Ready. }
@@ -12,7 +12,8 @@ steps:
   - settle: true
   - check:
       noRun: [1]
-      counters: { pushes: 0, pullCreates: 0, commentPosts: 0, labels: 0 }
+      counters: { pushes: 0, pullCreates: 0, commentPosts: 2, labels: 0, acknowledgements: 2 }
+      commented: { "1": [An edited command is never executed, No run on this issue is waiting for an answer] }
       gates:
         - { issue: 1, rule: maintainer-id, verdict: refused }
         - { issue: 1, rule: human-author, verdict: refused }
@@ -24,7 +25,8 @@ steps:
   - settle: true
 expect:
   runs: { "1": { status: pr_open, prHeadVerified: true } }
-  counters: { pushes: 1, pullCreates: 1, commentPosts: 1, labels: 1 }
+  counters: { pushes: 1, pullCreates: 1, commentPosts: 4, labels: 1, acknowledgements: 4 }
+  commented: { "1": [The issue already has a run] }
   gates:
     - { issue: 1, rule: open-issue, verdict: allowed }
     - { issue: 1, rule: one-run-per-issue, verdict: refused }

@@ -40,7 +40,8 @@ function fixture(t: TestContext, attributes?: string) {
     owner: 'Example', name: 'example-app', id: 21, baseRef: 'main', policySha: baseSha,
     issueNumbers: [7], actorIds: [9], publish: true,
   });
-  const localTransport: Pick<GitHubPort, 'git'> = {
+  const localTransport: Pick<GitHubPort, 'git' | 'author'> = {
+    author: async () => ({ name: 'neon-test[bot]', email: '9+neon-test[bot]@example.org' }),
     async git(_repo, args, cwd) {
       if (args[0] === 'fetch') return command(cwd, 'git', 'fetch', origin, args[1]!);
       if (args[0] === 'push') return command(cwd, 'git', 'push', origin, `${args[1]}:refs/heads/${args[2]}`);
@@ -149,6 +150,8 @@ test('the journal entry is one commit on the integration head that touches only 
   assert.equal(command(origin, 'git', 'rev-parse', integrationBranch), recorded);
   assert.equal(command(origin, 'git', 'rev-parse', recorded + '^'), head);
   assert.equal(command(origin, 'git', 'diff', '--name-only', head, recorded), entry.path);
+  const account = 'neon-test[bot] <9+neon-test[bot]@example.org>';
+  assert.equal(command(origin, 'git', 'show', '-s', '--format=%an <%ae>|%cn <%ce>', recorded), account + '|' + account);
   assert.equal(await work.recordJournal(project, runId, recorded, entry), recorded, 'an entry already there is not written again');
   await assert.rejects(work.recordJournal(project, runId, recorded, { ...entry, path: '.neon/config.json' }), /journal entry lives under/);
   await assert.rejects(work.recordJournal(project, runId, recorded, { ...entry, path: '.neon/journal/../config.json' }));

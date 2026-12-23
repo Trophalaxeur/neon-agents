@@ -11,7 +11,7 @@ steps:
   - settle: true
   - check:
       noRun: [1, 2]
-      counters: { issueCreates: 0, commentPosts: 0 }
+      counters: { issueCreates: 0, commentPosts: 0, acknowledgements: 0 }
       gates: [{ issue: 2, rule: maintainer-id, verdict: refused }]
   - comment: { issue: 1, author: maintainer, body: /neon start }
   - comment: { issue: 2, author: maintainer, body: /neon start }
@@ -19,7 +19,11 @@ steps:
   - check:
       runs: { "1": { status: waiting_approval }, "2": { status: waiting_approval } }
       lots: { lot-1: { stories: 3, status: proposed, issuesLinked: true }, lot-2: { stories: 1, status: proposed } }
-      counters: { issueCreates: 3 }
+      counters: { issueCreates: 3, commentPosts: 2, acknowledgements: 2 }
+      commented:
+        "1": ["- **US1** · ", "Sources: `docs/spec.md#statistics`, `src/shelf.ts`."]
+  # The answer to the first reply is lost: the reply is found again, not repeated.
+  - fault: comment
   - comment: { issue: 3, author: maintainer, body: /neon start }
   - comment: { issue: 2, author: maintainer, body: /neon execute lot-1@v1 }
   - settle: true
@@ -28,6 +32,10 @@ steps:
       gates:
         - { issue: 3, rule: story-issue, verdict: refused }
         - { issue: 2, rule: lot-known, verdict: refused }
+      counters: { commentPosts: 4, acknowledgements: 4 }
+      commented:
+        "2": ["This issue steers lot lot-2, not lot-1."]
+        "3": ["The issue is a story of lot lot-1@v1; its commands go on #1."]
   - comment: { issue: 2, author: maintainer, body: /neon execute lot-2@v1 }
   - settle: true
 expect:

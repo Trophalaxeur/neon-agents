@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { App, Octokit } from "octokit";
 
 export type Repo = { owner: string; name: string; id: number };
+export type GitAuthor = { name: string; email: string };
 export type Comment = {
   id: number;
   authorId: number;
@@ -42,6 +43,10 @@ export interface GitHubPort {
   getOrPostComment(repo: Repo, issue: number, marker: string, body: string, allowPost: boolean, beforeWrite?: () => void): Promise<Comment | null>;
   getOrOpenPull(repo: Repo, pull: PullDraft, allowPost: boolean, beforeWrite?: () => void): Promise<Pull | null>;
   labelReview(repo: Repo, issue: number): Promise<void>;
+  /** The account Neon's commits belong to. */
+  author(repo: Repo): Promise<GitAuthor>;
+  /** Puts a 👀 on a comment; a second call changes nothing. */
+  acknowledge(repo: Repo, comment: number): Promise<void>;
   git(repo: Repo, args: string[], cwd: string): Promise<string>;
   /** Issues (not pull requests), open and closed, carrying the label. Not the Search API, which lags. */
   listIssuesByLabel(repo: Repo, label: string): Promise<ListedIssue[]>;
@@ -261,7 +266,7 @@ export class Github implements GitHubPort {
   private readonly app: App;
   private readonly octokitOptions: typeof requestOptions;
   private readonly credentials = new Map<number, Credential>();
-  private botId?: number;
+  private bot?: { id: number; login: string };
   private notBefore = 0;
   private backoff = 60_000;
 
@@ -319,18 +324,22 @@ export class Github implements GitHubPort {
     return credential.client;
   }
 
-  private async appBotId(client: Octokit): Promise<number> {
-    if (this.botId !== undefined) return this.botId;
+  private async appBot(client: Octokit): Promise<{ id: number; login: string }> {
+    if (this.bot !== undefined) return this.bot;
     const { data: app } = await this.request("app identity", () => this.app.octokit.rest.apps.getAuthenticated());
     if (!app || numericId(app.id) !== this.options.appId || typeof app.slug !== "string" || !app.slug) {
       throw new GitHubConflictError("app identity");
     }
-    const { data: bot } = await this.request("bot identity", () =>
-      client.rest.users.getByUsername({ username: `${app.slug}[bot]` }),
-    );
+    const login = `${app.slug}[bot]`;
+    const { data: bot } = await this.request("bot identity", () => client.rest.users.getByUsername({ username: login }));
     if (bot.type !== "Bot") throw new GitHubConflictError("bot identity");
-    this.botId = numericId(bot.id);
-    return this.botId;
+    this.bot = { id: numericId(bot.id), login };
+    return this.bot;
+  }
+
+  async author(repo: Repo): Promise<GitAuthor> {
+    const { id, login } = await this.appBot(await this.client(repo));
+    return { name: login, email: `${id}+${login}@users.noreply.github.com` };
   }
 
   async listComments(repo: Repo, since: string): Promise<Comment[]> {
@@ -398,7 +407,7 @@ export class Github implements GitHubPort {
   ): Promise<Comment | null> {
     const payload = renderedBody(body, marker);
     const client = await this.client(repo);
-    const botId = await this.appBotId(client);
+    const { id: botId } = await this.appBot(client);
     const comments = await this.listIssueComments(repo, issue);
     const matches = comments.filter((comment) =>
       comment.authorId === botId && comment.authorType === "Bot" && markerPresent(comment.body, marker),
@@ -423,7 +432,7 @@ export class Github implements GitHubPort {
     if (head === base) throw new TypeError("Neon head and base must differ");
     const payload = renderedBody(pull.body, pull.marker);
     const client = await this.client(repo);
-    const botId = await this.appBotId(client);
+    const { id: botId } = await this.appBot(client);
     const rows = await this.request("list pull requests", () =>
       client.paginate(client.rest.pulls.list, { ...path, head: `${repo.owner}:${head}`, base, state: "all", per_page: 100 }),
     );
@@ -461,7 +470,7 @@ export class Github implements GitHubPort {
   async getOrCreateIssue(repo: Repo, draft: IssueDraft, allowPost: boolean, beforeWrite?: () => void): Promise<ListedIssue | null> {
     const payload = checkIssueDraft(draft);
     const client = await this.client(repo);
-    const botId = await this.appBotId(client);
+    const { id: botId } = await this.appBot(client);
     const listed = await this.listIssuesByLabel(repo, draft.labels[0]!);
     const matches = listed.filter((issue) => issue.authorId === botId && issue.authorType === "Bot" && markerPresent(issue.body, draft.marker));
     if (matches.length > 1) throw new GitHubConflictError("reconcile issue");
@@ -495,6 +504,13 @@ export class Github implements GitHubPort {
     const client = await this.client(repo);
     await this.request("add review label", () =>
       client.rest.issues.addLabels({ ...repoPath(repo), issue_number: checkIssue(issue), labels: ["neon:review"] }),
+    );
+  }
+
+  async acknowledge(repo: Repo, comment: number): Promise<void> {
+    const client = await this.client(repo);
+    await this.request("acknowledge comment", () =>
+      client.rest.reactions.createForIssueComment({ ...repoPath(repo), comment_id: comment, content: "eyes" }),
     );
   }
 

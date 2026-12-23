@@ -39,8 +39,14 @@ export function commandGate(project: Project, activatedAt: number, comment: Comm
     return decision(gate, 'maintainer-id', 'refused', 'The author is not an authorised maintainer.', { target: 'user:' + comment.authorId });
   }
   if (createdAt < activatedAt) return decision(gate, 'after-activation', 'refused', 'The command predates the controller activation.');
-  if (createdAt !== Date.parse(comment.updatedAt)) return decision(gate, 'unedited-command', 'refused', 'An edited command is never executed.');
+  if (createdAt !== Date.parse(comment.updatedAt)) return decision(gate, 'unedited-command', 'refused', 'An edited command is never executed; post it again in a new comment.');
   return decision(gate, 'maintainer-command', 'allowed', 'Authorised maintainer command.');
+}
+
+/** Neon explains a refusal to the maintainer only: nobody else can make it post, and quoting a command asks for nothing. */
+export function explainsRefusal(project: Project, comment: Comment, refusal: GateDecision): boolean {
+  return comment.authorType === 'User' && project.actorIds.includes(comment.authorId) && /^\s*\/neon\b/.test(comment.body)
+    && refusal.rule !== 'after-activation';
 }
 
 /** Commands on lots live on the steering issue of the lot. */
