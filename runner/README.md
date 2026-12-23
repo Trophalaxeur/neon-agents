@@ -151,6 +151,11 @@ when the controller starts.
 a 👀 on each command it read (within a minute, `pollMs`) and replies when it refuses one or when `main` moved. Anybody else
 gets neither: the refusal is only in the journal.
 
+**Who says what.** The comment that ends a step quotes every agent that took part in it, under its own name: the lot
+proposal (Josiane, Martine, Jean-Michel), "the checks passed" and a blocked story (Gérard, Odette, Jean-Michel). An agent
+that asks a question or lists assumptions signs that comment instead. Each speaks once per comment, by its last turn, in
+the order they worked (`src/voices.ts`). Odette's review is advisory: her concerns do not stop a merge.
+
 | Command | Effect |
 |---|---|
 | `/neon execute <lot>@v<N>` | Approves the latest version of the lot, once. Its issues are read again: if one changed, the approval is refused and `v<N+1>` is posted with what changed. |

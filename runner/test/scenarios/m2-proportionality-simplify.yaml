@@ -15,3 +15,8 @@ expect:
     lot-pilote: { version: 1, status: proposed, stories: 3 }
   counters: { issueCreates: 3 }
   roleVersions: { proportionality: proportionality@1.1.0 }
+  commented:
+    "1":
+      - "- **Josiane** (triage): route `prepare-backlog`. Scripted triage.\n"
+      - "- **Jean-Michel** (proportionality): simplify. A plugin system is not needed.\n"
+      - "- **Martine** (planner): One story per statistic, then the command.\n"

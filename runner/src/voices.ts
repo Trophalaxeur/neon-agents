@@ -1,0 +1,64 @@
+// What the agents of a pass say for themselves in the comment that ends it. Marcel (the controller) writes the
+// comment; each agent is quoted under its own name, from the output it returned, redacted and defused.
+import { line } from './lot.js';
+import type { PlannerOutput, ProportionalityOutput, QaOutput, TriageOutput } from './outputs.js';
+
+const maxFindings = 10;
+const maxLine = 600;
+
+export interface Voice {
+  persona: string;
+  role: string;
+  /** Output schema of the role, with its content; absent when the agent returned nothing usable. */
+  schema?: string;
+  content?: unknown;
+}
+
+/** The first line of what an agent says, then its findings; undefined when its words are the comment itself. */
+function speech({ schema, content }: Voice): string[] | undefined {
+  switch (schema) {
+    case undefined:
+      return ['no usable answer.'];
+    case 'triage@1': {
+      const { route, reason } = content as TriageOutput;
+      return route === 'needs_input' ? undefined : ['route `' + route + '`. ' + reason];
+    }
+    case 'planner@1': {
+      const { outcome, justification } = content as PlannerOutput;
+      return outcome === 'plan' ? [justification] : undefined;
+    }
+    case 'proportionality@1': {
+      const { verdict, reason } = content as ProportionalityOutput;
+      return [verdict + '. ' + reason];
+    }
+    case 'qa@1': {
+      const { verdict, notes } = content as QaOutput;
+      const findings = notes.split('\n').map((item) => item.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean);
+      const more = findings.length - maxFindings;
+      return [verdict + (findings.length ? ':' : '.'), ...findings.slice(0, maxFindings), ...(more > 0 ? [more + ' more in the trace of the run.'] : [])];
+    }
+    case 'dev@1': {
+      const { outcome, message } = content as { outcome: string; message: string };
+      return outcome === 'candidate' ? [message] : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function quoted(text: string): string {
+  const short = line(text, maxLine);
+  return short.length < line(text, Infinity).length ? short + '…' : short;
+}
+
+/** One list entry per agent. An agent that asked a question or gave up is quoted by that comment already. */
+export function voiceLines(voices: Voice[]): string[] {
+  return voices.flatMap((voice) => {
+    const [first, ...findings] = speech(voice) ?? [];
+    if (!first?.trim()) return [];
+    return [
+      '- **' + voice.persona + '** (' + voice.role + (voice.role === 'qa' ? ', advisory' : '') + '): ' + quoted(first),
+      ...findings.map((item) => '  - ' + quoted(item)),
+    ];
+  });
+}

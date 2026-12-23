@@ -119,11 +119,11 @@ export class PrepareFlow extends GraphFlow {
           this.ask(run, outcome.stage, outcome.question);
           break;
         case 'blocked':
-          this.ctx.block(run, 'The preparation stopped at ' + outcome.stage + ': ' + plainText(outcome.reason, 500));
+          this.ctx.block(run, 'The preparation stopped at ' + outcome.stage + ': ' + plainText(outcome.reason, 500), undefined, this.voices(run));
           break;
         case 'refused': {
           const refusal = outcome.gates.find((gate) => gate.verdict === 'refused')!;
-          this.ctx.block(run, 'The plan was refused (' + refusal.rule + '): ' + refusal.reason + ' No issue was written.');
+          this.ctx.block(run, 'The plan was refused (' + refusal.rule + '): ' + refusal.reason + ' No issue was written.', undefined, this.voices(run));
           break;
         }
         case 'single':
@@ -176,7 +176,7 @@ export class PrepareFlow extends GraphFlow {
   }
 
   private preview(run: Run, lot: Lot): void {
-    this.ctx.effect(run, 'preview-v' + lot.version, 'preview', { body: previewBody(lot) });
+    this.ctx.effect(run, 'preview-v' + lot.version, 'preview', { body: previewBody(lot, lot.delta ? [] : this.voices(run)) });
   }
 
   /** Proposes the next version of a lot whose issues changed; the issues stay as the maintainer left them. */

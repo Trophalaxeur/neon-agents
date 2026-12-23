@@ -80,6 +80,11 @@ function oneLine(text: string, max: number): string {
   return redact(text).replace(/[\x00-\x1f\x7f]/g, ' ').replaceAll('@', '＠').trim().slice(0, max);
 }
 
+/** The words of the agents, as a list of their own between two lines of a comment. */
+function said(voices: string[]): string {
+  return voices.length ? '\n' + voices.join('\n') + '\n\n' : '';
+}
+
 function effectTarget(run: Run, type: string, payload: Record<string, unknown>): string {
   if (type === 'push') return 'branch:' + run.branch;
   if (type === 'pull') return 'pull:' + run.branch + '->' + run.baseRef;
@@ -170,7 +175,7 @@ export class Controller {
       event: (type, run, fields) => this.event(type, run, fields),
       gate: (decision, run, fields) => this.gate(decision, run, fields),
       effect: (run, actionKey, type, payload) => this.effect(run, actionKey, type, payload),
-      block: (run, reason, rule) => this.block(run, reason, rule),
+      block: (run, reason, rule, voices) => this.block(run, reason, rule, voices),
       mail: (run, key, subject, body) => this.mailEffect(run, key, subject, body),
       hypotheses: (run, attempt, hypotheses) => this.recordHypotheses(run, attempt, hypotheses),
       storageFailed: async (error) => {
@@ -560,14 +565,14 @@ export class Controller {
     this.effect(run, 'mail-' + key, 'mail', { subject: redact(subject).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 150), body: redact(body).slice(0, 4000) + '\n\n' + link + '\n' });
   }
 
-  private block(run: Run, reason: string, rule?: string): void {
+  private block(run: Run, reason: string, rule?: string, voices: string[] = []): void {
     const blockedFrom = run.status === 'blocked' ? run.blockedFrom : { status: run.status, stage: run.stage };
     this.state.saveRun({ ...run, status: 'blocked', feedback: reason, blockedFrom, blockedBy: rule, updatedAt: this.now() });
     this.event('run.blocked', run, { stepId: run.stage, data: { reason, ...(rule ? { rule } : {}) } });
     // A resumed run can block again: each block has its own comment.
     let key = 'blocked';
     for (let count = 2; this.state.getEffect(run.runId, key); count++) key = 'blocked-' + count;
-    this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + '\nRun: `' + run.runId + '`.' });
+    this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + '\n' + said(voices) + 'Run: `' + run.runId + '`.' });
     if (lotProfiles.has(run.profile)) this.mailEffect(run, key, (run.story ? run.story.key + ' of ' + run.story.lot : 'The preparation') + ' is blocked', reason);
     this.log('run_blocked', { runId: run.runId, reason });
   }
@@ -678,12 +683,12 @@ export class Controller {
     const lines = hypotheses.map((hypothesis, index) => {
       const id = 'H' + (known + index + 1);
       const entry = { id, choice: oneLine(hypothesis.choice, 300), reason: oneLine(hypothesis.reason, 500),
-        alternatives: hypothesis.alternatives.map((item) => oneLine(item, 200)) };
+        alternatives: hypothesis.alternatives.map((item) => oneLine(item, 200).replace(/\.$/, '')) };
       this.event('hypothesis.recorded', run, { stepId: attempt.stage, attemptId: attempt.attemptId, actor: 'role:dev', data: entry });
       return '- ' + id + ' · ' + entry.choice + ' (' + entry.reason + ')' + (entry.alternatives.length ? ' Alternatives: ' + entry.alternatives.join('; ') + '.' : '');
     });
     this.effect(run, 'hypotheses-' + attempt.attemptId, 'comment', {
-      body: 'Neon made these assumptions; ' + (run.story ? 'if one is wrong, reply `/neon change <text>` with what to do instead' : 'reply on the issue if one is wrong') + '.\n' + lines.join('\n') + '\nRun: `' + run.runId + '`.',
+      body: this.story.speaker('dev') + ' made these assumptions; ' + (run.story ? 'if one is wrong, reply `/neon change <text>` with what to do instead' : 'reply on the issue if one is wrong') + '.\n' + lines.join('\n') + '\nRun: `' + run.runId + '`.',
     });
   }
 
@@ -1004,7 +1009,7 @@ export class Controller {
     this.event('run.waiting', opened, { data: { reason: 'merge', pr, sha: run.verifiedSha } });
     this.effect(opened, 'label-' + pr, 'label', { pr });
     this.effect(opened, 'evidence-' + run.verifiedSha!.slice(0, 12), 'evidence', {
-      body: story.key + ' · ' + story.title + ': the checks passed on `' + run.verifiedSha + '`, pull request #' + pr + '.\nRun: `' + run.runId + '`.',
+      body: story.key + ' · ' + story.title + ': the checks passed on `' + run.verifiedSha + '`, pull request #' + pr + '.\n' + said(this.story.voices(run)) + 'Run: `' + run.runId + '`.',
     });
     this.log('pr_reconciled', { runId: run.runId, pr, sha: run.verifiedSha });
   }

@@ -9,9 +9,10 @@ import type { GateDecision } from './guards.js';
 import { parseOutput, type ReadOutputId } from './outputs.js';
 import type { Hypothesis, ProviderResult } from './providers/index.js';
 import { redact } from './redact.js';
-import { buildPrompt, resolveRole, type Role } from './roles.js';
+import { buildPrompt, personaOf, resolveRole, type Role } from './roles.js';
 import { selectRoute, type RouteFacts } from './routing.js';
 import type { Attempt, EventInput, EventType, Provider, Run, RunStatus, SlotKind, State } from './state.js';
+import { voiceLines } from './voices.js';
 import type { WorkerRequest, WorkerResponse } from './worker/index.js';
 
 export type FinishedResult = Extract<WorkerResponse, { state: 'finished' }>['result'];
@@ -41,8 +42,8 @@ export interface FlowContext {
   event(type: EventType, run: Run | undefined, fields?: Partial<EventInput>): void;
   gate(decision: GateDecision, run: Run | undefined, fields?: Partial<EventInput>): void;
   effect(run: Run, actionKey: string, type: string, payload?: Record<string, unknown>): void;
-  /** `rule` names the cause, for the resume that follows. */
-  block(run: Run, reason: string, rule?: string): void;
+  /** `rule` names the cause, for the resume that follows; `voices` is what the agents say, for the comment only. */
+  block(run: Run, reason: string, rule?: string, voices?: string[]): void;
   /** A heads-up mail with a link to the issue, sent once per key. */
   mail(run: Run, key: string, subject: string, body: string): void;
   hypotheses(run: Run, attempt: Attempt, hypotheses: Hypothesis[]): void;
@@ -242,6 +243,28 @@ export abstract class GraphFlow {
     });
   }
 
+  /** How a comment names the agent that holds a role. */
+  speaker(role: string): string {
+    const persona = personaOf(this.ctx.roles, role);
+    return persona ? '**' + persona + '** (' + role + ')' : 'Neon';
+  }
+
+  /** What each agent of the last thread of the run says, by its last turn there; empty when only checks ran. */
+  voices(run: Run): string[] {
+    const thread = this.threads(run.runId).at(-1);
+    const last = new Map<string, Attempt>();
+    for (const attempt of this.ctx.state.listAttempts(run.runId)) {
+      if (!thread || attempt.parentId !== thread.attemptId || !attempt.provider) continue;
+      last.delete(attempt.stage);
+      last.set(attempt.stage, attempt);
+    }
+    const artifacts = this.ctx.state.listArtifacts(run.runId);
+    return voiceLines([...last].map(([role, { attemptId }]) => {
+      const artifact = artifacts.find((item) => item.attemptId === attemptId);
+      return { persona: personaOf(this.ctx.roles, role) ?? role, role, schema: artifact?.schema, content: artifact?.content };
+    }));
+  }
+
   /** The run and the runs it replaces, oldest first. */
   protected chain(run: Run): Run[] {
     return [...(run.resumedFrom ? this.chain(this.requireRun(run.resumedFrom)) : []), run];
@@ -278,7 +301,7 @@ export abstract class GraphFlow {
     const opened = this.ctx.state.openQuestion(run.runId, question, this.ctx.now());
     this.ctx.event('run.waiting', run, { stepId: stage, data: { reason: 'question', questionId: opened.questionId, question } });
     this.ctx.effect(run, 'question-' + opened.questionId, 'question', {
-      id: opened.questionId, body: opened.questionId + ' · ' + question + '\n\nReply with `/neon answer ' + opened.questionId + ' <answer>`.',
+      id: opened.questionId, body: opened.questionId + ' · ' + question + '\n\nAsked by ' + this.speaker(stage) + '. Reply with `/neon answer ' + opened.questionId + ' <answer>`.',
     });
     this.ctx.mail(run, opened.questionId, opened.questionId + ' needs your answer', question);
   }

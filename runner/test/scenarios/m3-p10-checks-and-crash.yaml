@@ -16,3 +16,5 @@ expect:
   runs: { "1": { status: pr_open, prHeadVerified: true } }
   counters: { pushes: 1, pullCreates: 1 }
   pulls: { "5": open }
+  commented:
+    "1": ["pull request #5.\n\n- **Gérard** (dev): Story implemented.\n- **Odette** (qa, advisory): concerns:\n  - No test covers an empty shelf.\n\nRun: "]

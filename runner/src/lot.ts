@@ -294,14 +294,16 @@ export function amendLot(lot: Lot, identity: Pick<LotIdentity, 'version' | 'runI
   return { lot: withHash({ ...kept, ...identity, status: 'proposing', stories, delta }) };
 }
 
-/** Why a story is there and what it rests on, in one line of the preview. */
-function storyReason(story: LotStory): string {
+/** Why a story is there and what it rests on, in one line of the preview; `told` when an agent says why below. */
+function storyReason(story: LotStory, told: boolean): string[] {
   const summary = line(story.summary, 400);
   const sources = story.refs.map((ref) => /^#\d+$/.test(ref) ? ref : '`' + ref.replaceAll('`', "'") + '`').join(', ');
-  return '- **' + story.key + '** · ' + (summary.length < story.summary.length ? summary + '…' : summary) + (sources ? ' Sources: ' + sources + '.' : '');
+  const parts = [told ? '' : summary.length < story.summary.length ? summary + '…' : summary, sources ? 'Sources: ' + sources + '.' : ''].filter(Boolean);
+  return parts.length ? ['- **' + story.key + '** · ' + parts.join(' ')] : [];
 }
 
-export function previewBody(lot: Lot): string {
+/** `voices`: what the agents that prepared the lot say. The reason of a single story is the one of the triage. */
+export function previewBody(lot: Lot, voices: string[] = []): string {
   const count = (action: LotStory['action']) => lot.stories.filter((story) => story.action === action).length;
   const rows = lot.stories.map((story) => '| ' + story.key + ' | ' + (story.issue ? '#' + story.issue : '—') + ' | ' + story.title.replaceAll('|', '/')
     + ' | ' + story.size + ' | ' + (story.deps.join(', ') || '—') + ' |');
@@ -312,7 +314,8 @@ export function previewBody(lot: Lot): string {
   return [
     'Neon proposes lot `' + lot.lot + '@v' + lot.version + '` (`' + lot.hash.slice(0, 12) + '`). ' + summary, '',
     '| Story | Issue | Title | Size | Depends on |', '|---|---|---|---|---|', ...rows, '',
-    ...lot.stories.map(storyReason), '',
+    ...lot.stories.flatMap((story) => storyReason(story, lot.route !== 'prepare-backlog' && voices.length > 0)), '',
+    ...(voices.length ? [...voices, ''] : []),
     ...(lot.delta?.length ? ['Changes since `v' + (lot.version - 1) + '`:', ...lot.delta.map((item) => '- ' + item), ''] : []),
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
     'Approve it with `/neon execute ' + lot.lot + '@v' + lot.version + '`. Nothing starts before that.',

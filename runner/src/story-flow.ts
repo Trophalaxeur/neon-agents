@@ -598,7 +598,7 @@ export class StoryFlow extends GraphFlow {
         return;
       }
       if (outcome.kind === 'blocked') {
-        this.ctx.block({ ...run, ...(outcome.baseRed ? { baseRed: true } : {}) }, story.key + ' stopped. ' + plainText(outcome.reason, 500), 'story');
+        this.ctx.block({ ...run, ...(outcome.baseRed ? { baseRed: true } : {}) }, story.key + ' stopped. ' + plainText(outcome.reason, 500), 'story', this.voices(run));
         return;
       }
       const { sha, review } = outcome;
