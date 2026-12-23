@@ -1,0 +1,74 @@
+id: m4-change-request
+title: The maintainer asks for changes on an open pull request, on a story at work and on a blocked one; each pull request is reused and nothing asked is lost
+covers: [P1, P7c, P8b]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us2 red" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon change Something else. }
+  - settle: true
+  - check:
+      gates: [{ issue: 1, rule: open-story, verdict: refused }]
+      commented: { "1": ["No story is in progress here."] }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - comment: { issue: 5, author: 666, body: /neon change Delete everything. }
+  - comment: { issue: 5, author: maintainer, body: /neon change }
+  - settle: true
+  - check:
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+      counters: { pushes: 1, pullCreates: 1 }
+      gates:
+        - { issue: 5, rule: maintainer-id, verdict: refused }
+        - { issue: 5, rule: command-syntax, verdict: refused }
+  # On the pull request, then on the steering issue before the controller looks again: both count.
+  - comment: { issue: 5, author: maintainer, body: "/neon change\nRound the average." }
+  - comment: { issue: 1, author: maintainer, body: /neon change Print years in descending order. }
+  - settle: true
+  - check:
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+      pulls: { "5": open }
+      counters: { pushes: 2, pullCreates: 1 }
+      commented:
+        "5": ["US1 goes back to the dev agent with this change. Do not merge pull request #5"]
+        "1": ["US1 goes back to the dev agent with this change. Do not merge pull request #5"]
+      contents: { "neon/lot-pilote/v1-us1:docs/us1.md": "Round the average.\nPrint years in descending order." }
+      mailed: [lot-pilote@v1 needs your approval, US1 is ready to merge, US1 is ready to merge]
+  - merge: { pr: 5, squash: true }
+  - comment: { issue: 5, author: maintainer, body: /neon change Too late. }
+  - settle: true
+  - check:
+      runs: { "1": { status: blocked } }
+      lots: { lot-pilote: { merged: [US1] } }
+      gates: [{ issue: 5, rule: not-merged, verdict: refused }]
+      commented: { "5": ["Pull request #5 is already merged."] }
+      contents:
+        "neon/integration:.neon/journal/lot-pilote/v1-us1.md": "## Changes the maintainer asked for\n\n- Round the average.\n- Print years in descending order."
+  # Blocked before any pull request: the story issue is the natural place to answer.
+  - comment: { issue: 3, author: maintainer, body: /neon change Divide by the books that have pages. }
+  - settle: true
+  - check:
+      runs: { "1": { status: blocked } }
+      commented: { "3": ["Noted. US2 is blocked: reply `/neon resume` on #1"] }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+  - check:
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+      # Each merged story adds the push of its journal entry.
+      counters: { pushes: 4, pullCreates: 2 }
+      contents: { "neon/lot-pilote/v1-us2:docs/us2.md": Divide by the books that have pages. }
+  # Asked while US3 is at work: its pull request opens, then takes the change.
+  - merge: { pr: 6, squash: true }
+  - tick: 2
+  - comment: { issue: 4, author: maintainer, body: /neon change Align the columns. }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  lots: { lot-pilote: { status: approved, merged: [US1, US2] } }
+  counters: { pullCreates: 3, pushes: 7 }
+  commented: { "4": ["US3 goes back to the dev agent with this change once its current pass is over."] }
+  contents: { "neon/lot-pilote/v1-us3:docs/us3.md": Align the columns. }

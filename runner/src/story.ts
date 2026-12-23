@@ -23,6 +23,7 @@ export function storyPull(run: Run, lot: Lot, story: LotStory): PullDraft {
       'Story ' + story.key + ' of lot `' + lotLabel(lot) + '`: #' + story.issue + (story.issue === lot.steeringIssue ? '.' : ', steered by #' + lot.steeringIssue + '.'),
       ...(story.criteria.length ? ['', ...story.criteria.map((item) => '- ' + item)] : []),
       '', 'The project checks passed on the head commit. Neon merges it, or waits for you during calibration.',
+      'To have something changed first, comment `/neon change <text>` here.',
       '', 'Run: `' + run.runId + '`.',
     ].join('\n'),
   };
@@ -47,9 +48,24 @@ export function decisionBody(decision: Decision): string {
   return [
     decision.decisionId + ' · ' + decision.text, '',
     '- `/neon answer ' + decision.decisionId + ' keep`: merge the change as it is.',
-    '- `/neon answer ' + decision.decisionId + ' simplify`: send it back for the smaller option.', '',
+    '- `/neon answer ' + decision.decisionId + ' simplify`: send it back for the smaller option.',
+    '- `/neon change <text>`: send it back with your own guidance.', '',
     'The pull request stays open and is not merged until you answer.',
   ].join('\n');
+}
+
+/** What the maintainer reads back after `/neon change`. */
+export function changeReply(run: Run): string {
+  const { key } = run.story!;
+  if (run.status === 'blocked') return 'Noted. ' + key + ' is blocked: reply `/neon resume` on #' + run.issueNumber + ' and it goes on with this change.';
+  return key + ' goes back to the dev agent with this change' + (run.prNumber
+    ? '. Do not merge pull request #' + run.prNumber + ' until Neon says that the checks passed again.' : ' once its current pass is over.');
+}
+
+/** The maintainer merged the former version: what the dev agent was changing is not in it. */
+export function mergedEarlyBody(run: Run): string {
+  return 'Pull request #' + run.prNumber + ' was merged before the new version of ' + run.story!.key
+    + ' was ready. The last change asked for is not in `' + integrationBranch + '`: open an issue for it.';
 }
 
 export function journalPath(run: Run): string {
@@ -65,12 +81,13 @@ export interface StoryRecord {
   candidates: Extract<StoryOutcome, { kind: 'candidate' }>[];
   questions: Question[];
   decisions: Decision[];
+  changes: string[];
   hypotheses: NeonEvent[];
 }
 
 /** What a reader of the branch needs to understand the story later; the full trace stays on the Neon host. */
 export function journalEntry(record: StoryRecord): string {
-  const { run, lot, story, candidates, questions, decisions, hypotheses } = record;
+  const { run, lot, story, candidates, questions, decisions, changes, hypotheses } = record;
   const last = candidates.at(-1);
   const review = candidates.findLast((item) => item.review)?.review;
   const qa = candidates.findLast((item) => item.qa.length)?.qa.at(-1);
@@ -92,6 +109,8 @@ export function journalEntry(record: StoryRecord): string {
     ...section('Answers', questions.filter((item) => item.answer !== undefined)
       .map((item) => line(item.questionId + ' · ' + item.text, 1000) + ' → ' + line(item.answer!, 1000))),
     ...section('Decisions', decisions.filter((item) => item.option !== undefined).map((item) => line(item.decisionId + ' · ' + item.text, 1000) + ' → ' + item.option)),
+    ...section('Changes the maintainer asked for', [...changes.map((text) => line(text, 1000)),
+      ...(run.mergedEarly ? ['The pull request was merged before the last change asked for was ready: it is not included.'] : [])]),
     '',
   ].join('\n');
 }

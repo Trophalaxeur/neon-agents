@@ -466,7 +466,8 @@ export class SimulatedGithub implements GitHubPort {
       const stored = document.pulls.find((item) => item.number === number);
       const issue = document.issues.find((item) => item.number === number);
       if (!stored || !issue) throw new Error('Pull request #' + number + ' vanished');
-      Object.assign(stored, { state: 'closed', merged: true, mergeSha });
+      // Like GitHub, a merged pull request keeps the head it was merged with, whatever happens to its branch.
+      Object.assign(stored, { state: 'closed', merged: true, mergeSha, headSha: this.ref(pull.head) ?? pull.headSha });
       issue.state = 'closed';
     });
     return mergeSha;
@@ -484,7 +485,7 @@ export class SimulatedGithub implements GitHubPort {
       const [name, sha] = line.split(' ');
       if (name && sha) branches[name] = sha;
     }
-    const pulls = document.pulls.map((pull) => ({ ...pull, headSha: this.ref(pull.head) ?? pull.headSha }));
+    const pulls = document.pulls.map((pull) => ({ ...pull, headSha: this.headOf(pull) }));
     return { repo: document.repo, issues: document.issues, comments: document.comments, pulls, branches,
       counters: document.counters, faults: document.faults };
   }
@@ -544,8 +545,12 @@ export class SimulatedGithub implements GitHubPort {
   private toPull(repo: Repo, pull: SimPull): Pull {
     return {
       number: pull.number, url: this.url(repo, 'pull/' + pull.number), state: pull.state,
-      headSha: this.ref(pull.head) ?? pull.headSha,
+      headSha: this.headOf(pull),
     };
+  }
+
+  private headOf(pull: SimPull): string {
+    return pull.merged ? pull.headSha : this.ref(pull.head) ?? pull.headSha;
   }
 
   private ref(branch: string): string | null {

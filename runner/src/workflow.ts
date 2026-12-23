@@ -50,6 +50,8 @@ export function parseCommand(body: string) {
   if (approval) return { command: 'execute', lot: approval[1]!, version: Number(approval[2]) } as const;
   const choice = /^\/neon answer (D[1-9]\d{0,7}) +([A-Za-z]{1,20})$/.exec(command ?? '');
   if (choice) return { command: 'answer', questionId: choice[1]!, answer: choice[2]! } as const;
+  const change = /^\/neon change(?=\s)([\s\S]*)$/.exec(normalized)?.[1]?.trim();
+  if (change && change.length <= 4000) return { command: 'change', change } as const;
   const match = /^\/neon answer (Q[1-9]\d{0,7}) +([^\n]*)([\s\S]*)$/.exec(normalized);
   if (!match) return undefined;
   const answer = (match[2]! + match[3]!).trim();
@@ -434,6 +436,7 @@ export class Controller {
         if (command.command === 'answer') this.story.decide(project, item, save);
         else if (command.command === 'calibration') this.story.calibrate(project, item, save);
         else if (command.command === 'promote') this.story.promote(project, item, save);
+        else if (command.command === 'change') await this.story.change(project, item, save);
         else if (command.command === 'execute') await this.story.approve(project, item, save);
         else await this.story.resume(project, item, save, this.state.getControl().reason === liftedBy(comment.id));
         continue;
@@ -680,7 +683,7 @@ export class Controller {
       return '- ' + id + ' · ' + entry.choice + ' (' + entry.reason + ')' + (entry.alternatives.length ? ' Alternatives: ' + entry.alternatives.join('; ') + '.' : '');
     });
     this.effect(run, 'hypotheses-' + attempt.attemptId, 'comment', {
-      body: 'Neon made these assumptions; reply on the issue if one is wrong.\n' + lines.join('\n') + '\nRun: `' + run.runId + '`.',
+      body: 'Neon made these assumptions; ' + (run.story ? 'if one is wrong, reply `/neon change <text>` with what to do instead' : 'reply on the issue if one is wrong') + '.\n' + lines.join('\n') + '\nRun: `' + run.runId + '`.',
     });
   }
 
@@ -877,6 +880,16 @@ export class Controller {
           const decision = publicationGate(run, permit);
           this.gate(decision, run, { sourceKey: 'publication:' + run.runId + ':' + run.verifiedSha + ':' + decision.verdict });
           if (decision.verdict !== 'allowed' || !run.verifiedSha) throw new GitHubConflictError('check publication gate');
+          // The maintainer merged the former version meanwhile: the story flow closes the run on what was merged.
+          if (run.story && run.prNumber !== undefined && (await this.gh.pull(project, run.prNumber)).merged) {
+            this.state.tx(() => {
+              this.state.saveEffect({ ...effectInFlight, status: 'done' });
+              this.gate({ gate: 'effect', rule: 'not-merged', verdict: 'refused', reason: 'Pull request #' + run.prNumber + ' was merged before the push.',
+                target: effectTarget(run, effect.type, effect.payload) }, run, { data: { actionKey: effect.actionKey } });
+              this.state.saveRun({ ...run, status: 'pr_open', updatedAt: this.now() });
+            });
+            continue;
+          }
           // Absent, or still at the SHA Neon published before: anything else is somebody's work.
           if (await this.gh.branchSha(project, run.branch) === (run.publishedSha ?? null)) {
             beforeWrite();

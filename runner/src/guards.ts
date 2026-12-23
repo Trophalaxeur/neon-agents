@@ -7,7 +7,7 @@ import type { Decision, Lot, Run } from './state.js';
 export type Verdict = 'allowed' | 'refused' | 'deferred';
 
 export interface GateDecision {
-  gate: 'admission' | 'answer' | 'publication' | 'effect' | 'breaker' | 'plan' | 'budget' | 'approval' | 'decision' | 'resume' | 'merge' | 'promotion';
+  gate: 'admission' | 'answer' | 'publication' | 'effect' | 'breaker' | 'plan' | 'budget' | 'approval' | 'decision' | 'change' | 'resume' | 'merge' | 'promotion';
   rule: string;
   verdict: Verdict;
   reason: string;
@@ -96,6 +96,18 @@ export function decisionGate(found: Decision | undefined, decisionId: string, op
     return decision('decision', 'decision-option', 'refused', 'The options of ' + decisionId + ' are: ' + found.options.join(', ') + '.', { target });
   }
   return decision('decision', 'decision-option', 'allowed', decisionId + ' is answered: ' + option + '.', { target });
+}
+
+/** Whether a story can still change: until its merge, whatever its run does meanwhile. */
+export function changeGate(run: Run | undefined, merged: boolean): GateDecision {
+  if (!run?.story || run.status === 'closed') {
+    return decision('change', 'open-story', 'refused', 'No story is in progress here. Ask for a change of merged work in a new issue.');
+  }
+  const target = 'story:' + run.story.key;
+  if (merged) {
+    return decision('change', 'not-merged', 'refused', 'Pull request #' + run.prNumber + ' is already merged. Ask for this change in a new issue.', { target });
+  }
+  return decision('change', 'open-story', 'allowed', run.story.key + ' is not merged yet.', { target });
 }
 
 /** Items only a human can do: `- [ ] 👤 …` in an issue. */

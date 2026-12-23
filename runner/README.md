@@ -147,7 +147,7 @@ and update listed story issues), `flood` (1,000 stories), `bad-ref`, `cycle`, `o
 State schema 4 adds the story fields of a run, the `decisions` table and the calibration setting. Older states migrate
 when the controller starts.
 
-**Commands.** All on the steering issue, by an authorised maintainer, unedited, on the first line of the comment. Neon puts
+**Commands.** On the steering issue, by an authorised maintainer, unedited, on the first line of the comment. Neon puts
 a 👀 on each command it read (within a minute, `pollMs`) and replies when it refuses one or when `main` moved. Anybody else
 gets neither: the refusal is only in the journal.
 
@@ -156,6 +156,7 @@ gets neither: the refusal is only in the journal.
 | `/neon execute <lot>@v<N>` | Approves the latest version of the lot, once. Its issues are read again: if one changed, the approval is refused and `v<N+1>` is posted with what changed. |
 | `/neon answer Q<n> <text>` | Answers a question; the same run goes on. |
 | `/neon answer D<n> keep\|simplify` | Decides on a change the proportionality review finds too large. The pull request is not merged before. |
+| `/neon change <text>` | Sends the story back to dev with this request, on the same pull request, until it is merged. Also read on the pull request and on the story issue. A run at work ends its pass first; a blocked one waits for `/neon resume`. Closes the open `D<n>` of the story: the new version is reviewed again. If the pull request is merged before the new version is ready, the story ends with what was merged and Neon says that the change is missing. |
 | `/neon resume` | Goes on with a blocked run. If only the pull request or an effect was wrong, the same run continues; otherwise a new run starts on a fresh base and knows why the last one stopped. During a pause it lifts the pause. |
 | `/neon calibration on\|off` | Who merges the verified stories: the maintainer (`on`) or Neon (`off`). Without it, the maintainer merges the first `calibration` stories (contract, default 3). |
 | `/neon promote <sha>` | Moves the base branch (`main`) forward to that exact commit of `neon/integration` (full SHA; the end-of-lot comment gives the command). Never forced: if `main` holds other commits, merge it into `neon/integration` first. |

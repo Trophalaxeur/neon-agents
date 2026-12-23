@@ -1,0 +1,38 @@
+id: m4-merged-while-changing
+title: The maintainer merges a pull request while its story is being changed; the lot goes on with what was merged, and Neon says what is missing
+covers: [P1, P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us2 red-change" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - comment: { issue: 5, author: maintainer, body: /neon change Round the average. }
+  - tick: 1
+  - merge: { pr: 5, squash: true }
+  - settle: true
+  - check:
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+      lots: { lot-pilote: { merged: [US1] } }
+      pulls: { "5": merged, "6": open }
+      # US1, its journal entry, US2: the new version of US1 never leaves the host.
+      counters: { pushes: 3, pullCreates: 2 }
+      gates: [{ issue: 1, rule: not-merged, verdict: refused }]
+      commented: { "1": ["before the new version of US1 was ready"] }
+      contents: { "neon/integration:.neon/journal/lot-pilote/v1-us1.md": "- Round the average.\n- The pull request was merged before the last change" }
+  # The new version fails its checks: the run is blocked when the former one is merged.
+  - comment: { issue: 6, author: maintainer, body: /neon change Round this one too. }
+  - settle: true
+  - check: { runs: { "1": { status: blocked } }, pulls: { "6": open } }
+  - merge: { pr: 6, squash: true }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  lots: { lot-pilote: { status: approved, merged: [US1, US2] } }
+  commented: { "1": ["before the new version of US2 was ready"] }
+  pulls: { "7": open }

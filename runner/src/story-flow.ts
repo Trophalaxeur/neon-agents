@@ -10,7 +10,7 @@ import {
 } from './graphs/story.js';
 import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError, integrationBranch, type Issue, type PullState } from './github.js';
 import {
-  approvalGate, decisionGate, mergeGate, openHumanItems, promotionGate, steeringGate, type GateDecision,
+  approvalGate, changeGate, decisionGate, mergeGate, openHumanItems, promotionGate, steeringGate, type GateDecision,
 } from './guards.js';
 import { amendLot, driftedStories, type RemoteStories } from './lot.js';
 import type { ProportionalityOutput, QaOutput } from './outputs.js';
@@ -18,7 +18,7 @@ import { reviewRules, rightsFor, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import type { Attempt, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
-  decisionBody, journalEntry, journalPath, lotDoneBody, lotLabel, reviewDecision, reviewOptions, storyBranch, storyMerge, storyPull,
+  changeReply, decisionBody, journalEntry, journalPath, lotDoneBody, lotLabel, mergedEarlyBody, reviewDecision, reviewOptions, storyBranch, storyMerge, storyPull,
 } from './story.js';
 
 export const storyProfile = 'story';
@@ -34,6 +34,11 @@ const pullRules = ['pr-closed', 'pr-head', 'merge-refused', 'merge-proof', 'inte
 
 /** A turn that cannot succeed (a check that never runs): the thread ends blocked, with the reason. */
 class TurnBlocked extends Error {}
+
+/** Sends the story back to the dev role once its pull request is open; requests that pile up are kept. */
+function withRework(run: Run, guidance: string): Run {
+  return { ...run, rework: (run.rework ? run.rework + '\n\n' : '') + guidance };
+}
 
 /** Writes the inbox item with its decision, in the transaction that applies the command. */
 type SaveItem = (item: InboxItem) => void;
@@ -62,10 +67,18 @@ export class StoryFlow extends GraphFlow {
       .filter((run) => run.story?.lot === lot.lot && run.story.version === lot.version);
   }
 
-  /** Answers given while the lot was prepared and in its earlier stories count for this one. */
+  /** Answers given while the lot was prepared and in its earlier stories count for this one, and so do its own changes. */
   protected override answers(run: Run) {
     const [first] = this.chain(this.requireRun(this.target(run).lot.runId));
-    return this.answered(this.ctx.state.listRunsForIssue(run.repoId, run.issueNumber).filter((item) => item.createdAt >= first!.createdAt));
+    const answered = this.answered(this.ctx.state.listRunsForIssue(run.repoId, run.issueNumber).filter((item) => item.createdAt >= first!.createdAt));
+    return answered.concat(this.changes(run).map((answer, index) => (
+      { questionId: 'C' + (index + 1), question: 'What must change in ' + run.story!.key + ', according to the maintainer who read it?', answer })));
+  }
+
+  /** What the maintainer asked to change in the story, oldest first, over all its runs. */
+  private changes(run: Run): string[] {
+    const runs = new Set(this.runsOf(this.target(run).lot).filter((item) => item.story!.key === run.story!.key).map((item) => item.runId));
+    return this.ctx.state.listInbox('accepted').flatMap((item) => item.change !== undefined && runs.has(item.runId!) ? [item.change] : []);
   }
 
   /** Stories whose merge is proven and journaled. */
@@ -83,8 +96,8 @@ export class StoryFlow extends GraphFlow {
   }
 
   /** Journals the verdict on a command; a refusal is also explained on the issue. */
-  private judge(item: InboxItem, name: string, decision: GateDecision, save: SaveItem, reply = true): void {
-    const run = this.ctx.state.findRun(item.repoId, item.issueNumber);
+  private judge(item: InboxItem, name: string, decision: GateDecision, save: SaveItem, reply = true,
+    run = this.ctx.state.findRun(item.repoId, item.issueNumber)): void {
     this.ctx.gate(decision, run?.status === 'closed' ? undefined : run, this.origin(item, name, decision.verdict));
     save({
       ...item, decision: decision.verdict === 'allowed' ? 'accepted' : decision.verdict === 'deferred' ? 'deferred_' + name : 'ignored', runId: run?.runId,
@@ -151,7 +164,37 @@ export class StoryFlow extends GraphFlow {
       state.answerDecision(found, item.commentId, item.createdAt, option);
       const run = this.requireRun(found.runId);
       this.ctx.event('decision.answered', run, { ...this.origin(item, 'decision', 'recorded'), data: { decisionId: found.decisionId, option } });
-      if (option === 'simplify' && run.status !== 'closed') state.saveRun({ ...run, rework: 'The maintainer asks for the smaller option. ' + found.text });
+      if (option === 'simplify' && run.status !== 'closed') state.saveRun(withRework(run, 'The maintainer asks for the smaller option. ' + found.text));
+    });
+  }
+
+  /**
+   * `/neon change <text>`, on the steering issue, the story issue or the pull request: the story goes back to the dev
+   * role and keeps its pull request. A run at work ends its pass first; a blocked one waits for `/neon resume`.
+   */
+  async change(project: Project, item: InboxItem, save: SaveItem): Promise<void> {
+    const { state, gh } = this.ctx;
+    const found = state.listRuns().find((run) => run.repoId === project.id && run.status !== 'closed' && run.story
+      && [run.issueNumber, run.story.issue, run.prNumber].includes(item.issueNumber));
+    const merged = found?.prNumber !== undefined && (await gh.pull(project, found.prNumber)).merged;
+    state.tx(() => {
+      const run = found && this.requireRun(found.runId);
+      const decision = changeGate(run, merged);
+      if (!run || decision.verdict !== 'allowed') {
+        this.judge(item, 'change', decision, save, true, run);
+        return;
+      }
+      this.judge({ ...item, receipt: { reply: changeReply(run) } }, 'change', decision, save, true, run);
+      const text = item.change!;
+      this.ctx.event('decision.recorded', run, { ...this.origin(item, 'change', 'recorded'), data: {
+        decision: 'change', reason: plainText(text, 500), story: run.story!.key, commentId: item.commentId,
+      } });
+      // The request answers what Neon was asking about the version it replaces; the next version is reviewed again.
+      for (const open of state.listDecisions(run.runId).filter(({ option }) => option === undefined)) {
+        state.answerDecision(open, item.commentId, item.createdAt, 'change');
+        this.ctx.event('decision.answered', run, { ...this.origin(item, open.decisionId, 'recorded'), data: { decisionId: open.decisionId, option: 'change' } });
+      }
+      state.saveRun(withRework(run, 'The maintainer read the change and asks for this: ' + text));
     });
   }
 
@@ -625,7 +668,8 @@ export class StoryFlow extends GraphFlow {
         state.saveRun(judged);
         this.ctx.gate(decision, judged, { stepId: 'merge', data: { pr: pull.number, sha: pull.headSha } });
         if (decision.rule === 'calibration') {
-          this.ctx.mail(judged, 'ready-' + pull.number, story.key + ' is ready to merge', story.key + ' · ' + story.title + '\nPull request #' + pull.number + ' into ' + integrationBranch + '.');
+          const changes = this.changes(run).length;
+          this.ctx.mail(judged, 'ready-' + pull.number + (changes ? '-' + changes : ''), story.key + ' is ready to merge', story.key + ' · ' + story.title + '\nPull request #' + pull.number + ' into ' + integrationBranch + '.');
         }
         if (decision.rule === 'human-item') {
           this.ctx.mail(judged, 'human-' + pull.number, story.key + ' waits for you', 'Neon merges pull request #' + pull.number + ' once the 👤 items of ' + story.key + ' and of the steering issue are ticked.');
@@ -679,7 +723,15 @@ export class StoryFlow extends GraphFlow {
     }
     let proven = run;
     if (run.mergeSha !== pull.mergeSha) {
+      const { publishedSha, verifiedSha } = run;
       proven = { ...run, stage: 'journal', mergeSha: pull.mergeSha, mergedBy: run.stage === 'merge' ? 'neon' : 'maintainer', updatedAt: this.ctx.now() };
+      // Merged while the story was sent back, or while its newer version was in the works.
+      if (run.rework) proven = { ...proven, mergedEarly: true };
+      if (publishedSha && pull.headSha === publishedSha && verifiedSha !== publishedSha) {
+        // Nothing is lost if the newer version only added the integration head.
+        const mergedEarly = !verifiedSha || !await work.contains(project, run.runId, verifiedSha, publishedSha);
+        proven = { ...proven, verifiedSha: publishedSha, ...(mergedEarly ? { mergedEarly } : {}) };
+      }
       state.tx(() => {
         state.saveRun(proven);
         this.ctx.gate({ gate: 'merge', rule: 'merge-proof', verdict: 'allowed', reason: 'The merge commit is on ' + integrationBranch + '.', target: 'branch:' + integrationBranch }, proven,
@@ -691,11 +743,12 @@ export class StoryFlow extends GraphFlow {
       path, content: this.journal(proven, lot, story), message: 'journal: ' + story.key + ' of ' + lotLabel(lot), at: proven.updatedAt,
     });
     // The next story may skip its baseline when nothing but journal entries separates this head from the checked commit.
-    const integrationProven = work.stats(run.runId, run.verifiedSha!, journalSha).every((change) => change.path.startsWith(journalDir));
+    const integrationProven = !proven.mergedEarly && work.stats(run.runId, proven.verifiedSha!, journalSha).every((change) => change.path.startsWith(journalDir));
     state.tx(() => {
       const closed: Run = { ...proven, status: 'closed', journalSha, integrationProven, updatedAt: this.ctx.now() };
       state.saveRun(closed);
       this.ctx.event('run.finished', closed, { data: { status: 'closed', reason: 'merged', pr: pull.number, mergeSha: pull.mergeSha, journalSha, integrationProven } });
+      if (closed.mergedEarly) this.ctx.effect(closed, 'merged-early', 'comment', { body: mergedEarlyBody(closed) });
       this.finishLot(project, closed, lot, journalSha);
     });
   }
@@ -714,9 +767,11 @@ export class StoryFlow extends GraphFlow {
     const { state } = this.ctx;
     const chain = [...this.chain(this.requireRun(lot.runId)), ...this.chain(run)];
     const outcomes = chain.flatMap(({ runId }) => state.listArtifacts(runId)).filter((item) => item.schema === outcomeSchema).map((item) => item.content as StoryOutcome);
+    const merged = outcomes.findLastIndex((item) => item.kind === 'candidate' && item.sha === run.verifiedSha);
     return journalEntry({
-      run, lot, story, candidates: outcomes.filter((item) => item.kind === 'candidate'),
+      run, lot, story, candidates: (merged < 0 ? outcomes : outcomes.slice(0, merged + 1)).filter((item) => item.kind === 'candidate'),
       questions: chain.flatMap(({ runId }) => state.listQuestions(runId)), decisions: chain.flatMap(({ runId }) => state.listDecisions(runId)),
+      changes: this.changes(run),
       hypotheses: chain.flatMap(({ runId }) => state.listEvents({ runId })).filter((event) => event.type === 'hypothesis.recorded'),
     });
   }

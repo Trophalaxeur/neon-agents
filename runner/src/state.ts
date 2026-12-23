@@ -30,7 +30,7 @@ export interface InboxItem {
   authorId: number
   createdAt: number
   decision: string
-  command?: 'start' | 'answer' | 'execute' | 'resume' | 'calibration' | 'promote'
+  command?: 'start' | 'answer' | 'execute' | 'resume' | 'calibration' | 'promote' | 'change'
   questionId?: string
   answer?: string
   /** `/neon execute <lot>@v<version>` */
@@ -38,6 +38,8 @@ export interface InboxItem {
   version?: number
   /** `/neon calibration on|off` */
   calibration?: 'on' | 'off'
+  /** `/neon change <text>` */
+  change?: string
   /** `/neon promote <commit>`; `promotedFrom` is the base head read just before the branch was moved. */
   commit?: string
   promotedFrom?: string
@@ -90,6 +92,8 @@ export interface Run {
   mergeVerdict?: string
   mergeRefusals?: number
   mergedBy?: 'neon' | 'maintainer'
+  /** The pull request was merged while a new version was being written: that version is dropped. */
+  mergedEarly?: boolean
   /** Proof of the merge: the commit on the integration branch, then the journal commit on top of it. */
   mergeSha?: string
   journalSha?: string

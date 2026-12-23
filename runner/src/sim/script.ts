@@ -80,7 +80,7 @@ export function scriptedTurn(prompt: string): ScriptedTurn {
 
 interface StoryBrief {
   story?: { key?: unknown; title?: unknown; issue?: unknown; text?: unknown };
-  answers?: { answer?: unknown }[];
+  answers?: { questionId?: unknown; answer?: unknown }[];
   feedback?: unknown[];
 }
 
@@ -107,16 +107,20 @@ function storyFiles(value: StoryBrief, result?: string): Record<string, string> 
 
 function storyTurn(value: StoryBrief): ScriptedTurn {
   const feedback = (value.feedback ?? []).map(String);
-  const files = storyFiles(value);
+  // What the maintainer asked to change ends up in a note, so that a scenario can read it on the branch.
+  const asked = (value.answers ?? []).filter((item) => /^C\d+$/.test(String(item.questionId))).map((item) => String(item.answer));
+  const files = { ...storyFiles(value), ...(asked.length ? { ['docs/' + String(value.story?.key).toLowerCase() + '.md']: asked.join('\n') + '\n' } : {}) };
   const done = { outcome: 'candidate' as const, message: 'Story implemented.', files };
   const smaller = feedback.some((item) => /smaller option/i.test(item));
   switch (storyDirective(value)) {
     case 'question':
       return (value.answers ?? []).length ? done : { outcome: 'needs_input', message: storyQuestion, files: {} };
     case 'red':
-      return { ...done, files: storyFiles(value, 'wrong') };
+      return asked.length ? done : { ...done, files: storyFiles(value, 'wrong') };
     case 'red-once':
       return feedback.length ? done : { ...done, files: storyFiles(value, 'wrong') };
+    case 'red-change':
+      return asked.length ? { ...done, files: storyFiles(value, 'wrong') } : done;
     case 'outside':
       return { ...done, files: { ...files, '.github/workflows/neon.yml': 'on: push\n' } };
     case 'leak':

@@ -1,0 +1,28 @@
+id: m4-merged-before-change
+title: A change noted on a blocked pull request that the maintainer then merges is reported missing, not dropped in silence
+covers: [P1]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: Shelf should show how much I read. }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - commit: { branch: neon/lot-pilote/v1-us1, path: docs/notes.md, content: "By hand.\n" }
+  - settle: true
+  - comment: { issue: 5, author: maintainer, body: /neon change Round the average. }
+  - settle: true
+  - check:
+      runs: { "1": { status: blocked } }
+      commented: { "5": ["Noted. US1 is blocked: reply `/neon resume` on #1"] }
+  - merge: { pr: 5, squash: true }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open } }
+  lots: { lot-pilote: { merged: [US1] } }
+  commented: { "1": ["The last change asked for is not in `neon/integration`"] }
+  contents: { "neon/integration:.neon/journal/lot-pilote/v1-us1.md": "merged before the last change asked for was ready" }
