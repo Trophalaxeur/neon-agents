@@ -55,8 +55,8 @@ export interface Review extends ProportionalityOutput {
 export type StoryOutcome =
   | { kind: 'candidate'; sha: string; cycles: number; checks: CheckResult[]; qa: QaVerdict[]; review?: Review }
   | { kind: 'needs_input'; question: string; cycles: number }
-  /** `baseRed`: the checks already failed on the base, and the story did not repair them. */
-  | { kind: 'blocked'; reason: string; cycles: number; baseRed?: boolean };
+  /** `baseRed`: the checks already failed on the base, and the story did not repair them. `failed`: the checks that stopped it. */
+  | { kind: 'blocked'; reason: string; cycles: number; baseRed?: boolean; failed?: { name: string; log: string }[] };
 
 export interface DevInput {
   brief: StoryBrief;
@@ -138,6 +138,7 @@ function synthesize(state: Story): Partial<Story> {
     return { outcome: {
       kind: 'blocked', cycles: cycle, ...(state.redBase ? { baseRed: true } : {}),
       reason: 'Blocking checks still fail after ' + brief.fixCycles + ' corrections: ' + failed.map((item) => item.name).join(', '),
+      failed: failed.map(({ name, log }) => ({ name, log })),
     } };
   }
   // QA stays advisory: its notes help the next attempt but never trigger a correction on their own.

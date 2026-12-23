@@ -17,6 +17,8 @@ steps:
       runs: { "1": { status: pr_open, prHeadVerified: true } }
       counters: { pushes: 2, pullCreates: 1 }
       contents: { "neon/lot-pilote/v1-us1:docs/guide.md": A guide. }
+      # What the story changed, without the guide that came from the branch.
+      commented: { "1": ["- **Why again**: `neon/integration` moved, so the checks ran on the change merged with it.\n- **Checks**: lint passed, test passed.\n- **Changed**: 3 files, `docs/notes.md`"] }
   - commit: { branch: neon/integration, path: docs/notes.md, content: "Notes of the maintainer.\n" }
   - settle: true
   - check:

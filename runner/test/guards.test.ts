@@ -24,13 +24,14 @@ test('lot commands are read on the first line only, and nothing else is one', ()
   assert.deepEqual(parseCommand('/neon resume'), { command: 'resume' });
   assert.deepEqual(parseCommand('/neon calibration off'), { command: 'calibration', calibration: 'off' });
   assert.deepEqual(parseCommand('/neon promote ' + head), { command: 'promote', commit: head });
+  assert.deepEqual(parseCommand('/neon promote lot-pilote@v1'), { command: 'promote', lot: 'lot-pilote', version: 1 });
   assert.deepEqual(parseCommand('/neon answer D3 keep'), { command: 'answer', questionId: 'D3', answer: 'keep' });
   assert.deepEqual(parseCommand('/neon change Round it.\r\n- to the page'), { command: 'change', change: 'Round it.\n- to the page' });
   assert.deepEqual(parseCommand('/neon change\nRound it.'), { command: 'change', change: 'Round it.' });
   assert.deepEqual(parseCommand('/neon answer Q1 ISO dates\nplease'), { command: 'answer', questionId: 'Q1', answer: 'ISO dates\nplease' });
   for (const body of ['/neon execute lot-pilote', '/neon execute lot-pilote@v0', '/neon execute Lot@v1', '/neon execute lot-pilote@v1 now',
     '> /neon execute lot-pilote@v1', ' /neon resume', 'Hi\n/neon resume', '/neon calibration', '/neon answer D3', '/neon answer D3 keep it',
-    '/neon promote', '/neon promote main', '/neon promote ' + head.slice(0, 12), '/neon promote ' + head + ' now', '/neon change', '/neon change \n ', '/neon changes all', '/neon change ' + 'x'.repeat(4001)]) {
+    '/neon promote', '/neon promote main', '/neon promote lot-pilote', '/neon promote lot-pilote@v1 now', '/neon promote ' + head.slice(0, 12), '/neon promote ' + head + ' now', '/neon change', '/neon change \n ', '/neon changes all', '/neon change ' + 'x'.repeat(4001)]) {
     assert.equal(parseCommand(body), undefined, body);
   }
 });
@@ -102,7 +103,7 @@ test('a story blocked by a red integration branch trips the breaker until Neon i
 });
 
 test('a promotion only moves the base forward, to a commit of the integration branch', () => {
-  const facts = { commit: head, baseRef: 'main', onIntegration: true, onBase: false, forward: true };
+  const facts = { name: '`lot-pilote@v1`', baseRef: 'main', onIntegration: true, onBase: false, forward: true };
   const judged = (change: Partial<typeof facts>) => {
     const gate = promotionGate({ ...facts, ...change });
     return [gate.rule, gate.verdict];

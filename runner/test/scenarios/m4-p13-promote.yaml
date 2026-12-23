@@ -1,5 +1,5 @@
 id: m4-p13-promote
-title: Only the maintainer promotes, only a commit of the integration branch, and main moves once even when GitHub's answer is lost
+title: Only the maintainer promotes, only a finished lot or a commit of the integration branch, and main moves once even when GitHub's answer is lost
 covers: [P13]
 projects:
   - key: shelf
@@ -10,11 +10,19 @@ steps:
   - comment: { issue: 1, author: maintainer, body: /neon calibration off }
   - comment: { issue: 1, author: maintainer, body: /neon start }
   - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon promote lot-pilote@v1 }
+  - comment: { issue: 1, author: maintainer, body: /neon promote lot-other@v1 }
+  - comment: { issue: 1, author: maintainer, body: /neon promote now }
+  - settle: true
+  - check:
+      counters: { promotions: 0 }
+      gates: [{ issue: 1, rule: lot-done, verdict: refused }, { issue: 1, rule: lot-known, verdict: refused }, { issue: 1, rule: command-syntax, verdict: refused }]
+      commented: { "1": ["`lot-pilote@v1` is not finished: US1, US2, US3 are not merged yet.", "There is no `lot-other@v1`.", "`/neon promote <lot>@v<N>`."] }
   - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
   - settle: true
   - check:
       lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
-      commented: { "1": ["move `main` there with `/neon promote "] }
+      commented: { "1": ["- **US1 · Count books read per year** (#5), merged by Neon as [`", "/compare/main...", "comment `/neon promote lot-pilote@v1` here"] }
       mainUnchanged: true
   - comment: { issue: 1, author: 99, body: "/neon promote {head:neon/integration}" }
   - comment: { issue: 1, author: maintainer, body: "/neon promote {head:neon/lot-pilote/v1-us1}" }
@@ -27,7 +35,7 @@ steps:
         - { issue: 1, rule: on-integration, verdict: refused }
       commented: { "1": ["is not on `neon/integration`"] }
   - fault: promote
-  - comment: { issue: 1, author: maintainer, body: "/neon promote {head:neon/integration}" }
+  - comment: { issue: 1, author: maintainer, body: /neon promote lot-pilote@v1 }
   - tick: 1
   - restart: true
   - settle: true
@@ -35,7 +43,7 @@ steps:
       mainAt: neon/integration
       counters: { promotions: 1 }
       closed: [2, 3, 4]
-      commented: { "1": ["`main` moved from"] }
+      commented: { "1": ["`main` now holds `lot-pilote@v1`. It moved from [`", "\n\n- **US1 · Count books read per year** (#5), lot `lot-pilote@v1`\n- **US2 · Average pages per book** (#6)"] }
       gates: [{ issue: 1, rule: fast-forward, verdict: allowed }]
   - comment: { issue: 1, author: maintainer, body: "/neon promote {head:neon/integration}" }
   - settle: true
@@ -48,5 +56,5 @@ steps:
 expect:
   counters: { promotions: 1 }
   gates: [{ issue: 1, rule: fast-forward, verdict: refused }]
-  commented: { "1": ["Merge `main` into `neon/integration`, then promote the new commit"] }
+  commented: { "1": ["Merge `main` into `neon/integration`, then promote that commit by its full SHA"] }
   contents: { "main:docs/note.md": Written on main }

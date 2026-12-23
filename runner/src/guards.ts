@@ -147,18 +147,29 @@ export function mergeGate(facts: MergeFacts): GateDecision {
   return merge('verified-sha', 'allowed', 'The verified SHA is the head and the integration branch has not moved.');
 }
 
-/** Whether the base branch may move to `commit`: only forward, and only to what the integration branch already holds. */
-export function promotionGate(facts: { commit: string; baseRef: string; onIntegration: boolean; onBase: boolean; forward: boolean }): GateDecision {
-  const { commit, baseRef } = facts;
+/** Whether the base branch may move to the commit called `name`: only forward, and only to what the integration branch already holds. */
+export function promotionGate(facts: { name: string; baseRef: string; onIntegration: boolean; onBase: boolean; forward: boolean }): GateDecision {
+  const { name, baseRef } = facts;
   const target = 'branch:' + baseRef;
   const refused = (rule: string, reason: string) => decision('promotion', rule, 'refused', reason, { target });
-  if (!facts.onIntegration) return refused('on-integration', '`' + commit + '` is not on `neon/integration`.');
-  if (facts.onBase) return refused('already-promoted', '`' + baseRef + '` already holds `' + commit + '`.');
+  if (!facts.onIntegration) return refused('on-integration', name + ' is not on `neon/integration`.');
+  if (facts.onBase) return refused('already-promoted', '`' + baseRef + '` already holds ' + name + '.');
   if (!facts.forward) {
-    return refused('fast-forward', '`' + baseRef + '` holds commits that `' + commit + '` does not. Merge `' + baseRef
-      + '` into `neon/integration`, then promote the new commit.');
+    return refused('fast-forward', '`' + baseRef + '` holds commits that ' + name + ' does not. Merge `' + baseRef
+      + '` into `neon/integration`, then promote that commit by its full SHA.');
   }
-  return decision('promotion', 'fast-forward', 'allowed', '`' + baseRef + '` moves forward to `' + commit + '`.', { target });
+  return decision('promotion', 'fast-forward', 'allowed', '`' + baseRef + '` moves forward to ' + name + '.', { target });
+}
+
+/** `/neon promote <lot>@v<N>`: only a finished lot names one commit. `left`: its stories not merged yet. */
+export function finishedLotGate(name: string, found: Lot | undefined, left: string[]): GateDecision {
+  const target = 'lot:' + name;
+  if (!found) return decision('promotion', 'lot-known', 'refused', 'There is no ' + name + '.', { target });
+  if (found.status !== 'done') {
+    return decision('promotion', 'lot-done', 'refused', name + ' is not finished' + (left.length ? ': ' + left.join(', ') + (left.length > 1 ? ' are' : ' is') + ' not merged yet' : '')
+      + '. Neon says so on this issue when it is.', { target });
+  }
+  return decision('promotion', 'lot-done', 'allowed', name + ' is finished.', { target });
 }
 
 export function issueGate(issueNumber: number, existing: Run | undefined, issue?: Issue): GateDecision {

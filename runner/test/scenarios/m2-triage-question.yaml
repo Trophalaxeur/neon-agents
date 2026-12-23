@@ -12,7 +12,7 @@ steps:
   - check:
       runs: { "1": { status: waiting_input, question: Q1 } }
       counters: { issueCreates: 0, commentPosts: 1 }
-      commented: { "1": ["Asked by **Josiane** (triage). Reply with `/neon answer Q1 <answer>`."] }
+      commented: { "1": ["Asked by **Josiane** (triage). Nothing goes on before your answer.\n\n**Next**: comment `/neon answer Q1 <answer>`."] }
   - comment: { issue: 1, author: maintainer, body: "/neon answer Q1 Every year, not only the current one." }
   - settle: true
 expect:

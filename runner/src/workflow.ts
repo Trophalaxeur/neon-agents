@@ -35,6 +35,9 @@ const maxQuestions = 3;
 const pollStaleAfter = 15 * minute;
 const receiptRefusals = [403, 404, 410, 422];
 
+const usage = 'Commands: `/neon start`, `/neon execute <lot>@v<N>`, `/neon change <text>`, `/neon answer Q<n> <text>`, `/neon answer D<n> <option>`, '
+  + '`/neon resume`, `/neon calibration on|off`, `/neon promote <lot>@v<N>`.';
+
 export function parseCommand(body: string) {
   if (body.length > 16_384) return undefined;
   const normalized = body.replaceAll('\r\n', '\n');
@@ -46,8 +49,8 @@ export function parseCommand(body: string) {
   if (calibration) return { command: 'calibration', calibration: calibration as 'on' | 'off' } as const;
   const promotion = /^\/neon promote ([0-9a-f]{40})$/.exec(command ?? '')?.[1];
   if (promotion) return { command: 'promote', commit: promotion } as const;
-  const approval = /^\/neon execute ([a-z][a-z0-9-]{0,39})@v([1-9]\d{0,5})$/.exec(command ?? '');
-  if (approval) return { command: 'execute', lot: approval[1]!, version: Number(approval[2]) } as const;
+  const named = /^\/neon (execute|promote) ([a-z][a-z0-9-]{0,39})@v([1-9]\d{0,5})$/.exec(command ?? '');
+  if (named) return { command: named[1] as 'execute' | 'promote', lot: named[2]!, version: Number(named[3]) } as const;
   const choice = /^\/neon answer (D[1-9]\d{0,7}) +([A-Za-z]{1,20})$/.exec(command ?? '');
   if (choice) return { command: 'answer', questionId: choice[1]!, answer: choice[2]! } as const;
   const change = /^\/neon change(?=\s)([\s\S]*)$/.exec(normalized)?.[1]?.trim();
@@ -78,11 +81,6 @@ function liftedBy(commentId: number): string {
 
 function oneLine(text: string, max: number): string {
   return redact(text).replace(/[\x00-\x1f\x7f]/g, ' ').replaceAll('@', '＠').trim().slice(0, max);
-}
-
-/** The words of the agents, as a list of their own between two lines of a comment. */
-function said(voices: string[]): string {
-  return voices.length ? '\n' + voices.join('\n') + '\n\n' : '';
 }
 
 function effectTarget(run: Run, type: string, payload: Record<string, unknown>): string {
@@ -175,7 +173,7 @@ export class Controller {
       event: (type, run, fields) => this.event(type, run, fields),
       gate: (decision, run, fields) => this.gate(decision, run, fields),
       effect: (run, actionKey, type, payload) => this.effect(run, actionKey, type, payload),
-      block: (run, reason, rule, voices) => this.block(run, reason, rule, voices),
+      block: (run, reason, rule, details) => this.block(run, reason, rule, details),
       mail: (run, key, subject, body) => this.mailEffect(run, key, subject, body),
       hypotheses: (run, attempt, hypotheses) => this.recordHypotheses(run, attempt, hypotheses),
       storageFailed: async (error) => {
@@ -423,7 +421,7 @@ export class Controller {
       const allowed = commandGate(project, cursor.activatedAt, comment, command !== undefined);
       if (!command || allowed.verdict !== 'allowed') {
         this.state.tx(() => {
-          this.state.addInbox({ ...item, ...(explainsRefusal(project, comment, allowed) ? { receipt: { reply: allowed.reason } } : {}) });
+          this.state.addInbox({ ...item, ...(explainsRefusal(project, comment, allowed) ? { receipt: { reply: allowed.reason + (allowed.rule === 'command-syntax' ? '\n' + usage : '') } } : {}) });
           this.gate(allowed, undefined, origin);
         });
         continue;
@@ -565,16 +563,23 @@ export class Controller {
     this.effect(run, 'mail-' + key, 'mail', { subject: redact(subject).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 150), body: redact(body).slice(0, 4000) + '\n\n' + link + '\n' });
   }
 
-  private block(run: Run, reason: string, rule?: string, voices: string[] = []): void {
+  private block(run: Run, reason: string, rule?: string, details: string[] = []): void {
     const blockedFrom = run.status === 'blocked' ? run.blockedFrom : { status: run.status, stage: run.stage };
     this.state.saveRun({ ...run, status: 'blocked', feedback: reason, blockedFrom, blockedBy: rule, updatedAt: this.now() });
     this.event('run.blocked', run, { stepId: run.stage, data: { reason, ...(rule ? { rule } : {}) } });
     // A resumed run can block again: each block has its own comment.
     let key = 'blocked';
     for (let count = 2; this.state.getEffect(run.runId, key); count++) key = 'blocked-' + count;
-    this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + '\n' + said(voices) + 'Run: `' + run.runId + '`.' });
+    this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + (details.length ? '\n\n' + details.join('\n') : '') + this.unblock(run, reason) });
     if (lotProfiles.has(run.profile)) this.mailEffect(run, key, (run.story ? run.story.key + ' of ' + run.story.lot : 'The preparation') + ' is blocked', reason);
     this.log('run_blocked', { runId: run.runId, reason });
+  }
+
+  /** How to go on after a block, unless its reason says so. */
+  private unblock(run: Run, reason: string): string {
+    if (!lotProfiles.has(run.profile) || reason.includes('/neon resume')) return '';
+    return '\n\n**Next**: ' + (run.story ? 'comment `/neon resume` to try again, from the current code. To say what to do differently, comment `/neon change <text>` first.'
+      : 'edit the issue if the request was not clear, then comment `/neon resume`.');
   }
 
   /** The open dev or verification attempt of the POC flow; graph threads and their agent calls are driven apart. */
@@ -685,10 +690,11 @@ export class Controller {
       const entry = { id, choice: oneLine(hypothesis.choice, 300), reason: oneLine(hypothesis.reason, 500),
         alternatives: hypothesis.alternatives.map((item) => oneLine(item, 200).replace(/\.$/, '')) };
       this.event('hypothesis.recorded', run, { stepId: attempt.stage, attemptId: attempt.attemptId, actor: 'role:dev', data: entry });
-      return '- ' + id + ' · ' + entry.choice + ' (' + entry.reason + ')' + (entry.alternatives.length ? ' Alternatives: ' + entry.alternatives.join('; ') + '.' : '');
+      return '- **' + id + '** · ' + entry.choice + '\n  - Why: ' + entry.reason + (entry.alternatives.length ? '\n  - Instead of: ' + entry.alternatives.join('; ') + '.' : '');
     });
     this.effect(run, 'hypotheses-' + attempt.attemptId, 'comment', {
-      body: this.story.speaker('dev') + ' made these assumptions; ' + (run.story ? 'if one is wrong, reply `/neon change <text>` with what to do instead' : 'reply on the issue if one is wrong') + '.\n' + lines.join('\n') + '\nRun: `' + run.runId + '`.',
+      body: this.story.speaker('dev') + ' made these choices, which the issue does not settle. ' + (run.story ? 'If one is wrong, comment `/neon change <text>` with what to do instead.' : 'Reply on the issue if one is wrong.')
+        + '\n\n' + lines.join('\n'),
     });
   }
 
@@ -921,7 +927,7 @@ export class Controller {
           if (run.story) {
             this.state.tx(() => {
               done(pull.number);
-              this.storyPullOpen(run, pull.number);
+              this.storyPullOpen(project, run, pull.number);
             });
             continue;
           }
@@ -1002,14 +1008,13 @@ export class Controller {
   }
 
   /** The merge gate takes over from here; a pull request closed meanwhile is its concern too. */
-  private storyPullOpen(run: Run, pr: number): void {
-    const { story } = this.story.target(run);
+  private storyPullOpen(project: Project, run: Run, pr: number): void {
     const opened: Run = { ...run, status: 'pr_open', prNumber: pr, pulls: run.prNumber === pr ? run.pulls : (run.pulls ?? 0) + 1, updatedAt: this.now() };
     this.state.saveRun(opened);
     this.event('run.waiting', opened, { data: { reason: 'merge', pr, sha: run.verifiedSha } });
     this.effect(opened, 'label-' + pr, 'label', { pr });
     this.effect(opened, 'evidence-' + run.verifiedSha!.slice(0, 12), 'evidence', {
-      body: story.key + ' · ' + story.title + ': the checks passed on `' + run.verifiedSha + '`, pull request #' + pr + '.\n' + said(this.story.voices(run)) + 'Run: `' + run.runId + '`.',
+      body: this.story.result(project, opened),
     });
     this.log('pr_reconciled', { runId: run.runId, pr, sha: run.verifiedSha });
   }

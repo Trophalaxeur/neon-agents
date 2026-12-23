@@ -17,4 +17,8 @@ expect:
   counters: { pushes: 1, pullCreates: 1 }
   pulls: { "5": open }
   commented:
-    "1": ["pull request #5.\n\n- **Gérard** (dev): Story implemented.\n- **Odette** (qa, advisory): concerns:\n  - No test covers an empty shelf.\n\nRun: "]
+    "1":
+      - "**US1 · Count books read per year**: the checks passed, pull request #5 is ready (commit [`"
+      - "- **Checks**: lint passed, test passed, after 1 correction.\n- **Changed**: 2 files, `src/us1.ts` (4 lines), `test/us1.test.mjs` (8 lines).\n"
+      - "- **Gérard** (dev): Story implemented.\n- **Odette** (qa, advisory): concerns:\n  - No test covers an empty shelf.\n\n**Next**: your turn."
+      - "You merge the first 3 stories yourself; this is number 1."

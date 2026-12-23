@@ -34,8 +34,8 @@ steps:
       pulls: { "5": open }
       counters: { pushes: 2, pullCreates: 1 }
       commented:
-        "5": ["US1 goes back to the dev agent with this change. Do not merge pull request #5"]
-        "1": ["US1 goes back to the dev agent with this change. Do not merge pull request #5"]
+        "5": ["US1 goes back to **Gérard** (dev) with this change. The checks and the quality review then run again, and Neon posts the result on #1. Do not merge pull request #5"]
+        "1": ["US1 goes back to **Gérard** (dev) with this change. The checks and the quality review then run again, and Neon posts the result on #1. Do not merge pull request #5", "- **You asked for**: Round the average. · Print years in descending order."]
       contents: { "neon/lot-pilote/v1-us1:docs/us1.md": "Round the average.\nPrint years in descending order." }
       mailed: [lot-pilote@v1 needs your approval, US1 is ready to merge, US1 is ready to merge]
   - merge: { pr: 5, squash: true }
@@ -70,5 +70,5 @@ expect:
   runs: { "1": { status: pr_open, prHeadVerified: true } }
   lots: { lot-pilote: { status: approved, merged: [US1, US2] } }
   counters: { pullCreates: 3, pushes: 7 }
-  commented: { "4": ["US3 goes back to the dev agent with this change once its current pass is over."] }
+  commented: { "4": ["US3 goes back to **Gérard** (dev) with this change once its current pass is over."] }
   contents: { "neon/lot-pilote/v1-us3:docs/us3.md": Align the columns. }

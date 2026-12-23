@@ -19,7 +19,7 @@ steps:
       lots: { lot-pilote: { status: approved, merged: [] } }
       counters: { pushes: 0, pullCreates: 0 }
       branches: { neon/lot-pilote/v1-us1: absent }
-      commented: { "1": ["Blocking checks still fail after 2 corrections: test", "- **Gérard** (dev): Story implemented.\n- **Odette** (qa, advisory): pass.\n\nRun: "] }
+      commented: { "1": ["Blocking checks still fail after 2 corrections: test", "- **Gérard** (dev): Story implemented.\n- **Odette** (qa, advisory): pass.\n\n<details><summary>End of the test log</summary>", "**Next**: comment `/neon resume` to try again"] }
       paused: false
   - comment: { issue: 1, author: maintainer, body: /neon resume }
   - settle: true

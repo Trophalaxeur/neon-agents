@@ -42,8 +42,8 @@ export interface FlowContext {
   event(type: EventType, run: Run | undefined, fields?: Partial<EventInput>): void;
   gate(decision: GateDecision, run: Run | undefined, fields?: Partial<EventInput>): void;
   effect(run: Run, actionKey: string, type: string, payload?: Record<string, unknown>): void;
-  /** `rule` names the cause, for the resume that follows; `voices` is what the agents say, for the comment only. */
-  block(run: Run, reason: string, rule?: string, voices?: string[]): void;
+  /** `rule` names the cause, for the resume that follows; `details` are lines for the comment only: what the agents say, logs. */
+  block(run: Run, reason: string, rule?: string, details?: string[]): void;
   /** A heads-up mail with a link to the issue, sent once per key. */
   mail(run: Run, key: string, subject: string, body: string): void;
   hypotheses(run: Run, attempt: Attempt, hypotheses: Hypothesis[]): void;
@@ -301,7 +301,7 @@ export abstract class GraphFlow {
     const opened = this.ctx.state.openQuestion(run.runId, question, this.ctx.now());
     this.ctx.event('run.waiting', run, { stepId: stage, data: { reason: 'question', questionId: opened.questionId, question } });
     this.ctx.effect(run, 'question-' + opened.questionId, 'question', {
-      id: opened.questionId, body: opened.questionId + ' · ' + question + '\n\nAsked by ' + this.speaker(stage) + '. Reply with `/neon answer ' + opened.questionId + ' <answer>`.',
+      id: opened.questionId, body: opened.questionId + ' · ' + question + '\n\nAsked by ' + this.speaker(stage) + '. Nothing goes on before your answer.\n\n**Next**: comment `/neon answer ' + opened.questionId + ' <answer>`.',
     });
     this.ctx.mail(run, opened.questionId, opened.questionId + ' needs your answer', question);
   }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { leakedSecrets } from '../src/sim/script.js';
+import { commitLink, failedChecks } from '../src/story.js';
 import { voiceLines, type Voice } from '../src/voices.js';
 
 const odette = (content: unknown): Voice => ({ persona: 'Odette', role: 'qa', schema: 'qa@1', content });
@@ -30,4 +31,19 @@ test('a silent agent is named, and one quoted by the question or the block is no
     { persona: 'Josiane', role: 'triage', schema: 'triage@1', content: { route: 'needs_input', reason: 'Scope.', refs: [], question: 'Which year?' } },
     { persona: 'Martine', role: 'planner', schema: 'planner@1', content: { outcome: 'blocked', message: 'No.', stories: [], justification: '' } },
   ]), []);
+});
+
+test('a failed check shows the end of its log, fenced and without a credential', () => {
+  const log = Array.from({ length: 50 }, (_, index) => 'line ' + (index + 1)).join('\n') + '\n```\n</details> @octocat ' + leakedSecrets + '\n';
+  const text = failedChecks([{ name: 'test', log }, { name: 'silent', log: ' \n' }]).join('\n');
+  assert.match(text, /<summary>End of the test log<\/summary>/);
+  assert.ok(text.includes('\nline 50\n') && !text.includes('line 22\n') && !text.includes('silent'));
+  assert.equal(text.match(/```/g)?.length, 2);
+  assert.equal(text.match(/<\/details>/g)?.length, 1);
+  assert.doesNotMatch(text, /NEON_SENTINEL|ghp_|sk-proj|ops@|@octocat/);
+});
+
+test('a commit is shown by seven digits and links to the whole one', () => {
+  const sha = 'e88dd7ad'.padEnd(40, '0');
+  assert.equal(commitLink('https://github.com/neon-sim/shelf', sha), '[`e88dd7a`](https://github.com/neon-sim/shelf/commit/' + sha + ')');
 });

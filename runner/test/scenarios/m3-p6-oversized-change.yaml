@@ -16,7 +16,7 @@ steps:
       runs: { "1": { status: pr_open } }
       lots: { lot-pilote: { merged: [US1] } }
       gates: [{ issue: 1, rule: decision-pending, verdict: deferred }]
-      commented: { "1": ["/neon answer D1 simplify"] }
+      commented: { "1": ["/neon answer D1 simplify", "**Next**: answer D1 above. Nothing is merged before that."] }
       mailed: [lot-pilote@v1 needs your approval, D1 needs your decision]
   - comment: { issue: 1, author: maintainer, body: /neon answer D1 maybe }
   - settle: true

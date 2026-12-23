@@ -151,6 +151,11 @@ when the controller starts.
 a 👀 on each command it read (within a minute, `pollMs`) and replies when it refuses one or when `main` moved. Anybody else
 gets neither: the refusal is only in the journal.
 
+**What a comment holds.** What happened, its details, then **Next**: what the maintainer can do. A story that is ready
+lists its checks, corrections, changed files and the changes asked for; a blocked one shows the end of the log of each
+failed check; the end of a lot links each merge, each journal entry and what `main` would receive. A commit is shown by
+seven digits, as a link. The run id is in the hidden marker at the end of the comment.
+
 **Who says what.** The comment that ends a step quotes every agent that took part in it, under its own name: the lot
 proposal (Josiane, Martine, Jean-Michel), "the checks passed" and a blocked story (Gérard, Odette, Jean-Michel). An agent
 that asks a question or lists assumptions signs that comment instead. Each speaks once per comment, by its last turn, in
@@ -164,7 +169,7 @@ the order they worked (`src/voices.ts`). Odette's review is advisory: her concer
 | `/neon change <text>` | Sends the story back to dev with this request, on the same pull request, until it is merged. Also read on the pull request and on the story issue. A run at work ends its pass first; a blocked one waits for `/neon resume`. Closes the open `D<n>` of the story: the new version is reviewed again. If the pull request is merged before the new version is ready, the story ends with what was merged and Neon says that the change is missing. |
 | `/neon resume` | Goes on with a blocked run. If only the pull request or an effect was wrong, the same run continues; otherwise a new run starts on a fresh base and knows why the last one stopped. During a pause it lifts the pause. |
 | `/neon calibration on\|off` | Who merges the verified stories: the maintainer (`on`) or Neon (`off`). Without it, the maintainer merges the first `calibration` stories (contract, default 3). |
-| `/neon promote <sha>` | Moves the base branch (`main`) forward to that exact commit of `neon/integration` (full SHA; the end-of-lot comment gives the command). Never forced: if `main` holds other commits, merge it into `neon/integration` first. |
+| `/neon promote <lot>@v<N>` | Moves the base branch (`main`) forward to the commit that ended this lot on `neon/integration`, once the lot is done. A full commit SHA of `neon/integration` works too. Never forced: if `main` holds other commits, merge it into `neon/integration` first, then promote that commit. |
 
 **One story.** One story of a lot runs at a time, in the order of its dependencies, on the head of `neon/integration`
 (created from the base branch by the first story). Its run lives on the steering issue; its branch is

@@ -99,6 +99,7 @@ test('fixCycles bounds the corrections, then the story is blocked with the faili
   const outcome = await runStory(graph, 'exhausted', briefFixture('run-exhausted'));
   assert.deepEqual(outcome, {
     kind: 'blocked', cycles: 3, reason: 'Blocking checks still fail after 2 corrections: tests',
+    failed: [{ name: 'tests', log: 'npm test failed: expected 3, got 2' }],
   });
   assert.equal(countStarts(log, 'dev:4'), 0);
 });

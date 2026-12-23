@@ -1,13 +1,24 @@
 // Stories of an approved lot, pure part: branch names and the texts Neon writes for one story (pull request,
 // squash commit, decision, journal entry). Issue and model texts are redacted and defused before they are quoted.
+import type { ChangeStat } from './candidate.js';
 import { integrationBranch, type MergeRequest, type PullDraft } from './github.js';
-import { line } from './lot.js';
+import { block, line } from './lot.js';
 import type { StoryOutcome } from './graphs/story.js';
 import type { Decision, Lot, LotStory, NeonEvent, Question, Run } from './state.js';
 
 /** `ordinal` counts the pull requests of the story: a second one never reuses the branch of the first. */
 export function storyBranch(lot: string, version: number, key: string, ordinal: number): string {
   return 'neon/' + lot + '/v' + version + '-' + key.toLowerCase() + (ordinal > 1 ? '-' + ordinal : '');
+}
+
+/** Web address of a repository, for the links in comments. */
+export function repoUrl(repo: { owner: string; name: string }): string {
+  return 'https://github.com/' + repo.owner + '/' + repo.name;
+}
+
+/** Nobody reads forty hexadecimal digits: a commit is shown by its first seven, as a link. */
+export function commitLink(url: string, sha: string): string {
+  return '[`' + sha.slice(0, 7) + '`](' + url + '/commit/' + sha + ')';
 }
 
 export function lotLabel(lot: Pick<Lot, 'lot' | 'version'>): string {
@@ -22,9 +33,8 @@ export function storyPull(run: Run, lot: Lot, story: LotStory): PullDraft {
     body: [
       'Story ' + story.key + ' of lot `' + lotLabel(lot) + '`: #' + story.issue + (story.issue === lot.steeringIssue ? '.' : ', steered by #' + lot.steeringIssue + '.'),
       ...(story.criteria.length ? ['', ...story.criteria.map((item) => '- ' + item)] : []),
-      '', 'The project checks passed on the head commit. Neon merges it, or waits for you during calibration.',
-      'To have something changed first, comment `/neon change <text>` here.',
-      '', 'Run: `' + run.runId + '`.',
+      '', 'The project checks passed on the head commit. What they checked, what changed and what each agent says about it is on #' + lot.steeringIssue + '.',
+      '', 'Neon merges it, or waits for you during calibration. To have something changed first, comment `/neon change <text>` here.',
     ].join('\n'),
   };
 }
@@ -54,12 +64,56 @@ export function decisionBody(decision: Decision): string {
   ].join('\n');
 }
 
-/** What the maintainer reads back after `/neon change`. */
-export function changeReply(run: Run): string {
+/** What the maintainer reads back after `/neon change`; `dev` names the agent who takes it. */
+export function changeReply(run: Run, dev: string): string {
   const { key } = run.story!;
   if (run.status === 'blocked') return 'Noted. ' + key + ' is blocked: reply `/neon resume` on #' + run.issueNumber + ' and it goes on with this change.';
-  return key + ' goes back to the dev agent with this change' + (run.prNumber
-    ? '. Do not merge pull request #' + run.prNumber + ' until Neon says that the checks passed again.' : ' once its current pass is over.');
+  return key + ' goes back to ' + dev + ' with this change' + (run.prNumber ? '.' : ' once its current pass is over.')
+    + ' The checks and the quality review then run again, and Neon posts the result on #' + run.issueNumber + '.'
+    + (run.prNumber ? ' Do not merge pull request #' + run.prNumber + ' before that.' : '');
+}
+
+/** What the graph outcome does not hold and the result comment tells; saved with it. */
+export interface StoryReport {
+  /** The story's own change, without what the integration branch brought. */
+  changed: ChangeStat[];
+  /** The integration branch moved: only the checks ran again, on the merged result. */
+  rechecked: boolean;
+  /** Stories the maintainer merges first, from the project contract. */
+  calibration: number;
+}
+
+const maxListedFiles = 12;
+
+/** The comment that says a story is ready: what was checked, what changed, what each agent says, what comes next. */
+export function resultBody(facts: {
+  run: Run; story: LotStory; url: string; outcome: Extract<StoryOutcome, { kind: 'candidate' }>; report?: StoryReport;
+  changes: string[]; voices: string[]; next: string;
+}): string {
+  const { run, story, url, outcome, report, changes, voices, next } = facts;
+  const corrections = Math.max(0, outcome.cycles - 1);
+  const changed = report?.changed ?? [];
+  const more = changed.length - maxListedFiles;
+  return [
+    '**' + story.key + ' · ' + line(story.title, 200) + '**: the checks passed, pull request #' + run.prNumber + ' is ready (commit ' + commitLink(url, run.verifiedSha!) + ').', '',
+    ...(report?.rechecked ? ['- **Why again**: `' + integrationBranch + '` moved, so the checks ran on the change merged with it.'] : []),
+    '- **Checks**: ' + outcome.checks.map((check) => line(check.name, 60) + ' ' + (check.passed ? 'passed' : 'failed') + (check.blocking ? '' : ' (not blocking)')).join(', ')
+      + (corrections ? ', after ' + corrections + (corrections > 1 ? ' corrections' : ' correction') : '') + '.',
+    ...(changed.length ? ['- **Changed**: ' + changed.length + (changed.length > 1 ? ' files' : ' file') + ', '
+      + changed.slice(0, maxListedFiles).map((item) => '`' + line(item.path, 200).replaceAll('`', "'") + '` (' + item.lines + (item.lines === 1 ? ' line)' : ' lines)')).join(', ')
+      + (more > 0 ? ' and ' + more + ' more' : '') + '.'] : []),
+    ...(changes.length ? ['- **You asked for**: ' + changes.map((text) => line(text, 300)).join(' · ')] : []),
+    ...voices, '',
+    '**Next**: ' + next,
+  ].join('\n');
+}
+
+/** The end of the log of each failed check, folded. */
+export function failedChecks(failed: { name: string; log: string }[]): string[] {
+  return failed.filter(({ log }) => log.trim()).flatMap(({ name, log }) => [
+    '', '<details><summary>End of the ' + line(name, 60) + ' log</summary>', '',
+    '```text', block(log.trim().split('\n').slice(-30).join('\n').slice(-3000), 3000).replaceAll('```', "'''"), '```', '', '</details>',
+  ]);
 }
 
 /** The maintainer merged the former version: what the dev agent was changing is not in it. */
@@ -115,14 +169,39 @@ export function journalEntry(record: StoryRecord): string {
   ].join('\n');
 }
 
+export function lotDoneSummary(lot: Lot): string {
+  return 'Lot `' + lotLabel(lot) + '` is done: ' + lot.stories.length + (lot.stories.length > 1 ? ' stories are' : ' story is') + ' merged into `' + integrationBranch + '`.';
+}
+
 /** `head` is the integration commit that holds the whole lot. */
-export function lotDoneBody(lot: Lot, runs: Run[], baseRef: string, head: string): string {
-  const pull = (story: LotStory) => runs.find((run) => run.story?.key === story.key && run.mergeSha)?.prNumber;
+export function lotDoneBody(lot: Lot, runs: Run[], url: string, baseRef: string, head: string): string {
+  const entry = (story: LotStory) => {
+    const run = runs.find((item) => item.story?.key === story.key && item.mergeSha);
+    return '- **' + story.key + ' · ' + line(story.title, 200) + '**' + (run
+      ? ' (#' + run.prNumber + '), merged by ' + (run.mergedBy === 'neon' ? 'Neon' : 'you') + ' as ' + commitLink(url, run.mergeSha!)
+        + '. [Journal](' + url + '/blob/' + head + '/' + journalPath(run) + '): checks, reviews, assumptions, your requests.' : '');
+  };
   return [
-    'Lot `' + lotLabel(lot) + '` is done: ' + lot.stories.length + (lot.stories.length > 1 ? ' stories are' : ' story is') + ' merged into `' + integrationBranch + '`.', '',
-    ...lot.stories.map((story) => '- ' + story.key + ' · ' + story.title + ' (#' + pull(story) + ')'), '',
+    lotDoneSummary(lot), '', ...lot.stories.map(entry), '',
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
-    'Once you have checked the result, move `' + baseRef + '` there with `/neon promote ' + head + '`.',
-    'Prepare the next lot with `/neon start`.',
+    '`' + baseRef + '` does not have it yet: [see what it would receive](' + url + '/compare/' + baseRef + '...' + head + ').', '',
+    '**Next**: comment `/neon promote ' + lotLabel(lot) + '` here to move `' + baseRef + '` to exactly this version. `/neon start` prepares the next lot.',
+  ].join('\n');
+}
+
+export interface PromotedStory {
+  key: string;
+  title: string;
+  pr?: number;
+  lot: string;
+}
+
+/** What `/neon promote` brought to the base branch. */
+export function promotedBody(facts: { url: string; baseRef: string; name: string; from: string; to: string; stories: PromotedStory[] }): string {
+  const { url, baseRef, name, from, to, stories } = facts;
+  return [
+    '`' + baseRef + '` now holds ' + name + '. It moved from ' + commitLink(url, from) + ' to ' + commitLink(url, to)
+      + ': [see everything it received](' + url + '/compare/' + from + '...' + to + ').',
+    ...(stories.length ? ['', ...stories.map((story) => '- **' + story.key + ' · ' + line(story.title, 200) + '** (#' + story.pr + '), lot `' + story.lot + '`')] : []),
   ].join('\n');
 }

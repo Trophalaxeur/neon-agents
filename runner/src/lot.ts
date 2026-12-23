@@ -294,12 +294,13 @@ export function amendLot(lot: Lot, identity: Pick<LotIdentity, 'version' | 'runI
   return { lot: withHash({ ...kept, ...identity, status: 'proposing', stories, delta }) };
 }
 
-/** Why a story is there and what it rests on, in one line of the preview; `told` when an agent says why below. */
+/** Why a story is there, what it rests on and what it is judged on; `told` when an agent says why below. */
 function storyReason(story: LotStory, told: boolean): string[] {
   const summary = line(story.summary, 400);
   const sources = story.refs.map((ref) => /^#\d+$/.test(ref) ? ref : '`' + ref.replaceAll('`', "'") + '`').join(', ');
   const parts = [told ? '' : summary.length < story.summary.length ? summary + '…' : summary, sources ? 'Sources: ' + sources + '.' : ''].filter(Boolean);
-  return parts.length ? ['- **' + story.key + '** · ' + parts.join(' ')] : [];
+  const criteria = story.criteria.map((item) => '  - ' + line(item, 500));
+  return parts.length || criteria.length ? ['- **' + story.key + '** · ' + (parts.join(' ') || 'Accepted when:'), ...criteria] : [];
 }
 
 /** `voices`: what the agents that prepared the lot say. The reason of a single story is the one of the triage. */
@@ -312,13 +313,13 @@ export function previewBody(lot: Lot, voices: string[] = []): string {
     ? lot.stories.length + ' stories: ' + count('create') + ' created, ' + count('update') + ' updated, ' + count('reuse') + ' reused.'
     : 'A single ' + lot.route + ' on this issue; no issue is created.';
   return [
-    'Neon proposes lot `' + lot.lot + '@v' + lot.version + '` (`' + lot.hash.slice(0, 12) + '`). ' + summary, '',
+    'Neon proposes lot `' + lot.lot + '@v' + lot.version + '`. ' + summary, '',
     '| Story | Issue | Title | Size | Depends on |', '|---|---|---|---|---|', ...rows, '',
     ...lot.stories.flatMap((story) => storyReason(story, lot.route !== 'prepare-backlog' && voices.length > 0)), '',
     ...(voices.length ? [...voices, ''] : []),
     ...(lot.delta?.length ? ['Changes since `v' + (lot.version - 1) + '`:', ...lot.delta.map((item) => '- ' + item), ''] : []),
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
-    'Approve it with `/neon execute ' + lot.lot + '@v' + lot.version + '`. Nothing starts before that.',
-    'Run: `' + lot.runId + '`.',
+    '**Next**: comment `/neon execute ' + lot.lot + '@v' + lot.version + '` here to approve it. Nothing starts before that. Each story then becomes one pull request into `neon/integration`, with the project checks and a quality review.',
+    'To change a story, edit its issue, then post the same command: Neon proposes the new version instead of starting.',
   ].join('\n');
 }
