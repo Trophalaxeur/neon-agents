@@ -3,7 +3,7 @@
 // restart adopts or retries them; quota, shutdown and repeated failures have one path each.
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import type { CandidateWork, ReadMaterial } from './candidate.js';
-import { sha, type ControlConfig, type Project } from './config.js';
+import { sha, steeringLot, type ControlConfig, type Project } from './config.js';
 import { GitHubTransportError, integrationBranch, type GitHubPort } from './github.js';
 import type { GateDecision } from './guards.js';
 import { parseOutput, type ReadOutputId } from './outputs.js';
@@ -144,7 +144,7 @@ export abstract class GraphFlow {
   protected abstract drive(project: Project, run: Run, thread: Attempt): Promise<void>;
 
   steering(project: Project, issueNumber: number): Project['steeringIssues'][number] | undefined {
-    return project.steeringIssues.find((item) => item.number === issueNumber);
+    return steeringLot(project, issueNumber);
   }
 
   /** Starts queued runs and resumes the interrupted ones: restart, provider hold, failed drive. */

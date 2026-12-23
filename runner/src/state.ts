@@ -1152,6 +1152,16 @@ export class State {
       .map(row => document<Lot>(row)!)
   }
 
+  /** Lots whose issues are taken: the latest proposals, and approved or done lots until the promotion closes their issues. */
+  lotsHoldingIssues(repoId: number): Lot[] {
+    return this.db.prepare(`
+      SELECT data FROM lots AS held
+      WHERE repo_id = ? AND (status IN ('approved', 'done') OR (status IN ('proposing', 'proposed')
+        AND version = (SELECT max(version) FROM lots WHERE repo_id = held.repo_id AND lot = held.lot)))
+      ORDER BY created_at, lot
+    `).all(repoId).map(row => document<Lot>(row)!)
+  }
+
   lotOfRun(runId: string): Lot | undefined {
     return document<Lot>(this.db.prepare(`
       SELECT data FROM lots WHERE run_id = ? ORDER BY version DESC LIMIT 1

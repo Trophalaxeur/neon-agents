@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { silentAlerts, type Alerts } from './alerts.js';
 import type { CandidateWork } from './candidate.js';
 import type { ControlConfig, Project } from './config.js';
-import { sha } from './config.js';
+import { followsIssue, sha, steeringLot, usesLots } from './config.js';
 import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError } from './github.js';
 import type { Comment, GitHubPort, PullDraft } from './github.js';
 import type { ProviderResult } from './providers/index.js';
@@ -137,12 +137,8 @@ const lotProfiles: ReadonlySet<string> = new Set([prepareProfile, storyProfile])
 
 function owns(project: Project, run: Run): boolean {
   return project.id === run.repoId && (lotProfiles.has(run.profile)
-    ? project.steeringIssues.some((item) => item.number === run.issueNumber)
+    ? steeringLot(project, run.issueNumber) !== undefined
     : project.issueNumbers.includes(run.issueNumber));
-}
-
-function watched(project: Project): number[] {
-  return [...project.issueNumbers, ...project.steeringIssues.map((item) => item.number)];
 }
 
 export class Controller {
@@ -162,11 +158,10 @@ export class Controller {
     private readonly alerts: Alerts = silentAlerts,
     options: ControllerOptions = {},
   ) {
-    const usesLots = cfg.projects.some((project) => project.steeringIssues.length > 0);
     let saver = options.saver;
     const context: FlowContext = {
       cfg, state, gh, worker, work, now, log,
-      roles: options.roles ?? (usesLots ? loadRoles() : new Map()),
+      roles: options.roles ?? (cfg.projects.some(usesLots) ? loadRoles() : new Map()),
       pause: options.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
       checkpointer: () => saver ??= new NodeSqliteSaver(join(dirname(cfg.statePath), 'graphs.sqlite3')),
       event: (type, run, fields) => this.event(type, run, fields),
@@ -231,7 +226,7 @@ export class Controller {
     let readable = true;
     for (const project of this.cfg.projects.filter((item) => !item.publish)) {
       readable = await this.githubGuard(async () => {
-        for (const issue of watched(project)) await this.gh.listIssueComments(project, issue);
+        await this.gh.listComments(project, new Date(this.now() - overlap).toISOString());
         this.log('github_read_only', { repoId: project.id });
       }) && readable;
     }
@@ -335,9 +330,8 @@ export class Controller {
   }
 
   private async backfill(project: Project): Promise<void> {
-    const comments: Comment[] = [];
-    for (const issue of watched(project)) comments.push(...await this.gh.listIssueComments(project, issue));
-    await this.ingest(project, comments);
+    const { activatedAt } = this.state.getCursor(project.id)!;
+    await this.ingest(project, await this.gh.listComments(project, new Date(activatedAt - overlap).toISOString()));
   }
 
   private async poll(project: Project): Promise<void> {
@@ -355,7 +349,7 @@ export class Controller {
   private async liftPause(project: Project): Promise<void> {
     const { changedAt } = this.state.getControl();
     const comments = await this.gh.listComments(project, new Date(changedAt).toISOString());
-    const request = comments.find((comment) => watched(project).includes(comment.issueNumber) && !this.state.getInbox(project.id, comment.id)
+    const request = comments.find((comment) => followsIssue(project, comment.issueNumber) && !this.state.getInbox(project.id, comment.id)
       && timing(comment) > changedAt && parseCommand(comment.body)?.command === 'resume' && commandGate(project, changedAt, comment, true).verdict === 'allowed');
     if (request) this.state.setPaused(false, this.now(), 'github:' + request.authorId, liftedBy(request.id), project.id);
   }
@@ -396,8 +390,7 @@ export class Controller {
 
   private async ingest(project: Project, comments: Comment[]): Promise<void> {
     const cursor = this.state.getCursor(project.id)!;
-    const issues = watched(project);
-    const sorted = comments.filter((item) => issues.includes(item.issueNumber))
+    const sorted = comments.filter((item) => followsIssue(project, item.issueNumber))
       .sort((a, b) => timing(a) - timing(b) || a.id - b.id);
 
     for (const comment of sorted) {
@@ -448,7 +441,7 @@ export class Controller {
       const existing = steering && latest?.status === 'closed' ? undefined : latest;
       const issue = existing ? undefined : await this.gh.issue(project, comment.issueNumber);
       const admission = steering
-        ? lotStartGate(comment.issueNumber, existing, this.state.listLots(project.id, 'approved').find((lot) => lot.lot === steering.lot), issue)
+        ? lotStartGate(comment.issueNumber, existing, this.state.lotsHoldingIssues(project.id), issue)
         : issueGate(comment.issueNumber, existing, issue);
       if (!issue || admission.verdict !== 'allowed') {
         this.state.tx(() => {

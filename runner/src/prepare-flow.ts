@@ -76,7 +76,9 @@ export class PrepareFlow extends GraphFlow {
     const steering = this.steering(project, run.issueNumber)!;
     const { stories, refs } = material.contract;
     const listed = stories.source === 'issues' ? await this.ctx.gh.listIssuesByLabel(project, stories.label) : [];
-    const issues = listed.filter((issue) => issue.state === 'open' && !issue.isPullRequest && issue.number !== run.issueNumber)
+    const taken = new Set(this.ctx.state.lotsHoldingIssues(project.id).filter((lot) => lot.steeringIssue !== run.issueNumber)
+      .flatMap((lot) => [lot.steeringIssue, ...lot.stories.map((story) => story.issue)]));
+    const issues = listed.filter((issue) => issue.state === 'open' && !issue.isPullRequest && issue.number !== run.issueNumber && !taken.has(issue.number))
       .slice(0, 30).map((issue) => ({ number: issue.number, title: issue.title.slice(0, 200), body: issue.body.slice(0, 1500), labels: issue.labels.slice(0, 10) }));
     return {
       runId: run.runId, lot: steering.lot, steering: { number: run.issueNumber, title: run.brief.title, body: run.brief.body },

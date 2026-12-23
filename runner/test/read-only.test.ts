@@ -25,12 +25,12 @@ test('a runner that only reads GitHub reports its health, and only a lasting fai
   const gh = new Proxy({}, {
     get: (_target, name) => async () => {
       calls.push(String(name));
-      if (failing) throw new GitHubTransportError('list issue comments', 404);
+      if (failing) throw new GitHubTransportError('list repository comments', 502);
       return [];
     },
   }) as GitHubPort;
   const cfg = {
-    statePath, projects: [{ id: 42, issueNumbers: [], steeringIssues: [{ number: 1, lot: 'lot-pilote' }], publish: false }],
+    statePath, projects: [{ id: 42, issueNumbers: [], steeringIssues: [], publish: false }],
   } as unknown as ControlConfig;
   const beats: string[] = [];
   const controller = new Controller(cfg, state, gh, () => assert.fail('no worker call expected'), {} as CandidateWork, () => undefined, () => now,
@@ -47,5 +47,5 @@ test('a runner that only reads GitHub reports its health, and only a lasting fai
   await controller.tick();
 
   assert.deepEqual(beats, ['up', 'up', 'down', 'up']);
-  assert.deepEqual([...new Set(calls)], ['listIssueComments']);
+  assert.deepEqual([...new Set(calls)], ['listComments']);
 });

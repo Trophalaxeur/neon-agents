@@ -99,8 +99,8 @@ on attempts and the `lots` table (one manifest per lot version). A version 2 sta
 
 | Field | Default | Meaning |
 |---|---|---|
-| `steeringIssues` | `[]` | `[{number, lot}]`: `/neon start` there prepares the lot; every lot command lives on that issue. |
-| `issueNumbers` | `[]` | POC issues (one issue, one documentation PR); a project needs these or steering issues. |
+| `steeringIssues` | `[]` | `[{number, lot}]`: names for the lots of some issues. Without one, issue 12 steers `lot-12`. |
+| `issueNumbers` | `[]` | POC issues (one issue, one documentation PR). A project that lists some only follows these and its `steeringIssues`. |
 | `profiles` | all | Allowed profiles: `prepare-backlog`, `fix`, `story`. |
 | `writePaths` | `["docs/"]` | Operator bound on writes, intersected with the repository contract. |
 | `budgets` | `3 / 10 / 3 / 1 / 2` | `issuesPerLot`, `issuesPer24h`, `targetsPerLot` (created plus updated), `prPerStory`, `fixCycles`. |
@@ -117,6 +117,11 @@ An agent never writes `.neon/`, `.github/` or a file a check names (`src/policy.
 and escalation, timeout) and `roles/personas.yml`. A project role adds guidance only; its version is recorded as
 `planner@1.1.0+project@1.1.0`. Every agent turn runs on a route chosen by rules (`src/routing.ts`: role default,
 project override, escalation on retries, operator defaults and allowlist), journaled as `route.selected`.
+
+**Steering issue.** Any open issue of a declared repository can steer a lot: `/neon start` there makes it one, and every
+command of that lot lives on it. Only the accounts of `actorIds` are obeyed, but the issue text becomes the brief of the
+agents: read an issue written by somebody else before starting it. An issue that is already a story of a lot is refused
+(rule `story-issue`), and the planner does not see the issues held by another lot.
 
 **Flow.** `/neon start` by the maintainer on a steering issue queues a run. The `prepare` graph (`src/graphs/prepare.ts`)
 runs triage (Josiane), the planner (Martine), pure plan gates (size, keys, dependencies, reuse, references at the pinned

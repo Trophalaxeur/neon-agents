@@ -55,8 +55,8 @@ test('lot commands need a steering issue, and a lot in progress holds the next o
   assert.equal(steeringGate(undefined).verdict, 'refused');
   assert.equal(steeringGate({ lot: 'lot-pilote' }).verdict, 'allowed');
   const issue = { number: 1, state: 'open', body: '', title: 'Statistics', isPullRequest: false, url: '' } as const;
-  assert.equal(lotStartGate(1, undefined, undefined, issue).verdict, 'allowed');
-  assert.deepEqual([lotStartGate(1, undefined, lot({ status: 'approved' }), issue)].map(({ rule, verdict }) => [rule, verdict]), [['lot-in-progress', 'refused']]);
+  assert.equal(lotStartGate(1, undefined, [], issue).verdict, 'allowed');
+  assert.deepEqual([lotStartGate(1, undefined, [lot({ status: 'approved' })], issue)].map(({ rule, verdict }) => [rule, verdict]), [['lot-in-progress', 'refused']]);
 });
 
 test('a decision takes one of its options, once, from a comment written after it', () => {

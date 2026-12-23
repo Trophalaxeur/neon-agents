@@ -49,9 +49,15 @@ export function steeringGate(steering: { lot: string } | undefined): GateDecisio
     : decision('admission', 'steering-issue', 'refused', 'This command only works on a steering issue.');
 }
 
-/** A steering issue prepares one lot after another; the next one waits for the approved one to end. */
-export function lotStartGate(issueNumber: number, active: Run | undefined, approved: Lot | undefined, issue?: Issue): GateDecision {
+/** An issue steers one lot after another; the next one waits for the approved one to end. A story of a lot steers none. */
+export function lotStartGate(issueNumber: number, active: Run | undefined, lots: Lot[], issue?: Issue): GateDecision {
   const target = 'issue:' + issueNumber;
+  const owner = lots.find((lot) => lot.steeringIssue !== issueNumber && lot.stories.some((story) => story.issue === issueNumber));
+  if (owner) {
+    return decision('admission', 'story-issue', 'refused',
+      'The issue is a story of lot ' + owner.lot + '@v' + owner.version + '; its commands go on #' + owner.steeringIssue + '.', { target });
+  }
+  const approved = lots.find((lot) => lot.steeringIssue === issueNumber && lot.status === 'approved');
   if (approved) {
     return decision('admission', 'lot-in-progress', 'refused', 'Lot ' + approved.lot + '@v' + approved.version + ' is approved and not finished.', { target });
   }

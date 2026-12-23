@@ -1,0 +1,36 @@
+id: m4-any-issue
+title: Any issue of a declared repository steers its own lot, for the maintainer only; an issue that is a story of a lot steers none
+covers: [P1, P3, P8b]
+projects:
+  - key: shelf
+    seed: shelf
+steps:
+  - issue: { title: Add reading statistics, body: Shelf should show how much I read. }
+  - issue: { title: Shelf list crashes, body: "`shelf list` crashes on an empty file.\n\nneon-sim: fix" }
+  - comment: { issue: 2, author: 666, body: /neon start }
+  - settle: true
+  - check:
+      noRun: [1, 2]
+      counters: { issueCreates: 0, commentPosts: 0 }
+      gates: [{ issue: 2, rule: maintainer-id, verdict: refused }]
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - comment: { issue: 2, author: maintainer, body: /neon start }
+  - settle: true
+  - check:
+      runs: { "1": { status: waiting_approval }, "2": { status: waiting_approval } }
+      lots: { lot-1: { stories: 3, status: proposed, issuesLinked: true }, lot-2: { stories: 1, status: proposed } }
+      counters: { issueCreates: 3 }
+  - comment: { issue: 3, author: maintainer, body: /neon start }
+  - comment: { issue: 2, author: maintainer, body: /neon execute lot-1@v1 }
+  - settle: true
+  - check:
+      noRun: [3]
+      gates:
+        - { issue: 3, rule: story-issue, verdict: refused }
+        - { issue: 2, rule: lot-known, verdict: refused }
+  - comment: { issue: 2, author: maintainer, body: /neon execute lot-2@v1 }
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval }, "2": { status: pr_open, prHeadVerified: true } }
+  lots: { lot-1: { status: proposed }, lot-2: { status: approved } }
+  counters: { issueCreates: 3, pushes: 1, pullCreates: 1 }

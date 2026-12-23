@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseControlConfig, projectSchema, repoContractV2Schema } from '../src/config.js'
+import { followsIssue, parseControlConfig, projectSchema, repoContractV2Schema, steeringLot } from '../src/config.js'
 import { parseOutput } from '../src/outputs.js'
 import { checkFiles, intersectPaths, mayWrite, reviewRules, rightsFor } from '../src/policy.js'
 import { buildPrompt, loadRoles, parseRole, resolveRole } from '../src/roles.js'
@@ -72,6 +72,17 @@ test('operator projects take lot defaults and keep steering issues apart from PO
   assert.ok(!projectSchema.safeParse(clash).success)
   const sameLot = { ...project, steeringIssues: [{ number: 40, lot: 'a' }, { number: 41, lot: 'a' }] }
   assert.ok(!projectSchema.safeParse(sameLot).success)
+  const borrowed = { ...project, steeringIssues: [{ number: 40, lot: 'lot-41' }] }
+  assert.ok(!projectSchema.safeParse(borrowed).success)
+})
+
+test('any issue steers its own lot, except beside POC issues where only the named ones do', () => {
+  const fields = { owner: 'o', name: 'n', id: 1, baseRef: 'main', policySha: 'a'.repeat(40), actorIds: [17], steeringIssues: [{ number: 40, lot: 'lot-pilote' }] }
+  const lots = projectSchema.parse(fields)
+  assert.deepEqual([40, 12].map((issue) => steeringLot(lots, issue)?.lot), ['lot-pilote', 'lot-12'])
+  const poc = projectSchema.parse({ ...fields, issueNumbers: [1] })
+  assert.deepEqual([40, 12].map((issue) => steeringLot(poc, issue)?.lot), ['lot-pilote', undefined])
+  assert.deepEqual([1, 40, 12].map((issue) => followsIssue(poc, issue)), [true, true, false])
 })
 
 test('built-in roles load with their persona and a project role only adds guidance', () => {

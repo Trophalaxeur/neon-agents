@@ -28,6 +28,10 @@ const budgetsSchema = z.strictObject({
   fixCycles: z.number().int().min(0).max(5).default(2),
 });
 
+function defaultLot(issueNumber: number): string {
+  return 'lot-' + issueNumber;
+}
+
 export const projectSchema = z.strictObject({
   owner: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/),
   name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/),
@@ -35,26 +39,26 @@ export const projectSchema = z.strictObject({
   baseRef: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9/_-]{0,127}$/)
     .refine((value) => !value.includes('//') && !value.endsWith('/')),
   policySha: sha,
-  /** POC flow: one issue, one documentation PR. Empty for a project driven only by steering issues. */
+  /** POC flow: one issue, one documentation PR. Empty for a project driven by lots, where any issue can steer one. */
   issueNumbers: z.array(positiveId).max(10).default([]),
   actorIds: z.array(positiveId).min(1).max(20),
   publish: z.boolean().default(false),
   quotaFixtureIssue: positiveId.optional(),
-  /** Issues that steer a lot: `/neon start` there prepares the lot, every lot command lives there. */
+  /** Names for the lots of some issues; without one, issue 12 steers `lot-12`. Beside POC issues, only these steer a lot. */
   steeringIssues: z.array(z.strictObject({ number: positiveId, lot: lotName })).max(10).default([]),
   profiles: z.array(profileName).min(1).default(['prepare-backlog', 'fix', 'story']),
   /** Operator bound on what Neon may write in this repository, intersected with the repository contract. */
   writePaths: z.array(repoPath).min(1).max(32).default(['docs/']),
   budgets: budgetsSchema.default(budgetsSchema.parse({})),
-}).refine((project) => project.issueNumbers.length + project.steeringIssues.length > 0,
-  'A project needs a POC issue or a steering issue')
-  .refine((project) => project.quotaFixtureIssue === undefined || project.issueNumbers.includes(project.quotaFixtureIssue),
+}).refine((project) => project.quotaFixtureIssue === undefined || project.issueNumbers.includes(project.quotaFixtureIssue),
   'The quota fixture must be an allowlisted issue')
   .refine((project) => project.steeringIssues.every((item) => !project.issueNumbers.includes(item.number)),
     'A steering issue cannot also be a POC issue')
   .refine((project) => new Set(project.steeringIssues.map((item) => item.number)).size === project.steeringIssues.length
     && new Set(project.steeringIssues.map((item) => item.lot)).size === project.steeringIssues.length,
-  'Steering issues and their lots must be unique');
+  'Steering issues and their lots must be unique')
+  .refine((project) => project.steeringIssues.every((item) => !/^lot-\d+$/.test(item.lot) || item.lot === defaultLot(item.number)),
+    'A lot named after an issue number belongs to that issue');
 
 // sim and hybrid both talk to the simulated GitHub; they differ by the worker image (scripted or real providers).
 const configSchema = z.strictObject({
@@ -153,6 +157,22 @@ export type RepoContractV2 = z.infer<typeof repoContractV2Schema>;
 export type Check = z.infer<typeof checkSchema>;
 export type RouteOverride = z.infer<typeof routeOverride>;
 export type ControlConfig = z.infer<typeof configSchema>;
+
+/** Whether lots drive the project: only a project that lists POC issues, and names no lot, has none. */
+export function usesLots(project: Project): boolean {
+  return project.issueNumbers.length === 0 || project.steeringIssues.length > 0;
+}
+
+/** The lot an issue steers: `/neon start` there prepares it, and all its commands live there. */
+export function steeringLot(project: Project, issueNumber: number): Project['steeringIssues'][number] | undefined {
+  const named = project.steeringIssues.find((item) => item.number === issueNumber);
+  return named ?? (project.issueNumbers.length === 0 ? { number: issueNumber, lot: defaultLot(issueNumber) } : undefined);
+}
+
+/** Whether Neon reads the commands posted on an issue. */
+export function followsIssue(project: Project, issueNumber: number): boolean {
+  return project.issueNumbers.includes(issueNumber) || steeringLot(project, issueNumber) !== undefined;
+}
 
 export function parseControlConfig(input: unknown): ControlConfig {
   return configSchema.parse(input);
