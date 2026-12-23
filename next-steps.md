@@ -23,8 +23,10 @@ the M3 acceptance. **When several lots run at the same time (M4).**
 
 ## Old worker images and releases stay on the VM
 
-Each deployed commit leaves a 1.2 GB image and a release folder: 14 GB of 30 used after M3. The Ansible role should keep the
-current and the previous one. **Before the disk passes 80 %.**
+Each deployed commit leaves about 1.3 GB: a release folder (0.1 GB), its image layers (0.1 GB) and, from the first container on,
+a full copy of the image (1.1 GB) that rootless podman writes for `--userns=keep-id`. `podman system df` does not count that
+copy: measure with `df`. Removing the image tag removes it too. Cleaned by hand on 2026-12-23 (69 % to 26 % of 30 GB, current
+version and the two before it kept). The Ansible role should do the same after each deployment. **Before the disk passes 80 %.**
 
 ## A story may weaken the tests that judge it
 
