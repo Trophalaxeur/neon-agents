@@ -52,6 +52,21 @@ a full copy of the image (1.1 GB) that rootless podman writes for `--userns=keep
 copy: measure with `df`. Removing the image tag removes it too. Cleaned by hand on 2026-12-23 (69 % to 26 % of 30 GB, current
 version and the two before it kept). The Ansible role should do the same after each deployment. **Before the disk passes 80 %.**
 
+## What only the maintainer can check is lost, or goes in circles
+
+Seen on 2026-12-24 (`docs/neon/acceptance-autonomous.md`, issue #31). Since the agents know their limits, the quality review reports
+as a concern what nobody here can check (an outside service, its price). Dev cannot correct it: two decisions, one blocked
+run, and a merge in the end. The last comment and the mail then say "done" without a word of it. Wanted: a separate list in the
+answers of `qa` and `dev`, "to check by hand", that never sends a story back, and that the last comment and the mail repeat
+with the steps to follow. **Before the next request that depends on an outside service.**
+
+## Try the change against the real service
+
+Offline tests play an outside service as the dev agent imagines it: in the same request all 34 passed, and the lookup failed on
+nine real titles of ten. Wanted: a check that may reach the hosts the maintainer lists in the contract, and only those, with no
+secret in its container; its result goes back to dev like a red check. Proof: play the request of issue #31 again. **With the
+networked `install` step, which opens the same door.**
+
 ## The assumptions are listed again after a correction
 
 Each dev turn lists its choices, and a comment is posted for each turn. When a review or a red check sends the story back, the
