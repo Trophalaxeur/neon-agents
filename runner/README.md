@@ -258,7 +258,8 @@ real turn; nothing goes to the state or to GitHub. It runs as the worker user, u
 the host with Neon: run it while Neon is idle. Options: `--case <id>[,<id>]`, `--repeat <n>`, `--parallel <1-4>`, `--model <name>`.
 A critical case is played three times by default. One JSON line per turn; exit code 1 when a turn is not as expected. Play them all
 after any change to `roles/user/ROLE.md` or to the model: one miss on a critical case keeps a project out of the autonomous mode.
-Last run: 2026-12-24, `user@1.1.0` on `gpt-6.3-astra`, 40 turns of 40 as expected (24 on critical cases), about 1.1 million tokens.
+Last run: 2026-12-24, `user@1.2.0` on `gpt-6.3-astra`, on the installed version: the 24 critical turns all left with a complete file, 15 of
+the 16 others as expected (`unused-file`: she kept a file nobody asked to delete), about 1.3 million tokens.
 
 An autonomous project is driven by lots only: `issueNumbers` must be empty. In simulation, scenarios set `autonomy` and
 `humanStops` per project, and the steering issue scripts the `user` role (`critical`, `reduce`, `insist`) and the planner
