@@ -1,0 +1,25 @@
+id: auto-checks-by-hand
+title: What no agent can check never holds a story of an autonomous project; the result, the journal, the last comment and the mail repeat it
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 unproven\nneon-sim: us3 unproven" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: closed } }
+  lots: { lot-1: { status: done, merged: [US1, US2, US3] } }
+  mainAt: neon/integration
+  # No decision was opened, and no story went back.
+  mailed: ["#1 is done, with 2 checks left to you"]
+  commented:
+    "1":
+      - "- **Bernard** (qa): pass:\n  - to check by hand: Open the page of the service: it must be free.\n\n**Next**: nothing to do."
+      - "**To check by hand**, because no agent can:\n- **US1**: Open the page of the service: it must be free.\n- **US3**: Open the page of the service: it must be free.\n\n`main` does not have it yet"
+      - "- **US3**: Open the page of the service: it must be free.\n\n**Next**: do the checks above, then try it."
+  contents:
+    "neon/integration:.neon/journal/lot-1/v1-us1.md": "## To check by hand\n\n- Open the page of the service: it must be free."

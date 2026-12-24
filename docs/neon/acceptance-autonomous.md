@@ -42,7 +42,11 @@ titles belong to several works there, and the code gives up unless there is exac
 gave up and one got a wrong count (16 pages for a novel). The example of the new documentation works. The 34 tests pass, since
 they play the service as Gérard imagined it. Entering the pages by hand still works.
 
-The last mail said "The request is done […] try it", and nothing of what nobody had tried. Tickets in `next-steps.md`.
+The last mail said "The request is done […] try it", and nothing of what nobody had tried. Changed the same day: Bernard lists apart
+what no agent can check, the story goes on, and the last comment and the mail repeat the list. Played again with the real agent on
+three real changes, two or three times each: this one passes with the checks to do by hand ("try five ordinary titles, four should
+work"), a change known to lose data is still refused, and a sound one passes with an empty list. Trying the real service without the
+maintainer stays a ticket in `next-steps.md`.
 
 ## Found on the way
 

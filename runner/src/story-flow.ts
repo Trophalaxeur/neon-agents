@@ -18,9 +18,9 @@ import { reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js
 import type { PrepareFlow } from './prepare-flow.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
-  changeReply, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, logEnd, lotDoneBody, lotDoneSummary, lotLabel, mergedEarlyBody,
+  changeReply, checksLeft, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, leftToCheck, logEnd, lotDoneBody, lotDoneMail, lotLabel, mergedEarlyBody,
   promotedBody, qualityDecision, repoUrl, requestDoneBody, resultBody, reviewDecision, storyBranch, storyMerge, storyPull,
-  type Delivery, type PromotedStory, type StoryReport,
+  type Delivery, type PromotedStory, type StoryRecord, type StoryReport,
 } from './story.js';
 
 export const storyProfile = 'story';
@@ -265,7 +265,17 @@ export class StoryFlow extends GraphFlow {
     const versions = this.prepare.lotsOf(lot.repoId, this.prepare.instruction(this.requireRun(lot.runId))).get(lot.lot)!.filter(({ version }) => version <= lot.version);
     const stories = new Map(versions.flatMap((version) => version.stories.map((story) => [story.key, story] as const)));
     const merged = versions.flatMap((version) => this.runsOf(version)).filter((run) => run.journalSha);
-    return [...stories.values()].map((story) => ({ story, run: merged.find((run) => run.story!.key === story.key) }));
+    return [...stories.values()].map((story) => {
+      const run = merged.find((run) => run.story!.key === story.key);
+      return { story, run, manual: run ? leftToCheck(this.candidates(run)) : [] };
+    });
+  }
+
+  /** The outcomes of a story that ended with a candidate, oldest first; the last one is about the merged SHA. */
+  private candidates(run: Run): StoryRecord['candidates'] {
+    const outcomes = this.chain(run).flatMap(({ runId }) => this.ctx.state.listArtifacts(runId)).filter((item) => item.schema === outcomeSchema).map((item) => item.content as StoryOutcome);
+    const merged = outcomes.findLastIndex((item) => item.kind === 'candidate' && item.sha === run.verifiedSha);
+    return (merged < 0 ? outcomes : outcomes.slice(0, merged + 1)).filter((item) => item.kind === 'candidate');
   }
 
   /** The run whose journal commit was announced when the lot ended: it holds the whole lot. */
@@ -403,9 +413,10 @@ export class StoryFlow extends GraphFlow {
   private finishRequest(project: Project, run: Run, lot: Lot, end: { followUp?: number; stopped?: string } = {}): void {
     const lots = [...this.prepare.lotsOf(project.id, this.prepare.instruction(run)).values()]
       .map((versions) => ({ name: versions.at(-1)!.lot, deliveries: this.deliveries(versions.at(-1)!) }));
+    const left = checksLeft(lots.flatMap(({ deliveries }) => deliveries));
     const body = requestDoneBody({ baseRef: project.baseRef, lots, later: lot.later, ...end });
     if (!lot.stories.some((story) => story.action === 'steering')) this.ctx.effect(run, 'request-done', 'comment', { body, closes: run.issueNumber, closedAs: 'completed' });
-    if (!end.followUp) this.ctx.mail(run, 'request-done', '#' + run.issueNumber + (end.stopped ? ' stops before the end of the request' : ' is done'), body);
+    if (!end.followUp) this.ctx.mail(run, 'request-done', '#' + run.issueNumber + (end.stopped ? ' stops before the end of the request' : ' is done') + left, body);
   }
 
   /** The end of a lot is announced: an autonomous project promotes it. Called in the transaction that confirms the comment. */
@@ -1007,16 +1018,14 @@ export class StoryFlow extends GraphFlow {
       return;
     }
     this.ctx.effect(run, 'lot-done', 'comment', { body: lotDoneBody(lot, deliveries, repoUrl(project), project.baseRef, head) });
-    this.ctx.mail(run, 'lot-done', lotLabel(lot) + ' is done', lotDoneSummary(lot, deliveries) + '\nMove `' + project.baseRef + '` there with `/neon promote ' + lotLabel(lot) + '` on the issue.');
+    this.ctx.mail(run, 'lot-done', lotLabel(lot) + ' is done' + checksLeft(deliveries), lotDoneMail(lot, deliveries, project.baseRef));
   }
 
   private journal(run: Run, lot: Lot, story: LotStory): string {
     const { state } = this.ctx;
     const chain = [...this.chain(this.requireRun(lot.runId)), ...this.chain(run)];
-    const outcomes = chain.flatMap(({ runId }) => state.listArtifacts(runId)).filter((item) => item.schema === outcomeSchema).map((item) => item.content as StoryOutcome);
-    const merged = outcomes.findLastIndex((item) => item.kind === 'candidate' && item.sha === run.verifiedSha);
     return journalEntry({
-      run, lot, story, candidates: (merged < 0 ? outcomes : outcomes.slice(0, merged + 1)).filter((item) => item.kind === 'candidate'),
+      run, lot, story, candidates: this.candidates(run),
       questions: chain.flatMap(({ runId }) => state.listQuestions(runId)), decisions: chain.flatMap(({ runId }) => state.listDecisions(runId)),
       changes: this.changes(run), alone: this.alone(run),
       hypotheses: chain.flatMap(({ runId }) => state.listEvents({ runId })).filter((event) => event.type === 'hypothesis.recorded'),

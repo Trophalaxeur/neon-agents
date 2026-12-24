@@ -37,10 +37,12 @@ function speech({ schema, content }: Voice): string[] | undefined {
       return [verdict + '. ' + reason];
     }
     case 'qa@1': {
-      const { verdict, notes } = content as QaOutput;
+      // A review recorded before the field existed has no `manual`.
+      const { verdict, notes, manual = [] } = content as QaOutput;
       const found = findings(notes);
       const more = found.length - maxFindings;
-      return [verdict + (found.length ? ':' : '.'), ...found.slice(0, maxFindings), ...(more > 0 ? [more + ' more in the trace of the run.'] : [])];
+      return [verdict + (found.length || manual.length ? ':' : '.'), ...found.slice(0, maxFindings), ...(more > 0 ? [more + ' more in the trace of the run.'] : []),
+        ...manual.map((item) => 'to check by hand: ' + item)];
     }
     case 'dev@1': {
       const { outcome, message } = content as { outcome: string; message: string };

@@ -15,6 +15,7 @@ test('each finding of the quality review is an entry of its own, and a long list
   assert.equal(lines.length, 12);
   assert.equal(lines.at(-1), '  - 2 more in the trace of the run.');
   assert.deepEqual(voiceLines([bernard({ verdict: 'pass', notes: '' })]), ['- **Bernard** (qa): pass.']);
+  assert.deepEqual(voiceLines([bernard({ verdict: 'pass', notes: '', manual: ['Open the page.'] })]), ['- **Bernard** (qa): pass:', '  - to check by hand: Open the page.']);
 });
 
 test('what an agent says cannot leak a credential, call somebody or break out of its entry', () => {

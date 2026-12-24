@@ -192,6 +192,10 @@ the order they worked (`src/voices.ts`).
    still says after that opens a `D<n>` for the maintainer, and so does a quality review that gave no usable answer three
    times in a row. A provider out of quota is not that case: the review waits for the reset.
 
+What no agent can check, such as the real answer of an outside service, is not a concern: QA lists it apart (`manual`), with the
+steps and what should be seen, and the story goes on. The list is in the result comment, the journal entry, the comment and the
+mail that end the lot or the request; the subject of that mail counts the checks left. Nothing waits for them.
+
 A green candidate is pushed and gets one pull request into `neon/integration`.
 
 **Merge.** Neon squash-merges when the pull request head is the verified SHA, the integration branch has not moved, both
@@ -217,7 +221,8 @@ that story; a closed steering issue holds its lot until it is reopened.
 
 In simulation, `neon-sim: us2 <directive>` in the steering issue scripts the dev role of one story: `question`, `red`,
 `red-once`, `outside`, `leak`, `assume`, `wide`, `oversized`, `shared`, `blocked`; and the quality review: `untested`
-(one concern, corrected), `unconvinced` (never satisfied), `contested` (also too large), `unreviewed` (no usable answer).
+(one concern, corrected), `unconvinced` (never satisfied), `contested` (also too large), `unreviewed` (no usable answer),
+`unproven` (passed, with a check left to the maintainer).
 `neon sim merge|close|edit|commit|fault` play the maintainer, other writers and lost answers.
 
 ## Autonomous projects
@@ -249,7 +254,7 @@ edited issue or a closed one in between wins, and Neon's own decision is dropped
   a GitHub write refused for good, a spent budget, a tripped circuit breaker;
 - a `- [ ] 👤` item to tick.
 
-Otherwise there is one mail, at the end: the request is done, dropped, or stopped at its limit. After a promotion the maintainer
+Otherwise there is one mail, at the end: the request is done, dropped, or stopped at its limit, with what is left to check by hand. After a promotion the maintainer
 had to do, by lot or by commit, Neon goes on with the request.
 
 **Tests nobody reads.** A change that rewrites or deletes lines of an existing test goes back to dev, unless the story or an answer

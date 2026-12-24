@@ -44,6 +44,8 @@ export const proportionalityOutput = z.strictObject({
 export const qaOutput = z.strictObject({
   verdict: z.enum(['pass', 'concerns']),
   notes: text(4000),
+  /** What nobody in the team can check: never a reason to send the story back, always repeated to the maintainer. */
+  manual: z.array(text(1000).min(1)).max(10).default([]),
 });
 
 /** Why a choice belongs to the maintainer; `none` lets the `user` role make it. */
@@ -117,7 +119,7 @@ export const outputJsonSchemas: Record<ReadOutputId, JsonSchema> = {
   'proportionality@1': strict({
     verdict: oneOf(['pass', 'simplify', 'needs_human']), criterion: str, alternative: str, reason: str,
   }),
-  'qa@1': strict({ verdict: oneOf(['pass', 'concerns']), notes: str }),
+  'qa@1': strict({ verdict: oneOf(['pass', 'concerns']), notes: str, manual: strings }),
   'user@1': strict({
     answer: str, guidance: str, reason: str, critical: oneOf(criticality),
     dossier: strict({

@@ -52,6 +52,8 @@ export interface QaVerdict {
   /** `not_run`: the review gave no usable answer, `notes` says why. */
   verdict: 'pass' | 'concerns' | 'not_run';
   notes: string;
+  /** What only the maintainer can check. */
+  manual?: string[];
 }
 
 export interface Review extends ProportionalityOutput {
@@ -77,7 +79,7 @@ export interface StoryPorts {
   dev(input: DevInput): Promise<DevResult>;
   /** `cycle` 0 is the baseline. */
   check(check: CheckSpec, sha: string, cycle: number): Promise<{ passed: boolean; log: string }>;
-  qa(sha: string, criteria: string[], cycle: number): Promise<Pick<QaVerdict, 'verdict' | 'notes'>>;
+  qa(sha: string, criteria: string[], cycle: number): Promise<Omit<QaVerdict, 'sha'>>;
   proportionality?(sha: string, cycle: number): Promise<ProportionalityOutput>;
 }
 
@@ -203,8 +205,8 @@ export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointS
       }] };
     }, policy)
     .addNode('qa', async (task: QaTask): Promise<Partial<Story>> => {
-      const { verdict, notes } = await ports.qa(task.sha, task.criteria, task.cycle);
-      return { qaVerdicts: [{ sha: task.sha, verdict, notes: notes.slice(0, logLimit) }] };
+      const { verdict, notes, manual } = await ports.qa(task.sha, task.criteria, task.cycle);
+      return { qaVerdicts: [{ sha: task.sha, verdict, notes: notes.slice(0, logLimit), ...(manual?.length ? { manual } : {}) }] };
     }, policy)
     .addNode('proportionality', async (task: ReviewTask): Promise<Partial<Story>> => {
       if (!ports.proportionality) throw new Error('No proportionality port');

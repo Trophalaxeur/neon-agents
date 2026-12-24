@@ -168,6 +168,11 @@ export interface StoryRecord {
   alone?: boolean;
 }
 
+/** What the last quality review of a story leaves to the maintainer: nobody in the team can check it. */
+export function leftToCheck(candidates: StoryRecord['candidates']): string[] {
+  return candidates.findLast((item) => item.qa.length)?.qa.at(-1)?.manual ?? [];
+}
+
 /** What a reader of the branch needs to understand the story later; the full trace stays on the Neon host. */
 export function journalEntry(record: StoryRecord): string {
   const { run, lot, story, candidates, questions, decisions, changes, hypotheses, alone } = record;
@@ -191,6 +196,7 @@ export function journalEntry(record: StoryRecord): string {
       ...(reviewed?.qaRework ? ['Sent back once: ' + sentBack(reviewed.qaRework)] : []),
       ...(qa ? [(qa.verdict === 'not_run' ? 'did not run' : qa.verdict) + (qa.notes ? ': ' + line(qa.notes, 1000) : '')] : []),
     ]),
+    ...section('To check by hand', leftToCheck(candidates).map((item) => line(item, 1000))),
     ...section('Proportionality review', review ? [review.verdict + ': ' + line(review.reason, 1000)] : []),
     ...section('Assumptions', hypotheses.map((event) => line(String(event.data.id) + ' · ' + String(event.data.choice) + ' (' + String(event.data.reason) + ')', 1000))),
     ...section('Answers', questions.filter((item) => item.answer !== undefined)
@@ -206,10 +212,30 @@ export function journalEntry(record: StoryRecord): string {
 export interface Delivery {
   story: LotStory;
   run?: Run;
+  /** What only the maintainer can check. */
+  manual: string[];
 }
 
 function delivered({ story, run }: Delivery): string {
   return '- **' + story.key + ' · ' + line(story.title, 200) + '**' + (run ? ' (#' + run.prNumber + ')' : ': dropped, #' + story.issue + ' is closed.');
+}
+
+function byHand(deliveries: Delivery[]): string[] {
+  const items = deliveries.flatMap(({ story, manual }) => manual.map((item) => '- **' + story.key + '**: ' + line(item, 1000)));
+  return items.length ? ['**To check by hand**, because no agent can:', ...items, ''] : [];
+}
+
+/** The mail that ends a request, or a lot of a supervised project, says it from its subject. */
+export function checksLeft(deliveries: Delivery[]): string {
+  const count = deliveries.reduce((total, { manual }) => total + manual.length, 0);
+  return count ? ', with ' + count + (count > 1 ? ' checks' : ' check') + ' left to you' : '';
+}
+
+export function lotDoneMail(lot: Lot, deliveries: Delivery[], baseRef: string): string {
+  return [
+    lotDoneSummary(lot, deliveries), '', ...byHand(deliveries),
+    'Move `' + baseRef + '` there with `/neon promote ' + lotLabel(lot) + '` on the issue.',
+  ].join('\n');
 }
 
 export function lotDoneSummary(lot: Lot, deliveries: Delivery[]): string {
@@ -224,6 +250,7 @@ export function lotDoneBody(lot: Lot, deliveries: Delivery[], url: string, baseR
       + '. [Journal](' + url + '/blob/' + head + '/' + journalPath(item.run) + '): checks, reviews, assumptions, ' + (alone ? 'requests.' : 'your requests.') : '');
   return [
     lotDoneSummary(lot, deliveries), '', ...deliveries.map(entry), '',
+    ...byHand(deliveries),
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
     '`' + baseRef + '` does not have it yet: [see what it would receive](' + url + '/compare/' + baseRef + '...' + head + ').', '',
     '**Next**: ' + (alone ? 'nothing to do. Neon moves `' + baseRef + '` to exactly this version.'
@@ -238,11 +265,13 @@ export function lotDoneBody(lot: Lot, deliveries: Delivery[], url: string, baseR
 export function requestDoneBody(facts: { baseRef: string; lots: { name: string; deliveries: Delivery[] }[]; later?: string; followUp?: number; stopped?: string }): string {
   const { baseRef, lots, later, followUp, stopped } = facts;
   if (followUp) return 'This lot is on `' + baseRef + '`. #' + followUp + ' goes on with what is left of the request: ' + later;
+  const checks = byHand(lots.flatMap(({ deliveries }) => deliveries));
   return [
     later ? 'Neon stops here. ' + stopped : 'The request is done: every story Neon planned for it is on `' + baseRef + '`, or listed as dropped.', '',
     ...lots.flatMap(({ name, deliveries }) => ['Lot `' + name + '`:', ...deliveries.map(delivered), '']),
+    ...checks,
     ...(later ? ['Still to do: ' + later, '', '**Next**: to go on, open an issue that asks for it and comment `/neon start` there.']
-      : ['**Next**: try it. To have something changed, open an issue and comment `/neon start` there.']),
+      : ['**Next**: ' + (checks.length ? 'do the checks above, then try it.' : 'try it.') + ' To have something changed, open an issue and comment `/neon start` there.']),
   ].join('\n');
 }
 

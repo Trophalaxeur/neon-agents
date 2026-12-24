@@ -289,6 +289,7 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
       if (directive === 'unreviewed') return { verdict: 'unsure', notes: '' };
       const heard = (value.changes ?? []).some((item) => (item as { path?: unknown }).path === emptyShelfTest)
         || (value as StoryBrief).answers?.some((item) => /^D\d+$/.test(String(item.questionId)));
+      if (directive === 'unproven') return { verdict: 'pass', notes: '', manual: ['Open the page of the service: it must be free.'] };
       return ['red-once', 'untested', 'unconvinced', 'contested'].includes(directive) && !heard
         ? { verdict: 'concerns', notes: 'No test covers an empty shelf.' } : { verdict: 'pass', notes: '' };
     }
