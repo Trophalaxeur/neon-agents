@@ -119,7 +119,8 @@ export function factsOf(history: History): Fact[] {
     return story ? story.key + ' (' + line(story.title, 200) + ')' : run?.profile === history.desk.profile ? 'the request' : 'the plan';
   };
   const add = (event: NeonEvent, kind: FactKind, who: string, text: string) => facts.push({
-    at: event.at, kind, who, text: block(text, 1500), ...(event.runId === undefined ? {} : { runId: event.runId }), events: [event.eventId],
+    // The whole list has to fit in one prompt, and a step only helps the story.
+    at: event.at, kind, who, text: block(text, kind === 'step' ? 600 : 1500), ...(event.runId === undefined ? {} : { runId: event.runId }), events: [event.eventId],
   });
 
   /** One finished turn of an agent, a check or the browser. */

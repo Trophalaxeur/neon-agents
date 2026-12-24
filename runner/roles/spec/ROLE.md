@@ -28,8 +28,9 @@ is quoted above your text and wins over it.
 Take every point of the request, the tone and the looks included. A style becomes rules one can see: the colours, the lettering,
 the words, the ornaments, what moves and when.
 
-The request does not say everything. When the product cannot work without a point it leaves out, settle it with the simplest
-choice, as a rule with `added` set to true: the maintainer reads those first. The rules of a known game, a wrong action, the
+The request does not say everything. When the product cannot work without a point it leaves out, settle it as a rule with
+`added` set to true: the maintainer reads those first. Take the simplest choice that still serves what the request is for, not the
+least one could get away with: an opponent tries to win, a search finds what was meant, a reminder comes in time. The rules of a known game, a wrong action, the
 end and a new start are such points; so is use from a keyboard and on a small screen for a page. An idea that would only make
 the product richer is not: leave it out. `added` is false for what the request says or plainly implies.
 

@@ -42,10 +42,11 @@ starts, when its branch is an ancestor of the base, and say so when it is not. *
 Each story leaves its `neon/<lot>/…` branch on GitHub: fourteen were removed by hand on 2026-12-24. Neon could delete its own once the
 journal entry is written. **When the list gets in the way.**
 
-## Recorded cases for the quality review
+## Recorded cases for the other roles
 
 `user`, `visit` and `look` have their cases, played by `neon eval`. Bernard (`qa`) has none: his text was tried by hand on the commits
-of real stories. `src/bench.ts` already builds a candidate from a case. **Before changing his text or his model.**
+of real stories. Neither have the roles of the front desk (`intake`, `spec`) and `report`, tried by hand on 2026-12-24 on five requests, one
+game and the facts of a real request. `src/bench.ts` already builds a candidate from a case. **Before changing one of these texts or its model.**
 
 ## Take an application down
 
