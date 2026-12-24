@@ -57,6 +57,12 @@ export function ownCommand(run: Run, by: NonNullable<InboxItem['by']>, commentId
   return { repoId: run.repoId, commentId, issueNumber: run.issueNumber, authorId: 0, createdAt, decision: 'ignored', by, runId: run.runId, ...command };
 }
 
+/** The stage behind a line of feedback, which starts with the name of a check or of a review. */
+function blamed(feedback: string): string[] {
+  const name = feedback.slice(0, feedback.indexOf(':'));
+  return ['qa', 'look', 'proportionality'].includes(name) ? [name] : ['check:' + name];
+}
+
 /** Writes the inbox item with its decision, in the transaction that applies the command. */
 type SaveItem = (item: InboxItem) => void;
 
@@ -279,6 +285,12 @@ export class StoryFlow extends GraphFlow {
     });
   }
 
+  /** What nobody in the team can check in what these lots delivered, by story. */
+  leftOf(lots: Lot[]): { story: string; items: string[] }[] {
+    const last = new Map(lots.map((lot) => [lot.lot, lot]));
+    return [...last.values()].flatMap((lot) => this.deliveries(lot)).flatMap(({ story, manual }) => manual.length ? [{ story: story.key + ' (' + story.title + ')', items: manual }] : []);
+  }
+
   /** The outcomes of a story that ended with a candidate, oldest first; the last one is about the merged SHA. */
   private candidates(run: Run): StoryRecord['candidates'] {
     const outcomes = this.chain(run).flatMap(({ runId }) => this.ctx.state.listArtifacts(runId)).filter((item) => item.schema === outcomeSchema).map((item) => item.content as StoryOutcome);
@@ -447,7 +459,7 @@ export class StoryFlow extends GraphFlow {
     if (notOnline(deployment) && !this.alone(run)) this.ctx.mail(run, 'online', '#' + run.issueNumber + ' is on the base branch' + notOnline(deployment), onlineLines(deployment).join('\n'));
   }
 
-  private deployment(run: Run): Deployment | undefined {
+  deployment(run: Run): Deployment | undefined {
     return this.ctx.state.listArtifacts(run.runId).find(({ schema }) => schema === deploymentArtifact)?.content as Deployment | undefined;
   }
 
@@ -499,7 +511,8 @@ export class StoryFlow extends GraphFlow {
     const body = requestDoneBody({ baseRef: project.baseRef, lots, later: lot.later, ...(deployment ? { deployment } : {}), ...end });
     if (!lot.stories.some((story) => story.action === 'steering')) this.ctx.effect(run, 'request-done', 'comment', { body, closes: run.issueNumber, closedAs: 'completed' });
     else if (deployment) this.announce(run, deployment);
-    if (!end.followUp) this.ctx.mail(run, 'request-done', '#' + run.issueNumber + (end.stopped ? ' stops before the end of the request' : ' is done') + notOnline(deployment) + left, body);
+    // A request of the front desk ends there, with a report and its own mail.
+    if (!end.followUp && !this.requireRun(this.prepare.instruction(run)).requestedBy) this.ctx.mail(run, 'request-done', '#' + run.issueNumber + (end.stopped ? ' stops before the end of the request' : ' is done') + notOnline(deployment) + left, body);
   }
 
   /** The end of a lot is announced: an autonomous project promotes it. Called in the transaction that confirms the comment. */
@@ -789,7 +802,8 @@ export class StoryFlow extends GraphFlow {
         const result = await this.roleTurn(project, run, thread, material, {
           name: 'dev', key: 'dev-' + cycle, facts: { size: story.size }, rounds: cycle - 1, resume: this.lastDevTurn(run, thread, cycle),
           input: { ...shared, writePaths: rights.write, neverWrite: rights.excluded, checks: contract.checks.map(({ name, run: command }) => ({ name, command })), ...(contract.app ? { app: contract.app } : {}), feedback },
-          inputs: [...inputs, ...answers.map((item) => ({ type: 'answer', ref: item.questionId })), ...(feedback.length ? [{ type: 'feedback', ref: feedback.length + ' items' }] : [])],
+          inputs: [...inputs, ...answers.map((item) => ({ type: 'answer', ref: item.questionId })), ...this.given(this.target(run).lot.runId, 'planner'),
+            ...(feedback.length ? [{ type: 'feedback', ref: feedback.length + ' items' }, ...this.given(run.runId, ...feedback.flatMap(blamed))] : [])],
         });
         if (result.kind === 'blocked') return result;
         const { message } = result.content as { message: string };
@@ -818,16 +832,16 @@ export class StoryFlow extends GraphFlow {
       },
       qa: async (sha, _criteria, cycle) => {
         const result = await this.roleTurn(project, run, thread, material, {
-          name: 'qa', key: 'qa-' + cycle, input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha }],
+          name: 'qa', key: 'qa-' + cycle, input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha, from: 'dev' }],
         });
         return result.kind === 'done' ? result.content as QaOutput : { verdict: 'not_run', notes: result.reason };
       },
       ...(contract.app ? { look: (sha: string, cycle: number) => this.look(project, run, thread, material, contract.app!, sha, cycle, {
-        input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha }],
+        input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha, from: 'dev' }],
       }) } : {}),
       proportionality: async (sha, cycle) => {
         const result = await this.roleTurn(project, run, thread, material, {
-          name: 'proportionality', key: 'proportionality-' + cycle, inputs: [...inputs, { type: 'candidate', ref: sha }],
+          name: 'proportionality', key: 'proportionality-' + cycle, inputs: [...inputs, { type: 'candidate', ref: sha, from: 'dev' }],
           input: { ...shared, candidate: sha, changes: changed(sha), rules: reviewRules(story, changed(sha)) },
         });
         return result.kind === 'done' ? result.content as ProportionalityOutput
@@ -852,7 +866,7 @@ export class StoryFlow extends GraphFlow {
       if (played.kind === 'blocked') return { verdict: 'not_run', notes: played.reason };
       const { report } = played.content as { report: PlayReport };
       const judged = await this.roleTurn(project, run, thread, material, {
-        ...call, name: 'look', key: 'look-' + key, input: { ...input, report }, inputs: [...call.inputs, { type: 'play', ref: played.attempt.attemptId }], pictures: played.attempt.attemptId,
+        ...call, name: 'look', key: 'look-' + key, input: { ...input, report }, inputs: [...call.inputs, { type: 'play', ref: played.attempt.attemptId, from: 'browser' }], pictures: played.attempt.attemptId,
       });
       if (judged.kind === 'blocked') return { verdict: 'not_run', notes: judged.reason };
       const { verdict, notes } = judged.content as LookOutput;

@@ -93,6 +93,8 @@ const expectationSchema = z.strictObject({
   })).default([]),
   /** Role → version recorded when its agent started (`planner@1.0.0+project@1.1.0` with a project role). */
   roleVersions: z.record(z.string().min(1), z.string().min(1)).default({}),
+  /** Role → those whose results its agent was given, over all its turns. */
+  givenBy: z.record(z.string().min(1), z.array(z.string().min(1))).default({}),
   paused: z.boolean().optional(),
   frozen: z.boolean().optional(),
   heartbeat: z.enum(['up', 'down']).optional(),
@@ -118,7 +120,9 @@ const stepSchema = z.union([
   z.strictObject({ editIssue: z.strictObject({
     issue: issueNumber, title: z.string().min(1).optional(), replace: z.strictObject({ from: z.string().min(1), to: z.string() }).optional(),
   }) }),
-  z.strictObject({ close: issueNumber }),
+  z.strictObject({ close: z.union([issueNumber, z.strictObject({ issue: issueNumber, project: projectKey })]) }),
+  /** The operator runs `neon admin note`. */
+  z.strictObject({ note: z.string().min(1) }),
   /** The maintainer gives the App the right to create repositories, or takes it back. */
   z.strictObject({ creation: z.enum(['allowed', 'refused']) }),
   /** Somebody creates a repository Neon knows nothing about. */
@@ -366,7 +370,10 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
         const body = primary.gh.snapshot().issues.find((item) => item.number === issue)?.body ?? '';
         if (replace && !body.includes(replace.from)) throw new Error('editIssue: #' + issue + ' does not contain ' + JSON.stringify(replace.from));
         primary.gh.editIssue(issue, { title, body: replace && body.replace(replace.from, replace.to) });
-      } else if ('close' in step) primary.gh.closeIssue(step.close);
+      } else if ('close' in step) {
+        if (typeof step.close === 'number') primary.gh.closeIssue(step.close);
+        else byKey(step.close.project).gh.closeIssue(step.close.issue);
+      } else if ('note' in step) state.appendEvent({ type: 'intervention.recorded', at: time, actor: 'operator', repoId: primary.repo.id, data: { reason: step.note } });
       else if ('reopen' in step) primary.gh.reopenIssue(step.reopen);
       else if ('commit' in step) primary.gh.commitFile(step.commit.branch, step.commit.path, step.commit.content);
       else if ('mergeBranch' in step) primary.gh.mergeBranch(step.mergeBranch.from, step.mergeBranch.into);
@@ -539,6 +546,10 @@ function check(expect: Expectation, context: CheckContext): string[] {
   for (const [role, version] of Object.entries(expect.roleVersions)) {
     const versions = new Set(started.filter((event) => event.data.role === role).map((event) => String(event.data.roleVersion)));
     if (versions.size !== 1 || !versions.has(version)) failures.push('role ' + role + ': versions [' + [...versions].join(', ') + '], expected ' + version);
+  }
+  for (const [role, givers] of Object.entries(expect.givenBy)) {
+    const actual = [...new Set(started.filter((event) => event.data.role === role).flatMap((event) => (event.data.inputs as { from?: string }[]).flatMap(({ from }) => from ?? [])))].sort();
+    if (actual.join() !== [...givers].sort().join()) failures.push('role ' + role + ': given results of [' + actual.join(', ') + '], expected [' + givers.join(', ') + ']');
   }
   if (expect.paused !== undefined && state.getControl().paused !== expect.paused) failures.push('paused: expected ' + expect.paused);
   if (expect.frozen !== undefined && context.frozen !== expect.frozen) failures.push('frozen: expected ' + expect.frozen);

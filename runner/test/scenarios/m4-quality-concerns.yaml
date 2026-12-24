@@ -45,6 +45,7 @@ steps:
 expect:
   lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
   counters: { pullCreates: 3, merges: 3 }
+  givenBy: { dev: [planner, qa] }
   contents:
     "neon/integration:.neon/journal/lot-pilote/v1-us1.md": "Sent back once: No test covers an empty shelf."
     "neon/integration:.neon/journal/lot-pilote/v1-us2.md": "→ fix"

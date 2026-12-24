@@ -184,6 +184,10 @@ interface RoleBrief {
   changes?: unknown[];
   /** Set when the first visits to the application proved nothing. */
   unclear?: unknown;
+  /** What the journal holds, for the `report` role. */
+  facts?: { id?: unknown; kind?: unknown; who?: unknown; text?: unknown }[];
+  /** Why the first answer of this step was refused. */
+  previousAnswerRefused?: unknown;
 }
 
 interface ScriptedStory {
@@ -281,6 +285,20 @@ function specTurn(brief: RoleBrief): Record<string, unknown> {
   };
 }
 
+/** The scripted storyteller: one entry per kind of fact. It forgets the failures at first for `forgetful`, always for `mute`. */
+function reportTurn(brief: RoleBrief): Record<string, unknown> {
+  const script = new Set([...String(brief.request?.body ?? '').matchAll(/^neon-sim: *([a-z-]+) *$/gm)].map((match) => match[1]!));
+  const forgets = script.has('mute') || (script.has('forgetful') && brief.previousAnswerRefused === undefined);
+  const told = (kind: string) => {
+    const facts = (brief.facts ?? []).filter((fact) => fact.kind === kind);
+    return facts.length ? [{ text: facts.map(({ who, text }) => String(who) + ' ' + String(text)).join(' '), facts: facts.map(({ id }) => id) }] : [];
+  };
+  return {
+    language: 'fr', title: 'Il était une fois : ' + String(brief.request?.title ?? ''), story: told('milestone'), choices: told('choice'),
+    failures: forgets ? [] : told('failure'), interventions: told('intervention'), left: told('left'),
+  };
+}
+
 /** The scripted customer: it lets everything through, unless the request says otherwise. */
 function userTurn(brief: RoleBrief): Record<string, unknown> {
   const script = new Set([...String(brief.request?.body ?? '').matchAll(/^neon-sim: *([a-z-]+) *$/gm)].map((match) => match[1]!));
@@ -355,6 +373,8 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
       return intakeTurn(value);
     case 'spec':
       return specTurn(value);
+    case 'report':
+      return reportTurn(value);
     case 'proportionality':
       if (value.candidate) {
         const directive = storyDirective(value as StoryBrief);

@@ -1,0 +1,24 @@
+id: desk-dropped-midway
+title: Closing the issue of a project while a pull request is open ends the request, and the report names what stays open
+frontDesk: {}
+steps:
+  - issue: { title: Medieval board, body: "A medieval board.\n\nneon-sim: command" }
+  - tick: 13
+  - check:
+      project: medieval-board
+      pulls: { 5: merged, 6: open }
+  - close: { issue: 1, project: medieval-board }
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed } }
+    closed: [1]
+    commented:
+      1:
+        - "### Ce qui reste à faire ou à vérifier"
+        - "leaves the pull request #6 of US2 (Average pages per book) open."
+        - What was added to the product stays on the branch neon/integration, and was not delivered.
+    mailed: ["Medieval board is dropped, with 1 point left to you"]
+  - project: medieval-board
+    pulls: { 6: open }
+    mainUnchanged: true

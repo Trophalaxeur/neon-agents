@@ -110,11 +110,15 @@ test('neon trace and neon admin work from the controller configuration', (t) => 
   neon('trace', 'show', run.runId, '--out', out);
   assert.equal(existsSync(out), true);
   const site = join(path, '..', 'site');
-  assert.deepEqual(JSON.parse(neon('trace', 'site', '--out', site)), { runs: 1 });
+  assert.deepEqual(JSON.parse(neon('trace', 'site', '--out', site)), { runs: 1, requests: 0 });
   const index = readFileSync(join(site, 'index.html'), 'utf8');
   assert.match(index, new RegExp('href="runs/' + run.runId + '.html"'));
   assert.match(index, /<td>shelf #42<\/td>.*maintainer-id/);
   assert.match(readFileSync(join(site, 'runs', run.runId + '.html'), 'utf8'), /href="..\/index.html"/);
+
+  neon('admin', 'note', '--reason', 'Claude freed the disk by hand.', '--repo', 'shelf', '--issue', '42');
+  const alone = spawnSync(process.execPath, [cli, 'admin', 'note', '--reason', 'x', '--issue', '42', '--config', config], { encoding: 'utf8' });
+  assert.match(alone.stderr, /--issue needs --repo/);
 
   assert.deepEqual(JSON.parse(neon('admin', 'pause', '--reason', 'maintenance')), { changed: true });
   assert.equal((JSON.parse(neon('admin', 'status')) as { control: { paused: boolean } }).control.paused, true);
@@ -129,6 +133,8 @@ test('neon trace and neon admin work from the controller configuration', (t) => 
   t.after(() => reader.close());
   assert.deepEqual(reader.listEvents({ runless: true }).filter((event) => event.type.startsWith('control.')).map((event) => [event.type, event.data.cause]),
     [['control.paused', undefined], ['control.resumed', undefined], ['control.resumed', 'freeze']]);
+  assert.deepEqual(reader.listEvents().filter(({ type }) => type === 'intervention.recorded').map(({ actor, repoId, issueNumber, data }) => ({ actor, repoId, issueNumber, data })),
+    [{ actor: 'operator', repoId: 4242, issueNumber: 42, data: { repo: 'shelf', reason: 'Claude freed the disk by hand.' } }]);
 });
 
 test('a preparation trace names the personas and waits for the lot approval', () => {

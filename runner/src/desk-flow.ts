@@ -188,7 +188,7 @@ export class DeskFlow extends GraphFlow {
     }
     if (kind === 'none') throw new Error('A new project without a kind passed the output schema');
     const specified = await this.roleTurn(desk, run, thread, material, {
-      name: 'spec', key: 'spec', input: { ...shared, project: { name, description, kind: kindGuide[kind] } }, inputs: [...inputs, { type: 'intake', ref: asked.attempt.attemptId }],
+      name: 'spec', key: 'spec', input: { ...shared, project: { name, description, kind: kindGuide[kind] } }, inputs: [...inputs, ...this.given(run.runId, 'intake')],
     });
     if (specified.kind === 'blocked') return this.record(desk, run.runId, thread, { kind: 'blocked', stage: 'spec', reason: specified.reason });
     this.record(desk, run.runId, thread, { kind: 'new', name, template: kind, description: plainText(description, 300), reason, spec: specified.content as SpecOutput });

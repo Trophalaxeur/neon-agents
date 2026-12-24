@@ -127,7 +127,7 @@ export function renderRunHtml(trace: RunTrace, options: { backHref?: string } = 
     + '<dt>Started</dt><dd class="mono">' + e(time(step.startedAt)) + '</dd>'
     + '<dt>Duration</dt><dd>' + e(duration(step.durationMs)) + '</dd>'
     + '<dt>Usage</dt><dd>' + e(step.usage) + '</dd>'
-    + '<dt>Inputs</dt><dd>' + (step.inputs.map((input) => e(input.type) + ' <code>' + e(input.ref) + '</code>').join(', ') || '—') + '</dd>'
+    + '<dt>Inputs</dt><dd>' + (step.inputs.map((input) => e(input.type) + ' <code>' + e(input.ref) + '</code>' + (input.from ? ' from ' + e(input.from) : '')).join(', ') || '—') + '</dd>'
     + '<dt>Artifacts</dt><dd>' + (step.artifacts.map((artifact) => '<div><code>' + e(artifact.schema) + '</code> <span class="muted mono">'
       + e(artifact.contentHash.slice(0, 12)) + '</span><br>' + e(artifact.summary) + '</div>').join('') || '—') + '</dd>'
     + '<dt>Decision</dt><dd>' + (step.decisions.map((decision) => '<b>' + e(decision.decision) + '</b>' + (decision.reason ? ': ' + e(decision.reason) : '')).join('<br>') || '—') + '</dd>'

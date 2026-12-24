@@ -112,6 +112,22 @@ export const specOutput = z.strictObject({
   open: z.array(text(600).min(1)).max(10),
 });
 
+/** The lists of a report; the story comes first. */
+export const reportSections = ['story', 'choices', 'failures', 'interventions', 'left'] as const;
+
+const told = z.array(z.strictObject({ text: text(2000).min(1), facts: z.array(z.string().regex(/^F[1-9]\d{0,3}$/)).min(1).max(60) })).max(40);
+
+/** What happened to a request, told for the person who asked; each entry names the facts it tells. */
+export const reportOutput = z.strictObject({
+  language: z.enum(['fr', 'en']),
+  title: text(150).min(1),
+  story: told.min(1),
+  choices: told,
+  failures: told,
+  interventions: told,
+  left: told,
+});
+
 export type TriageOutput = z.infer<typeof triageOutput>;
 export type StoryDraft = z.infer<typeof storyDraft>;
 export type PlannerOutput = z.infer<typeof plannerOutput>;
@@ -122,6 +138,8 @@ export type LookOutput = z.infer<typeof lookOutput>;
 export type UserOutput = z.infer<typeof userOutput>;
 export type IntakeOutput = z.infer<typeof intakeOutput>;
 export type SpecOutput = z.infer<typeof specOutput>;
+export type ReportOutput = z.infer<typeof reportOutput>;
+export type ReportSection = typeof reportSections[number];
 export type ProjectKind = typeof projectKinds[number];
 
 export const readOutputs = {
@@ -134,6 +152,7 @@ export const readOutputs = {
   'look@1': lookOutput,
   'intake@1': intakeOutput,
   'spec@1': specOutput,
+  'report@1': reportOutput,
 } as const;
 
 export type ReadOutputId = keyof typeof readOutputs;
@@ -189,6 +208,10 @@ export const outputJsonSchemas: Record<ReadOutputId, JsonSchema> = {
     title: str, summary: str,
     sections: { type: 'array', items: strict({ heading: str, rules: { type: 'array', items: strict({ text: str, added: { type: 'boolean' } }) } }) },
     examples: strings, outOfScope: strings, open: strings,
+  }),
+  'report@1': strict({
+    language: oneOf(['fr', 'en']), title: str,
+    ...Object.fromEntries(reportSections.map((name) => [name, { type: 'array', items: strict({ text: str, facts: strings }) }])),
   }),
 };
 

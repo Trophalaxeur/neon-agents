@@ -115,11 +115,18 @@ export interface Turn {
 
 export type TurnResult = { kind: 'done'; attempt: Attempt; content: unknown } | { kind: 'blocked'; reason: string };
 
+/** What a turn starts from. `from` is the role that made it: the prompt then holds the result of that attempt. */
+export interface TurnInput {
+  type: string;
+  ref: string;
+  from?: string;
+}
+
 export interface RoleCall {
   name: string;
   key: string;
   input: Record<string, unknown>;
-  inputs: { type: string; ref: string }[];
+  inputs: TurnInput[];
   facts?: Omit<RouteFacts, 'retries'>;
   /** Earlier rounds of the same work: they count as retries for the route. */
   rounds?: number;
@@ -309,6 +316,15 @@ export abstract class GraphFlow {
     return [...(run.resumedFrom ? this.chain(this.requireRun(run.resumedFrom)) : []), run];
   }
 
+  /** The last result of each of these stages of a run, as what a later turn is given; a stage that did not run gives nothing. */
+  protected given(runId: string, ...stages: string[]): TurnInput[] {
+    const artifacts = this.ctx.state.listArtifacts(runId);
+    return stages.flatMap((stage) => {
+      const artifact = artifacts.findLast((item) => item.stepId === stage && item.attemptId !== undefined);
+      return artifact ? [{ type: artifact.schema, ref: artifact.attemptId!, from: stage }] : [];
+    });
+  }
+
   /** What the maintainer already answered, oldest first: every agent turn gets it, so that nothing is asked twice. */
   answers(run: Run): { questionId: string; question: string; answer: string }[] {
     return this.answered(this.chain(run));
@@ -456,6 +472,8 @@ export abstract class GraphFlow {
     const role = resolveRole(this.ctx.roles, name, extension === undefined ? undefined : { text: extension, policySha: project.policySha });
     const output = role.header.output === 'dev@1' ? undefined : role.header.output satisfies ReadOutputId;
     const label = 'The ' + name + ' agent';
+    // Why the turn before this one was of no use; a restart forgets it, and the next turn just runs without.
+    let refused: string | undefined;
     return this.turn(run, thread, {
       key: call.key, stage: name, slot: role.header.access, actor: 'role:' + name, label, role: name, roleVersion: role.version,
       schema: role.header.output, accepted: output ? ['output'] : ['candidate', 'needs_input', 'blocked'],
@@ -465,7 +483,7 @@ export abstract class GraphFlow {
         if (until && until > this.ctx.now()) throw new ProviderHeld(route.provider, until);
         // A turn that failed may have broken its session: the retry starts a fresh one on the same checkout.
         const resumeId = !failures && call.resume?.provider === route.provider ? call.resume.sessionId : undefined;
-        const prompt = buildPrompt(role, call.input);
+        const prompt = buildPrompt(role, refused === undefined ? call.input : { ...call.input, previousAnswerRefused: refused });
         if (prompt.length > maxPrompt) return { blocked: 'The ' + name + ' brief exceeds the prompt limit (' + prompt.length + ' characters).' };
         return {
           provider: route.provider,
@@ -495,6 +513,7 @@ export abstract class GraphFlow {
         if (result.outcome !== 'output') return { outcome: result.outcome, data: message };
         const parsed = parseOutput(output, result.output);
         const error = parsed.ok ? call.refuse?.(parsed.value) : parsed.error;
+        refused = error;
         return parsed.ok && error === undefined ? { outcome: 'output', content: parsed.value } : { outcome: 'invalid_output', data: { error } };
       },
       ...(output ? {} : { recorded: (attempt: Attempt, content: unknown) =>

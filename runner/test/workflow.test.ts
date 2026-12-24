@@ -147,6 +147,7 @@ class FixtureWorker {
         return { ok: true, state: 'running' };
       case 'checkStart':
       case 'playStart':
+      case 'picture':
         throw new Error('The POC flow runs one verifier, no contract check');
       case 'candidate':
         assert.equal(this.active, undefined);

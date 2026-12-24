@@ -24,6 +24,7 @@ import { loadRoles, type Role } from './roles.js';
 import { frozenMarker, type Attempt, type Effect, type EventInput, type EventType, type InboxItem, type Provider, type Recovery, type Run, type State } from './state.js';
 import { ownCommand, StoryFlow, storyProfile } from './story-flow.js';
 import { storyPull } from './story.js';
+import { ReportFlow, reportProfile } from './report-flow.js';
 import { UserFlow } from './user-flow.js';
 import type { WorkerRequest, WorkerResponse } from './worker/index.js';
 
@@ -150,7 +151,7 @@ export interface ControllerOptions {
 }
 
 /** Runs driven by the lot flows on steering issues, and by the front desk; any other profile is the POC flow. */
-const lotProfiles: ReadonlySet<string> = new Set([deskProfile, prepareProfile, storyProfile]);
+const lotProfiles: ReadonlySet<string> = new Set([deskProfile, prepareProfile, storyProfile, reportProfile]);
 
 function owns(project: Project, run: Run): boolean {
   return project.id === run.repoId && (lotProfiles.has(run.profile)
@@ -165,6 +166,7 @@ export class Controller {
   private readonly story: StoryFlow;
   private readonly user: UserFlow;
   private readonly desk: DeskFlow;
+  private readonly report: ReportFlow;
   /**
    * Runs with a comment that went out during this pass. It may tell the maintainer what Neon does next: a whole pass,
    * with its poll, goes by before Neon does it.
@@ -207,6 +209,7 @@ export class Controller {
     this.story = new StoryFlow(context, this.prepare);
     this.user = new UserFlow(context, this.prepare, this.story);
     this.desk = new DeskFlow(context, this.prepare);
+    this.report = new ReportFlow(context, this.prepare, this.story);
   }
 
   private project(repoId: number): Project | undefined {
@@ -215,7 +218,7 @@ export class Controller {
 
   /** Resolves once the graph threads running in the background have recorded their outcome. */
   async settle(): Promise<void> {
-    await Promise.all([this.prepare.settle(), this.story.settle(), this.user.settle(), this.desk.settle()]);
+    await Promise.all([this.prepare.settle(), this.story.settle(), this.user.settle(), this.desk.settle(), this.report.settle()]);
   }
 
   private get frozenMarker(): string {
@@ -236,6 +239,7 @@ export class Controller {
   }
 
   private frozenInMemory = false;
+  private startRecorded = false;
   private lastPollAt?: number;
 
   private async freeze(error: Error & { errcode?: number; errstr?: string }): Promise<void> {
@@ -275,6 +279,8 @@ export class Controller {
     }
     if (!this.booted) {
       for (const project of projects) this.state.initRepo(project.id, this.now());
+      if (!this.startRecorded) this.event('control.started', undefined, { repoId: projects[0]!.id });
+      this.startRecorded = true;
       const reconciled = await this.worker({ op: 'reconcile' });
       if (!reconciled.ok) throw new Error('Worker reconciliation failed; releases remain disabled.');
       if (!control.paused) {
@@ -322,15 +328,21 @@ export class Controller {
     await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'GitHub poll stale since ' + new Date(lastPollAt).toISOString() : 'OK');
   }
 
-  /** The maintainer closes an issue to drop what is blocked there: the run ends and no longer counts for the breaker. */
+  /**
+   * The maintainer closes an issue to drop what is blocked or waiting there: the run ends and no longer counts for the
+   * breaker. A pull request that is not merged stays open, for them to close or to take over.
+   */
   private async dropClosed(project: Project): Promise<void> {
-    for (const run of this.state.listRuns(['blocked'])) {
+    for (const run of this.state.listRuns(['blocked', 'waiting_input', 'waiting_approval', 'pr_open'])) {
       if (!owns(project, run)) continue;
       const issues = await Promise.all([...new Set([run.issueNumber, run.story?.issue ?? run.issueNumber])].map((number) => this.gh.issue(project, number)));
       if (issues.every((issue) => issue.state === 'open')) continue;
+      const pull = run.prNumber === undefined ? undefined : await this.gh.pull(project, run.prNumber);
+      // Merged or closed meanwhile: what follows a pull request has its own rules.
+      if (run.status === 'pr_open' && pull?.state !== 'open') continue;
       this.state.tx(() => {
         this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
-        this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed' } });
+        this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed', ...(pull?.state === 'open' ? { openPull: pull.number } : {}) } });
       });
     }
   }
@@ -676,7 +688,7 @@ export class Controller {
   private mailEffect(run: Run, key: string, subject: string, body: string): void {
     const project = this.project(run.repoId)!;
     const link = 'https://github.com/' + project.owner + '/' + project.name + '/issues/' + run.issueNumber;
-    this.effect(run, 'mail-' + key, 'mail', { subject: redact(subject).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 150), body: redact(body).slice(0, 4000) + '\n\n' + link + '\n' });
+    this.effect(run, 'mail-' + key, 'mail', { subject: redact(subject).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 150), body: redact(body).slice(0, 12_000) + '\n\n' + link + '\n' });
   }
 
   private block(run: Run, reason: string, rule?: string, details: string[] = []): void {
@@ -880,6 +892,8 @@ export class Controller {
     await this.story.dispatch(project);
     this.user.dispatch(project);
     this.desk.dispatch(project);
+    this.report.dispatch(project);
+    await this.report.open(project);
     if (this.openPocAttempt()) return;
     const run = this.state.listRuns(['queued', 'waiting_quota']).find((entry) =>
       (!entry.nextAt || entry.nextAt <= this.now()) && !lotProfiles.has(entry.profile) && owns(project, entry),
@@ -1007,12 +1021,13 @@ export class Controller {
       });
       try {
         const permit = effect.payload.onClosed === true || (await this.gh.issue(project, run.issueNumber)).state === 'open';
-        if (!permit && pending && effect.type !== 'evidence') {
+        if (!permit && pending) {
           this.state.tx(() => {
             this.state.saveEffect({ ...effectInFlight, status: 'done' });
             this.gate({ gate: 'effect', rule: 'open-issue', verdict: 'refused', reason: 'The issue closed before the effect was sent.',
               target: effectTarget(run, effect.type, effect.payload) }, run, { data: { actionKey: effect.actionKey } });
-            if (run.status === 'closed') return;
+            // With a pull request open, `dropClosed` ends the run.
+            if (run.status === 'closed' || run.status === 'pr_open') return;
             this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
             this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed' } });
           });

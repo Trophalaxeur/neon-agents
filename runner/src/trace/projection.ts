@@ -9,12 +9,12 @@ export const traceSchemaVersion = 1;
 export const personas: Record<string, string> = {
   dev: 'Gérard', verifier: 'Banc d’essai', controller: 'Marcel', maintainer: 'Patron',
   triage: 'Monique', planner: 'Martine', proportionality: 'JeanMichel', qa: 'Bernard', user: 'Ginette', visit: 'Ginette', look: 'Ginette',
-  intake: 'Monique', spec: 'Josiane',
-  'prepare-graph': 'Marcel', 'story-graph': 'Marcel', 'user-graph': 'Marcel', 'desk-graph': 'Marcel',
+  intake: 'Monique', spec: 'Josiane', report: 'Martine',
+  'prepare-graph': 'Marcel', 'story-graph': 'Marcel', 'user-graph': 'Marcel', 'desk-graph': 'Marcel', 'report-graph': 'Marcel',
 };
 const plannedSteps: Record<string, string[]> = {
   'poc-docs': ['dev', 'verify', 'publish'], prepare: ['prepare', 'triage', 'planner'], story: ['dev', 'publish', 'merge'],
-  desk: ['desk', 'intake'],
+  desk: ['desk', 'intake'], report: ['report'],
 };
 
 export interface Segment {
@@ -42,7 +42,8 @@ export interface StepCard {
   model?: string;
   effort?: string;
   routeRule?: string;
-  inputs: { type: string; ref: string }[];
+  /** `from`: the role whose result it is. */
+  inputs: { type: string; ref: string; from?: string }[];
   startedAt: number;
   endedAt?: number;
   durationMs?: number;

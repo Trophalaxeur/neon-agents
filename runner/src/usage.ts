@@ -16,6 +16,7 @@ interface Turn extends Tokens {
   at: number;
   role: string;
   request: string;
+  runId?: string;
 }
 
 /** The longest quota window of the subscription, as the provider reported it after a turn. */
@@ -52,7 +53,7 @@ function clock(at: number): string {
   return two(date.getHours()) + ':' + two(date.getMinutes());
 }
 
-function count(value: number): string {
+export function count(value: number): string {
   return String(value).replace(/\B(?=(?:\d{3})+$)/g, ' ');
 }
 
@@ -84,7 +85,7 @@ function turnsOf(state: State, names: ReadonlyMap<number, string>): { turns: Tur
       ? { input: now.input - before.input, cached: now.cached - before.cached, output: now.output - before.output } : now;
     const issue = event.repoId + '#' + event.issueNumber;
     turns.push({
-      at: event.at, role: attempt?.stage ?? event.stepId ?? 'unknown', turns: 1,
+      at: event.at, role: attempt?.stage ?? event.stepId ?? 'unknown', turns: 1, runId: event.runId,
       request: (names.get(event.repoId) ?? 'repository ' + event.repoId) + ' #' + event.issueNumber + ' ' + (titles.get(issue) ?? ''),
       fresh: Math.max(0, gained.input - gained.cached), cached: gained.cached, written: gained.output,
     });
@@ -101,6 +102,12 @@ function table(turns: Turn[], name: (turn: Turn) => string): string[] {
   for (const turn of turns) rows.set(name(turn), add(rows.get(name(turn)) ?? none(), turn));
   return [...rows].sort(([, a], [, b]) => total(b) - total(a))
     .map(([label, sum]) => '- ' + label.trim() + ': ' + count(total(sum)) + ' tokens, ' + sum.turns + (sum.turns > 1 ? ' turns' : ' turn'));
+}
+
+/** What the agents used in some runs, all kinds of tokens together. */
+export function usageOf(state: State, runIds: ReadonlySet<string>): { turns: number; tokens: number } {
+  const sum = turnsOf(state, new Map()).turns.filter(({ runId }) => runId !== undefined && runIds.has(runId)).reduce(add, none());
+  return { turns: sum.turns, tokens: total(sum) };
 }
 
 /** The mail about the day `at` falls in: what Neon used, for which request, by which agent, beside the days before. */

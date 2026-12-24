@@ -1,5 +1,5 @@
 id: desk-new-project
-title: One request at the front desk becomes a private repository, a specification and a delivered lot, with nobody in between
+title: One request at the front desk becomes a private repository, a specification, a delivered lot and a told report, with nobody in between
 frontDesk: {}
 testEnvironment: [online]
 steps:
@@ -8,20 +8,28 @@ steps:
   - check:
       runs: { 1: { status: publishing } }
       noRun: [2]
+      events:
+        1: [run.admitted, step.started, decision.recorded, effect.intent]
   - settle: true
 expect:
   - project: desk
     runs: { 1: { status: closed } }
-    counters: { repositoryCreates: 1, issueCreates: 0, commentPosts: 1 }
+    counters: { repositoryCreates: 1, issueCreates: 0, commentPosts: 2 }
+    closed: [1]
     commented:
       1:
         - Neon created the private repository
         - A year without a book shows 0.
         - https://medieval-board.apps.example.test
+        - "## Il était une fois : Medieval board"
+        - "Personne : l’équipe est allée seule de la demande à la fin."
+        - "- Étapes livrées : 3"
+    mailed: [Medieval board is done]
     events:
-      1: [run.admitted, step.started, decision.recorded, effect.intent, effect.confirmed, run.finished]
-    roleVersions: { intake: intake@1.0.0, spec: spec@1.0.0 }
+      1: [run.admitted, step.started, effect.intent, run.finished, effect.confirmed]
+    roleVersions: { intake: intake@1.0.0, spec: spec@1.0.0, report: report@1.0.0 }
   - project: medieval-board
+    givenBy: { triage: [intake, spec], planner: [intake, spec, triage], dev: [planner], qa: [dev], visit: [dev], look: [browser, dev] }
     lots: { lot-1: { status: done, stories: 3 } }
     closed: [1]
     mainAt: neon/integration

@@ -7,7 +7,7 @@ steps:
   - issue: { title: Medieval board, body: "A medieval board.\n\nneon-sim: command" }
   - tick: 2
   - fault: repository
-  - tick: 4
+  - tick: 3
   - fault: push
     project: medieval-board-2
   - tick: 3
@@ -18,8 +18,10 @@ expect:
   - project: desk
     noRun: [1]
     runs: { 2: { status: closed } }
-    counters: { repositoryCreates: 1, commentPosts: 1 }
-    botComments: { 1: 0, 2: 1 }
+    counters: { repositoryCreates: 1, commentPosts: 2 }
+    botComments: { 1: 0, 2: 2 }
+    commented:
+      2: [does not get the answer of GitHub to 3 writes]
     gates:
       - { issue: 1, rule: maintainer-id, verdict: refused }
       - { issue: 2, rule: maintainer-request, verdict: allowed }

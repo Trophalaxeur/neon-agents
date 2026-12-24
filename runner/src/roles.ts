@@ -18,7 +18,7 @@ const headerSchema = z.strictObject({
   persona: z.string().min(1).max(40),
   summary: z.string().min(1).max(200),
   access: z.enum(['read', 'write']),
-  output: z.enum(['dev@1', 'triage@1', 'planner@1', 'proportionality@1', 'qa@1', 'user@1', 'visit@1', 'look@1', 'intake@1', 'spec@1']),
+  output: z.enum(['dev@1', 'triage@1', 'planner@1', 'proportionality@1', 'qa@1', 'user@1', 'visit@1', 'look@1', 'intake@1', 'spec@1', 'report@1']),
   model: z.strictObject({
     default: z.strictObject({ provider: z.enum(['codex', 'claude']), ...routeFields }),
     escalation: z.array(z.strictObject({ when: z.enum(['retry', 'size-l', 'simplify']), ...routeFields })).max(5).default([]),

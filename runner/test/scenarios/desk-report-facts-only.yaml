@@ -1,0 +1,20 @@
+id: desk-report-facts-only
+title: A request nobody can tell still ends, on the facts of the journal
+frontDesk: {}
+steps:
+  - issue: { title: Medieval board, body: "A medieval board.\n\nneon-sim: command\nneon-sim: mute" }
+  - tick: 3
+  - fault: push
+    project: medieval-board
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed } }
+    counters: { commentPosts: 2 }
+    closed: [1]
+    commented:
+      1:
+        - Nobody could tell this request, so here is what the journal says.
+        - "- Marcel: does not get the answer of GitHub to one write"
+        - "- Steps delivered: 3"
+    mailed: [Medieval board is done]

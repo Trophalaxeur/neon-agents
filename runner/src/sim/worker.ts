@@ -12,6 +12,8 @@ import { scriptedRole, scriptedTurn } from './script.js';
 
 type Finished = Extract<WorkerResponse, { state: 'finished' }>;
 
+const blankPicture = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
 export interface VerificationRecord {
   runId: string;
   sha: string;
@@ -66,16 +68,18 @@ export class InProcessWorker {
         this.finish(request.attemptId, { outcome: 'check', sha: request.sha, passed, exitCode, log: output.slice(-maxCheckLog) });
         return { ok: true, state: 'running' };
       }
+      case 'picture':
+        return { ok: true, picture: blankPicture };
       case 'playStart':
         this.finish(request.attemptId, { outcome: 'play', sha: request.sha, report: this.play(request.visits) });
         return { ok: true, state: 'running' };
     }
   }
 
-  /** No browser here: every step works, except those that name something `Missing`, and there is no picture. */
+  /** No browser here: every step works, except those that name something `Missing`, and a visit ends on a blank picture. */
   private play(visits: Visit[]): PlayReport {
-    return { started: true, log: '', visits: visits.map(({ name, steps }) => ({
-      name, errors: [], text: '', shots: [], steps: steps.map((step) => step.target.includes('Missing') ? { ...step, ok: false, error: 'Nothing matches ' + step.target + '.' } : { ...step, ok: true }),
+    return { started: true, log: '', visits: visits.map(({ name, steps }, index) => ({
+      name, errors: [], text: '', shots: [{ file: (index + 1) + '.png', about: 'the end of the visit' }], steps: steps.map((step) => step.target.includes('Missing') ? { ...step, ok: false, error: 'Nothing matches ' + step.target + '.' } : { ...step, ok: true }),
     })) };
   }
 

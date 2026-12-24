@@ -114,6 +114,8 @@ const configSchema = z.strictObject({
   }).default({ write: 1, read: 1, check: 2 }),
   /** The test environment, a service apart: what the base branch of a project holds is online at `https://<project>.<domain>`. */
   apps: z.strictObject({ socket: path, spoolPath: path, domain: z.string().max(200).regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/) }).optional(),
+  /** Where the dashboard is served, for the links of the reports. */
+  dashboardUrl: z.url({ protocol: /^https$/ }).optional(),
   // Uptime Kuma push monitor (the URL holds its token) and msmtp heads-up mails.
   alerts: z.strictObject({
     kumaPushUrl: z.url({ protocol: /^https?$/ }).optional(),

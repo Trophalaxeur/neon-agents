@@ -9,6 +9,7 @@ import { runProvider } from "../src/providers/index.js";
 import { requestWorker, startWorker } from "../src/worker/index.js";
 import type { WorkerConfig } from "../src/worker/index.js";
 import { workerEnvironment } from "../src/worker/exec.js";
+import { maxSentPicture, requestSchema, responseSchema } from "../src/worker/protocol.js";
 import { WorkerRunner } from "../src/worker/runner.js";
 import { candidateChanges, ensureCheckout, trustedSpoolFile } from "../src/worker/workspace.js";
 
@@ -153,7 +154,7 @@ switch (command) {
       const shots = [{ file: "1.png", about: "the end of the visit" }];
       writeFileSync(out + "/report.json", JSON.stringify({ started: true, log: "", visits: [{ name: "Open", steps: [], errors: [], text: "Shelf", shots }] }));
       if (existsSync(process.env.HOME + "/link-picture")) symlinkSync("/etc/passwd", out + "/1.png");
-      else writeFileSync(out + "/1.png", "picture");
+      else writeFileSync(out + "/1.png", existsSync(process.env.HOME + "/big-picture") ? Buffer.alloc(1024 * 1024 + 1) : "picture");
     }
     break;
   }
@@ -228,6 +229,17 @@ test("the browser uses the staged candidate offline, and its pictures go to the 
   await assert.rejects(runner.handle({ op: "start", runId: "run-5", attemptId: "look-1", baseSha: play.sha, provider: "codex", prompt: "Look", output: "look@1", pictures: "play-2" }));
   // The worker of an older configuration says no instead of trying.
   await assert.rejects(new WorkerRunner(config).handle({ ...play, attemptId: "play-3", app: { ...play.app }, visits: [] }), /no browser image/);
+
+  // The report of the request asks for that picture, and for nothing else.
+  assert.deepEqual(await runner.handle({ op: "picture", runId: "run-5", attemptId: "play-1", file: "1.png" }), { ok: true, picture: Buffer.from("picture").toString("base64") });
+  await assert.rejects(runner.handle({ op: "picture", runId: "run-5", attemptId: "play-1", file: "2.png" }), /no such picture/);
+  await assert.rejects(runner.handle({ op: "picture", runId: "run-5", attemptId: "play-9", file: "1.png" }), /no pictures/);
+  assert.equal(requestSchema.safeParse({ op: "picture", runId: "run-5", attemptId: "play-1", file: "../report.json" }).success, false);
+  assert.equal(responseSchema.safeParse({ ok: true, picture: Buffer.alloc(maxSentPicture).toString("base64") }).success, true);
+  await writeFile(join(root, "big-picture"), "");
+  await runner.handle({ ...play, attemptId: "play-5", app: { ...play.app }, visits: [] });
+  await runner.handle({ op: "status", runId: "run-5", attemptId: "play-5" });
+  await assert.rejects(runner.handle({ op: "picture", runId: "run-5", attemptId: "play-5", file: "1.png" }), /too large/);
 
   // A picture that is a link to something else is not a picture.
   await writeFile(join(root, "link-picture"), "");

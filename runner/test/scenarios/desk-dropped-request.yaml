@@ -1,0 +1,27 @@
+id: desk-dropped-request
+title: A request whose issue the maintainer closes in the project ends at the front desk too, as dropped
+frontDesk: {}
+projects:
+  - key: shelf
+    seed: shelf
+steps:
+  - issue: { title: Count my books, body: "I want to know how much I read.\n\nneon-sim: project shelf" }
+  - settle: true
+  - check:
+      project: shelf
+      lots: { lot-1: { status: proposed } }
+  - close: { issue: 1, project: shelf }
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed } }
+    closed: [1]
+    commented:
+      1:
+        - "### Qui est intervenu"
+        - "maintainer closes the issue of the plan, which stops it."
+        - "Marcel closes the request, which was dropped. Nothing of it was delivered."
+    mailed: [lot-1@v1 needs your approval, Count my books is dropped]
+  - project: shelf
+    runs: { 1: { status: closed } }
+    mainUnchanged: true

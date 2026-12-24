@@ -8,7 +8,7 @@ import { playReport } from "../look.js";
 import type { PlayRequest } from "../look.js";
 import { checkedPodman, exists, podman, removeContainer } from "./podman.js";
 import {
-  maxCheckLog, outputId, providerResultSchema, resultSchema, sha, workerConfigSchema,
+  maxCheckLog, maxSentPicture, outputId, providerResultSchema, resultSchema, sha, workerConfigSchema,
 } from "./protocol.js";
 import type { ResolvedWorkerConfig, Result, WorkerConfig, WorkerRequest, WorkerResponse } from "./protocol.js";
 import { atomicJSON, candidateChanges, ensureCheckout, isMissing, pathsFor, trustedSpoolFile } from "./workspace.js";
@@ -321,6 +321,14 @@ export class WorkerRunner {
         const result = await this.#storedResult(request);
         if (result?.outcome !== "candidate") throw new Error("Attempt has no candidate result");
         return { ok: true, files: await candidateChanges(this.#config, request.runId) };
+      }
+      case "picture": {
+        const { dir, files } = await this.#picturesOf(request);
+        const path = join(dir, request.file);
+        if (!files.includes(request.file)) throw new Error("That attempt has no such picture");
+        const info = await lstat(path);
+        if (!info.isFile() || info.size > maxSentPicture) throw new Error("That picture is too large to send");
+        return { ok: true, picture: (await readFile(path)).toString("base64") };
       }
     }
   }

@@ -113,7 +113,7 @@ test('any issue steers its own lot, except beside POC issues where only the name
 
 test('built-in roles load with their persona and a project role only adds guidance', () => {
   const roles = loadRoles()
-  assert.deepEqual([...roles.keys()], ['dev', 'intake', 'look', 'planner', 'proportionality', 'qa', 'spec', 'triage', 'user', 'visit'])
+  assert.deepEqual([...roles.keys()], ['dev', 'intake', 'look', 'planner', 'proportionality', 'qa', 'report', 'spec', 'triage', 'user', 'visit'])
   assert.equal(roles.get('triage')!.header.persona, 'Monique')
   assert.equal(roles.get('planner')!.header.access, 'read')
 

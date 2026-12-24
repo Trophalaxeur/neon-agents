@@ -127,18 +127,19 @@ export class PrepareFlow extends GraphFlow {
   }
 
   private ports(project: Project, run: Run, thread: Attempt, material: ReadMaterial): PreparePorts {
-    const call = async <T>(name: ReadRole, key: string, input: Record<string, unknown>): Promise<RoleResult<T>> => {
+    const call = async <T>(name: ReadRole, key: string, input: Record<string, unknown>, ...from: string[]): Promise<RoleResult<T>> => {
       const result = await this.roleTurn(project, run, thread, material, { name, key: key.replace(':', '-'), input, inputs: [
         { type: 'steering', ref: '#' + run.issueNumber }, { type: 'base', ref: String(run.baseSha) }, { type: 'contract', ref: project.policySha },
         ...this.answers(run).map((item) => ({ type: 'answer', ref: item.questionId })),
+        ...this.given(run.runId, ...from), ...(run.requestedBy ? this.given(run.requestedBy.runId, 'intake', 'spec') : []),
         ...(Array.isArray(input.issues) && input.issues.length ? [{ type: 'issues', ref: input.issues.length + ' listed' }] : []),
       ] });
       return result.kind === 'done' ? { kind: 'output', value: result.content as T } : result;
     };
     return {
       triage: (key, input) => call('triage', key, input),
-      planner: (key, input) => call('planner', key, input),
-      proportionality: (key, input) => call('proportionality', key, input),
+      planner: (key, input) => call('planner', key, input, 'triage', ...(input.feedback ? ['proportionality'] : [])),
+      proportionality: (key, input) => call('proportionality', key, input, 'planner'),
       pathExists: (path) => this.ctx.work.pathExists(run.runId, run.baseSha!, path),
     };
   }

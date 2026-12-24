@@ -23,6 +23,8 @@ export const usageSchema = z.strictObject({
 });
 
 export const maxCheckLog = 8000;
+/** A picture must fit in one message of the socket. */
+export const maxSentPicture = 1024 * 1024;
 /** Pictures a read-only role receives with its prompt, as its container sees them. */
 export const picturePath = z.string().regex(new RegExp("^/shots/" + shotFile.source.slice(1)));
 
@@ -54,6 +56,8 @@ export const requestSchema = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("status"), ...attempt }),
   z.strictObject({ op: z.literal("stop"), ...attempt }),
   z.strictObject({ op: z.literal("candidate"), ...attempt }),
+  /** One picture of a finished `playStart` attempt, for the report of the request. */
+  z.strictObject({ op: z.literal("picture"), ...attempt, file: z.string().regex(shotFile) }),
   z.strictObject({ op: z.literal("reconcile") }),
 ]);
 
@@ -92,6 +96,7 @@ export const responseSchema = z.union([
   z.strictObject({ ok: z.literal(true), state: z.literal("finished"), result: resultSchema }),
   z.strictObject({ ok: z.literal(true), files: z.array(changeSchema).max(128) }),
   z.strictObject({ ok: z.literal(true), reconciled: z.literal(true) }),
+  z.strictObject({ ok: z.literal(true), picture: z.base64().max(Math.ceil(maxSentPicture / 3) * 4) }),
 ]);
 
 export const absolutePath = z.string().regex(/^\/[a-zA-Z0-9._/-]+$/).refine((value) =>

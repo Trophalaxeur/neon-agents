@@ -82,7 +82,7 @@ export interface Run {
   resumedFrom?: string
   /** First preparation of the request this run belongs to; absent on that one, and on runs older than the field. */
   instruction?: string
-  /** The front desk issue this request came from, and its run there; on the first preparation of the request only. */
+  /** The front desk issue this request came from, and its run there; on the first preparation of the request, and on its report. */
   requestedBy?: { repoId: number; issue: number; runId: string }
   /** What happens to a blocked run of an autonomous project; absent when the maintainer has to act. */
   recovery?: Recovery
@@ -232,7 +232,7 @@ export type EventType =
   | 'run.admitted' | 'route.selected' | 'step.started' | 'step.finished' | 'decision.recorded'
   | 'gate.decided' | 'effect.intent' | 'effect.confirmed' | 'effect.uncertain' | 'effect.blocked'
   | 'run.waiting' | 'approval.recorded' | 'run.resumed' | 'run.blocked' | 'run.finished'
-  | 'control.paused' | 'control.resumed' | 'alert.sent' | 'hypothesis.recorded'
+  | 'control.started' | 'control.paused' | 'control.resumed' | 'intervention.recorded' | 'alert.sent' | 'hypothesis.recorded'
   | 'decision.requested' | 'decision.answered'
 
 export interface EventInput {
@@ -1006,9 +1006,14 @@ export class State {
     `).all(now).map(effectFromRow)
   }
 
+  /** Effects GitHub has not confirmed yet, those waiting for a retry included. */
+  unsentEffects(): Effect[] {
+    return this.listEffects(Number.MAX_SAFE_INTEGER)
+  }
+
   /** Runs with a comment GitHub has not confirmed yet, those waiting for a retry included. */
   runsWithUnsentComments(): Set<string> {
-    return new Set(this.listEffects(Number.MAX_SAFE_INTEGER).filter(({ type }) => type === 'comment' || type === 'evidence').map(({ runId }) => runId))
+    return new Set(this.unsentEffects().filter(({ type }) => type === 'comment' || type === 'evidence').map(({ runId }) => runId))
   }
 
   listBlockedEffects(runId: string): Effect[] {
