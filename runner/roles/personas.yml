@@ -3,10 +3,13 @@
 personas:
   Monique:
     post: Front desk and switchboard
-    skills: [triage]
+    skills: [triage, intake]
   Martine:
     post: Executive assistant, planning
     skills: [planner]
+  Josiane:
+    post: Specifications
+    skills: [spec]
   JeanMichel:
     post: Tech lead
     skills: [proportionality]

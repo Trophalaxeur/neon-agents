@@ -131,6 +131,12 @@ export interface RoleCall {
   resume?: Attempt;
 }
 
+/** What the repository of a run says about the roles that work in it. */
+export interface RoleMaterial {
+  contract: Pick<ReadMaterial['contract'], 'models'>;
+  projectRoles: ReadMaterial['projectRoles'];
+}
+
 /** Where the work of a lot starts: the integration branch, or the base branch until the first story creates it. */
 export interface LotBase {
   ref: string;
@@ -270,6 +276,10 @@ export abstract class GraphFlow {
 
   protected gaveUp(run: Run, _thread: Attempt, reason: string): void {
     this.ctx.block(run, reason);
+  }
+
+  protected persona(role: string): string {
+    return personaOf(this.ctx.roles, role) ?? 'Neon';
   }
 
   /** How a comment names the agent that holds a role. */
@@ -440,7 +450,7 @@ export abstract class GraphFlow {
   }
 
   /** One agent turn of a role: its route, prompt and output come from the role file and the project contract. */
-  protected roleTurn(project: Project, run: Run, thread: Attempt, material: ReadMaterial, call: RoleCall): Promise<TurnResult> {
+  protected roleTurn(project: Project, run: Run, thread: Attempt, material: RoleMaterial, call: RoleCall): Promise<TurnResult> {
     const { name } = call;
     const extension = material.projectRoles[name];
     const role = resolveRole(this.ctx.roles, name, extension === undefined ? undefined : { text: extension, policySha: project.policySha });

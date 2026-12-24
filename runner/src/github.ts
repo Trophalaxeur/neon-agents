@@ -31,6 +31,9 @@ export type PullState = Pull & { merged: boolean; mergeSha?: string };
 export type MergeRequest = { number: number; headSha: string; title: string; message: string };
 export type PullDraft = { head: string; base: string; marker: string; title: string; body: string };
 export type ListedIssue = Issue & { labels: string[]; authorId: number; authorType: string };
+export type OpenedIssue = ListedIssue & { createdAt: string };
+/** `description` tells a repository Neon created from one that only has the same name: a lost acknowledgement finds it there. */
+export type RepositoryDraft = { name: string; description: string };
 /** The first label is the one reconciliation lists by: a lost acknowledgement finds the issue again there. */
 export type IssueDraft = { marker: string; title: string; body: string; labels: string[] };
 /** `closed` closes the issue, for that reason. */
@@ -63,6 +66,10 @@ export interface GitHubPort {
   contains(repo: Repo, head: string, commit: string): Promise<boolean>;
   /** Moves a branch forward to a commit of the repository; GitHub refuses anything but a fast-forward. */
   fastForward(repo: Repo, branch: string, commit: string): Promise<void>;
+  /** Open issues (not pull requests) created or edited since then, oldest first. */
+  listOpenedIssues(repo: Repo, since: string): Promise<OpenedIssue[]>;
+  /** An empty private repository with the owner of `beside`; `taken` when another one has this name. */
+  getOrCreateRepository(beside: Repo, draft: RepositoryDraft, allowPost: boolean, beforeWrite?: () => void): Promise<Repo | "taken" | null>;
 }
 
 type GitHubOptions = { appId: number; installationId: number; privateKey: string };
@@ -153,12 +160,25 @@ export function checkWorkBranch(branch: string): string {
   return branch;
 }
 
+export function checkRepositoryDraft({ name, description }: RepositoryDraft): void {
+  if (!/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new TypeError("Invalid repository name");
+  if (!description.trim() || description.length > 350 || /[\x00-\x1f\x7f]/.test(description)) throw new TypeError("Invalid repository description");
+}
+
+/** The branch the first commit of a repository Neon creates goes to; nothing else is ever pushed there. */
+export const firstBranch = "main";
+
 /**
  * The refspec and lease of an allowed push. A work branch must be absent, or still at the `expected` SHA Neon
- * published before. The integration branch only takes a fast-forward, which the remote enforces.
+ * published before. The integration branch only takes a fast-forward, which the remote enforces. `seed` is the first
+ * commit of an empty repository.
  */
 export function pushArguments(args: string[], url: string): string[] | undefined {
   const [operation, candidate, branch, expected] = args;
+  if (operation === "seed" && args.length === 2 && candidate !== undefined && shaPattern.test(candidate)) {
+    const ref = `refs/heads/${firstBranch}`;
+    return ["push", "--no-recurse-submodules", `--force-with-lease=${ref}:`, "--", url, `${candidate}:${ref}`];
+  }
   if (operation !== "push" || candidate === undefined || !shaPattern.test(candidate) || branch === undefined || args.length > 4) return undefined;
   if (expected !== undefined && !shaPattern.test(expected)) return undefined;
   if (branch === integrationBranch) {
@@ -398,7 +418,8 @@ export class Github implements GitHubPort {
       }
       return data.object.sha;
     } catch (error) {
-      if (error instanceof GitHubTransportError && error.status === 404) return null;
+      // 409: the repository has no commit at all.
+      if (error instanceof GitHubTransportError && (error.status === 404 || error.status === 409)) return null;
       throw error;
     }
   }
@@ -569,6 +590,56 @@ export class Github implements GitHubPort {
     await this.request("fast-forward branch", () =>
       client.rest.git.updateRef({ ...repoPath(repo), ref: `heads/${checkBranch(branch)}`, sha: commit, force: false }),
     );
+  }
+
+  async listOpenedIssues(repo: Repo, since: string): Promise<OpenedIssue[]> {
+    const client = await this.client(repo);
+    const rows = await this.request("list opened issues", () =>
+      client.paginate(client.rest.issues.listForRepo, { ...repoPath(repo), state: "open", since, sort: "created", direction: "asc", per_page: 100 }),
+    );
+    return rows.map((raw) => ({ ...normalizeIssue(raw as RawIssue), createdAt: raw.created_at })).filter((issue) => !issue.isPullRequest);
+  }
+
+  async getOrCreateRepository(
+    beside: Repo, draft: RepositoryDraft, allowPost: boolean, beforeWrite?: () => void,
+  ): Promise<Repo | "taken" | null> {
+    checkRepositoryDraft(draft);
+    const { owner } = repoPath(beside);
+    const client = await this.creator();
+    const read = (raw: { id: number | bigint; name: string; private: boolean; owner: { login: string } | null; description: string | null }): Repo | "taken" => {
+      if (raw.name.toLowerCase() !== draft.name || raw.owner?.login.toLowerCase() !== owner.toLowerCase()) throw new GitHubConflictError("repository identity");
+      return raw.private && raw.description === draft.description ? { owner: raw.owner.login, name: raw.name, id: numericId(raw.id) } : "taken";
+    };
+    try {
+      const { data } = await this.request("read repository", () => client.rest.repos.get({ owner, repo: draft.name }));
+      return read(data);
+    } catch (error) {
+      if (!(error instanceof GitHubTransportError) || error.status !== 404) throw error;
+    }
+    if (!allowPost) return null;
+    beforeWrite?.();
+    try {
+      const { data } = await this.request("create repository", () => client.rest.repos.createForAuthenticatedUser({
+        name: draft.name, description: draft.description, private: true, has_wiki: false, has_projects: false, auto_init: false,
+      }));
+      const created = read(data);
+      if (created === "taken") throw new GitHubConflictError("create repository");
+      return created;
+    } catch (error) {
+      // The App does not see every repository of the account: GitHub knows the name is taken.
+      if (error instanceof GitHubTransportError && error.status === 422) return "taken";
+      throw error;
+    }
+  }
+
+  /** A client that may create repositories, and read what the App sees of the others: nothing more. */
+  private async creator(): Promise<Octokit> {
+    // The types of the pinned client are older than this permission, which GitHub documents for `POST /user/repos`.
+    const permissions = { metadata: "read", repository_creation: "write" } as const;
+    const { data } = await this.request("repository creation token", () =>
+      this.app.octokit.rest.apps.createInstallationAccessToken({ installation_id: this.options.installationId, permissions }),
+    );
+    return new Octokit({ ...this.octokitOptions, auth: data.token });
   }
 
   async git(repo: Repo, args: string[], cwd: string): Promise<string> {

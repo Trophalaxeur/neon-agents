@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { stdin, stdout } from 'node:process';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -8,7 +9,7 @@ import { GitCandidateWork } from './candidate.js';
 import { loadControlConfig, type ControlConfig } from './config.js';
 import { evalCommand } from './evals.js';
 import { Github, type GitHubPort } from './github.js';
-import { SimulatedGithub } from './github-sim.js';
+import { SimulatedAccount, SimulatedGithub } from './github-sim.js';
 import { maxShots, maxVisits } from './look.js';
 import { runProvider } from './providers/index.js';
 import { alertsFrom } from './alerts.js';
@@ -65,7 +66,8 @@ async function provider(): Promise<void> {
 function githubPort(cfg: ControlConfig): GitHubPort {
   if (cfg.mode !== 'live') {
     if (!cfg.simPath) throw new Error('sim and hybrid modes require simPath');
-    return new SimulatedGithub(cfg.simPath);
+    // One repository, or one directory per repository of an account, where Neon may create others.
+    return existsSync(join(cfg.simPath, 'github.db')) ? new SimulatedGithub(cfg.simPath) : new SimulatedAccount(cfg.simPath);
   }
   if (cfg.appId === undefined || cfg.installationId === undefined || cfg.privateKeyPath === undefined) {
     throw new Error('live mode requires a GitHub App');

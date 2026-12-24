@@ -79,6 +79,39 @@ export const userOutput = z.strictObject({
   dossier,
 });
 
+/** What a project Neon creates may be; `templates/<kind>/` is what it starts from. */
+export const projectKinds = ['web', 'command'] as const;
+
+/** Where a request of the front desk goes. */
+export const intakeOutput = z.strictObject({
+  destination: z.enum(['new', 'existing', 'needs_input']),
+  /** The known project of `existing`. */
+  project: text(100),
+  /** Name, description and kind of a `new` project. */
+  name: text(36),
+  description: text(300),
+  kind: z.enum([...projectKinds, 'none']),
+  reason: text(1000).min(1),
+  question: text(2000),
+}).refine((value) => value.destination !== 'needs_input' || value.question.length > 0, 'needs_input goes with a question')
+  .refine((value) => value.destination !== 'existing' || value.project.length > 0, 'existing goes with the name of a project')
+  .refine((value) => value.destination !== 'new' || (value.kind !== 'none' && value.description.length > 0 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value.name)),
+    'new goes with a kind, a description, and a name of lower-case words with hyphens');
+
+export const specOutput = z.strictObject({
+  title: text(100).min(1),
+  summary: text(1500).min(1),
+  sections: z.array(z.strictObject({
+    heading: text(100).min(1),
+    /** `added`: the request does not say so, the role settled it. */
+    rules: z.array(z.strictObject({ text: text(600).min(1), added: z.boolean() })).min(1).max(30),
+  })).min(1).max(15),
+  examples: z.array(text(800).min(1)).max(20),
+  outOfScope: z.array(text(400).min(1)).max(20),
+  /** What only the maintainer may settle. */
+  open: z.array(text(600).min(1)).max(10),
+});
+
 export type TriageOutput = z.infer<typeof triageOutput>;
 export type StoryDraft = z.infer<typeof storyDraft>;
 export type PlannerOutput = z.infer<typeof plannerOutput>;
@@ -87,6 +120,9 @@ export type QaOutput = z.infer<typeof qaOutput>;
 export type VisitOutput = z.infer<typeof visitOutput>;
 export type LookOutput = z.infer<typeof lookOutput>;
 export type UserOutput = z.infer<typeof userOutput>;
+export type IntakeOutput = z.infer<typeof intakeOutput>;
+export type SpecOutput = z.infer<typeof specOutput>;
+export type ProjectKind = typeof projectKinds[number];
 
 export const readOutputs = {
   'triage@1': triageOutput,
@@ -96,6 +132,8 @@ export const readOutputs = {
   'user@1': userOutput,
   'visit@1': visitOutput,
   'look@1': lookOutput,
+  'intake@1': intakeOutput,
+  'spec@1': specOutput,
 } as const;
 
 export type ReadOutputId = keyof typeof readOutputs;
@@ -144,6 +182,14 @@ export const outputJsonSchemas: Record<ReadOutputId, JsonSchema> = {
     name: str, steps: { type: 'array', items: strict({ action: oneOf(stepActions), target: str, value: str }) },
   }) } }),
   'look@1': strict({ verdict: oneOf(['pass', 'concerns', 'unclear']), notes: str }),
+  'intake@1': strict({
+    destination: oneOf(['new', 'existing', 'needs_input']), project: str, name: str, description: str, kind: oneOf([...projectKinds, 'none']), reason: str, question: str,
+  }),
+  'spec@1': strict({
+    title: str, summary: str,
+    sections: { type: 'array', items: strict({ heading: str, rules: { type: 'array', items: strict({ text: str, added: { type: 'boolean' } }) } }) },
+    examples: strings, outOfScope: strings, open: strings,
+  }),
 };
 
 export function parseOutput(id: ReadOutputId, value: unknown):

@@ -5,6 +5,7 @@ import { silentAlerts, type Alerts } from './alerts.js';
 import type { CandidateWork } from './candidate.js';
 import type { ControlConfig, Project } from './config.js';
 import { followsIssue, isAutonomous, sha, steeringLot, usesLots } from './config.js';
+import { DeskFlow, deskEffects, deskProfile, EffectRefused } from './desk-flow.js';
 import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError } from './github.js';
 import type { Comment, GitHubPort, PullDraft } from './github.js';
 import type { ProviderResult } from './providers/index.js';
@@ -94,6 +95,9 @@ function effectTarget(run: Run, type: string, payload: Record<string, unknown>):
   if (type === 'issue-update') return 'issue:story:' + String(payload.key);
   if (type === 'follow-up') return 'issue:new:follow-up';
   if (type === 'deploy') return 'environment:' + run.baseRef;
+  if (type === 'repository') return 'repository:' + String(payload.name);
+  if (type === 'seed') return 'repository:' + String(payload.name) + '#main';
+  if (type === 'request') return 'issue:new:request';
   if (type === 'mail') return 'mail:' + String(payload.subject);
   return 'issue:#' + run.issueNumber;
 }
@@ -145,8 +149,8 @@ export interface ControllerOptions {
   apps?: FlowContext['apps'];
 }
 
-/** Runs driven by the lot flows, on steering issues; any other profile is the POC flow. */
-const lotProfiles: ReadonlySet<string> = new Set([prepareProfile, storyProfile]);
+/** Runs driven by the lot flows on steering issues, and by the front desk; any other profile is the POC flow. */
+const lotProfiles: ReadonlySet<string> = new Set([deskProfile, prepareProfile, storyProfile]);
 
 function owns(project: Project, run: Run): boolean {
   return project.id === run.repoId && (lotProfiles.has(run.profile)
@@ -160,6 +164,7 @@ export class Controller {
   private readonly prepare: PrepareFlow;
   private readonly story: StoryFlow;
   private readonly user: UserFlow;
+  private readonly desk: DeskFlow;
   /**
    * Runs with a comment that went out during this pass. It may tell the maintainer what Neon does next: a whole pass,
    * with its poll, goes by before Neon does it.
@@ -201,6 +206,7 @@ export class Controller {
     this.prepare = new PrepareFlow(context);
     this.story = new StoryFlow(context, this.prepare);
     this.user = new UserFlow(context, this.prepare, this.story);
+    this.desk = new DeskFlow(context, this.prepare);
   }
 
   private project(repoId: number): Project | undefined {
@@ -209,7 +215,7 @@ export class Controller {
 
   /** Resolves once the graph threads running in the background have recorded their outcome. */
   async settle(): Promise<void> {
-    await Promise.all([this.prepare.settle(), this.story.settle(), this.user.settle()]);
+    await Promise.all([this.prepare.settle(), this.story.settle(), this.user.settle(), this.desk.settle()]);
   }
 
   private get frozenMarker(): string {
@@ -401,14 +407,19 @@ export class Controller {
 
   private async backfill(project: Project): Promise<void> {
     const { activatedAt } = this.state.getCursor(project.id)!;
-    await this.ingest(project, await this.gh.listComments(project, new Date(activatedAt - overlap).toISOString()));
+    await this.read(project, activatedAt - overlap);
+  }
+
+  private async read(project: Project, from: number): Promise<void> {
+    const since = new Date(from).toISOString();
+    await this.ingest(project, await this.gh.listComments(project, since));
+    if (this.desk.is(project)) await this.desk.open(project, await this.gh.listOpenedIssues(project, since));
   }
 
   private async poll(project: Project): Promise<void> {
     const cursor = this.state.getCursor(project.id)!;
     const upperBound = this.now();
-    const since = new Date(Math.max(cursor.activatedAt - overlap, cursor.highWatermark - overlap)).toISOString();
-    await this.ingest(project, await this.gh.listComments(project, since));
+    await this.read(project, Math.max(cursor.activatedAt, cursor.highWatermark) - overlap);
     this.state.advanceCursor(project.id, Math.max(cursor.highWatermark, upperBound));
   }
 
@@ -496,6 +507,10 @@ export class Controller {
           this.applyAnswer(item);
           this.state.addInbox(item);
         });
+        continue;
+      }
+      if (this.desk.is(project)) {
+        await this.desk.command(project, item, save, this.state.getControl().reason === liftedBy(comment.id));
         continue;
       }
       if (command.command !== 'start') {
@@ -674,7 +689,7 @@ export class Controller {
     this.state.saveRun({ ...run, status: 'blocked', feedback: reason, blockedFrom, blockedBy: rule, recovery: by && { by, key }, updatedAt: this.now() });
     this.event('run.blocked', run, { stepId: run.stage, data: { reason, ...(rule ? { rule } : {}), ...(by ? { recovery: by } : {}) } });
     this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + (details.length ? '\n\n' + details.join('\n') : '') + this.unblock(run, reason, by) });
-    if (inLot && !by) this.mailEffect(run, key, (run.story ? run.story.key + ' of ' + run.story.lot : 'The preparation') + ' is blocked', reason);
+    if (inLot && !by) this.mailEffect(run, key, (run.story ? run.story.key + ' of ' + run.story.lot : run.profile === deskProfile ? 'The request' : 'The preparation') + ' is blocked', reason);
     this.log('run_blocked', { runId: run.runId, reason });
   }
 
@@ -864,6 +879,7 @@ export class Controller {
     this.prepare.dispatch(project);
     await this.story.dispatch(project);
     this.user.dispatch(project);
+    this.desk.dispatch(project);
     if (this.openPocAttempt()) return;
     const run = this.state.listRuns(['queued', 'waiting_quota']).find((entry) =>
       (!entry.nextAt || entry.nextAt <= this.now()) && !lotProfiles.has(entry.profile) && owns(project, entry),
@@ -1104,6 +1120,10 @@ export class Controller {
             done(created.number);
             this.story.followedUp(project, run, created, base);
           });
+        } else if (deskEffects.has(effect.type)) {
+          const sent = await this.desk.send(project, run, effect, { allowPost: pending && permit, beforeWrite, done });
+          if (sent === 'unconfirmed') this.defer(effectInFlight, run);
+          if (sent === 'later') this.state.saveEffect({ ...effectInFlight, status: 'pending', nextAt: this.now() + minute * 2 ** effect.attempts });
         } else {
           const result = await this.gh.getOrPostComment(project, run.issueNumber, marker(run, effect.actionKey),
             String(effect.payload.body), pending && permit, beforeWrite);
@@ -1131,6 +1151,14 @@ export class Controller {
           });
         }
       } catch (error) {
+        if (error instanceof EffectRefused) {
+          this.state.tx(() => {
+            this.state.saveEffect({ ...effectInFlight, status: 'blocked' });
+            this.event('effect.blocked', run, { data: { actionKey: effect.actionKey, type: effect.type, attempts: effectInFlight.attempts, reason: error.message } });
+            this.block(run, error.message, 'effect');
+          });
+          continue;
+        }
         if (error instanceof GitHubConflictError) {
           this.defer(effectInFlight, run, true);
           continue;
@@ -1176,7 +1204,7 @@ export class Controller {
       this.event(failed ? 'effect.blocked' : 'effect.uncertain', run, {
         data: { actionKey: effect.actionKey, type: effect.type, attempts: effect.attempts, conflict, nextAt: failed ? undefined : nextAt },
       });
-      if (failed && ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(effect.type)) {
+      if (failed && (deskEffects.has(effect.type) || ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(effect.type))) {
         this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.', 'effect');
       } else if (failed && isAutonomous(this.project(run.repoId))) {
         // What this comment announced or carried out may never happen, and nobody watches the issue.

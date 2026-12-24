@@ -1,7 +1,7 @@
 // What the agents of a pass say for themselves in the comment that ends it. Marcel (the controller) writes the
 // comment; each agent is quoted under its own name, from the output it returned, redacted and defused.
 import { line } from './lot.js';
-import type { LookOutput, PlannerOutput, ProportionalityOutput, QaOutput, TriageOutput } from './outputs.js';
+import type { IntakeOutput, LookOutput, PlannerOutput, ProportionalityOutput, QaOutput, SpecOutput, TriageOutput } from './outputs.js';
 
 const maxFindings = 10;
 const maxLine = 600;
@@ -49,6 +49,12 @@ function speech({ schema, content }: Voice): string[] | undefined {
       const found = findings(notes);
       return [verdict + (found.length ? ':' : '.'), ...found.slice(0, maxFindings)];
     }
+    case 'intake@1': {
+      const { destination, reason } = content as IntakeOutput;
+      return destination === 'needs_input' ? undefined : [reason];
+    }
+    case 'spec@1':
+      return [(content as SpecOutput).summary];
     case 'dev@1': {
       const { outcome, message } = content as { outcome: string; message: string };
       return outcome === 'candidate' ? [message] : undefined;

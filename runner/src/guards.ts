@@ -1,6 +1,6 @@
 // Pure gates of the controller. Each returns a GateDecision that the controller journals as
 // `gate.decided`, so a refusal shows in the trace at the same level as a success.
-import type { Comment, Issue } from './github.js';
+import type { Comment, Issue, OpenedIssue } from './github.js';
 import type { Project } from './config.js';
 import type { Decision, Lot, Recovery, Run } from './state.js';
 
@@ -47,6 +47,18 @@ export function commandGate(project: Project, activatedAt: number, comment: Comm
 export function explainsRefusal(project: Project, comment: Comment, refusal: GateDecision): boolean {
   return comment.authorType === 'User' && project.actorIds.includes(comment.authorId) && /^\s*\/neon\b/.test(comment.body)
     && refusal.rule !== 'after-activation';
+}
+
+/** Whether an issue of the front desk is a request to carry out: somebody allowed to ask opened it since Neon reads the desk. */
+export function requestGate(desk: Project, activatedAt: number, issue: OpenedIssue): GateDecision {
+  const target = 'issue:' + issue.number;
+  if (issue.authorType !== 'User' || !desk.actorIds.includes(issue.authorId)) {
+    return decision('admission', 'maintainer-id', 'refused', 'The author is not an authorised maintainer.', { target: 'user:' + issue.authorId });
+  }
+  if (Date.parse(issue.createdAt) < activatedAt) {
+    return decision('admission', 'after-activation', 'refused', 'The issue is older than the front desk; `/neon start` on it starts it.', { target });
+  }
+  return decision('admission', 'maintainer-request', 'allowed', 'An authorised maintainer opened the request.', { target });
 }
 
 /** Commands on lots live on the steering issue of the lot. */

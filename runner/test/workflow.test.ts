@@ -114,6 +114,8 @@ class FixtureGithub implements GitHubPort {
   async ensureIntegration(): Promise<never> { throw new Error('Not used by the POC flow'); }
   async contains(): Promise<never> { throw new Error('Not used by the POC flow'); }
   async fastForward(): Promise<never> { throw new Error('Not used by the POC flow'); }
+  async listOpenedIssues(): Promise<never> { throw new Error('Not used by the POC flow'); }
+  async getOrCreateRepository(): Promise<never> { throw new Error('Not used by the POC flow'); }
 }
 
 class FixtureWorker {
@@ -202,6 +204,9 @@ function harness(t: TestContext, fixture = false) {
     async update() { throw new Error('The POC flow follows no integration branch'); },
     async contains() { throw new Error('The POC flow proves no merge'); },
     async recordJournal() { throw new Error('The POC flow writes no journal'); },
+    blank() { throw new Error('The POC flow has a repository'); },
+    async firstCommit() { throw new Error('The POC flow has a repository'); },
+    async pushFirst() { throw new Error('The POC flow has a repository'); },
     async stageApp() { throw new Error('The POC flow puts nothing online'); },
   };
   let state = new State(config.statePath);

@@ -11,9 +11,9 @@ import type { Alerts } from '../alerts.js';
 import { backupState } from '../backup.js';
 import { GitCandidateWork } from '../candidate.js';
 import { parseControlConfig, type ControlConfig } from '../config.js';
-import type { GitHubPort, Repo } from '../github.js';
+import type { Repo } from '../github.js';
 import { appSchema } from '../look.js';
-import { simBotId, simFaults, SimulatedGithub, type SimSnapshot } from '../github-sim.js';
+import { simBotId, simFaults, SimulatedAccount, SimulatedGithub, type SimSnapshot } from '../github-sim.js';
 import { resume } from '../ops.js';
 import { frozenMarker, State, type Run } from '../state.js';
 import { renderRunHtml } from '../trace/html.js';
@@ -33,9 +33,10 @@ const issueNumber = z.number().int().positive();
 const issueKey = z.string().regex(/^[1-9]\d*$/);
 const author = z.union([z.literal('maintainer'), z.literal('bot'), z.number().int().positive()]);
 const botAuthorId = 49_000_001;
+const deskKey = 'desk';
 const runStatus = z.enum(['queued', 'running', 'waiting_input', 'waiting_quota', 'verifying', 'publishing', 'pr_open', 'blocked', 'closed',
   'preparing', 'proposing', 'waiting_approval']);
-const projectKey = z.string().regex(/^[a-z][a-z0-9-]{0,20}$/);
+const projectKey = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
 
 const expectationSchema = z.strictObject({
   /** The project these expectations are about; the first one when absent. */
@@ -51,7 +52,7 @@ const expectationSchema = z.strictObject({
     pushes: z.number().int().nonnegative(), labels: z.number().int().nonnegative(),
     issueCreates: z.number().int().nonnegative(), issueUpdates: z.number().int().nonnegative(),
     merges: z.number().int().nonnegative(), promotions: z.number().int().nonnegative(),
-    acknowledgements: z.number().int().nonnegative(),
+    acknowledgements: z.number().int().nonnegative(), repositoryCreates: z.number().int().nonnegative(),
   }).partial().default({}),
   /** Label → number of issues carrying it. */
   labelled: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
@@ -103,6 +104,7 @@ const expectationSchema = z.strictObject({
 const stepSchema = z.union([
   z.strictObject({ issue: z.strictObject({
     title: z.string().min(1), body: z.string(), labels: z.array(z.string().min(1)).max(5).default([]), project: projectKey.optional(),
+    author: author.default('maintainer'),
   }) }),
   /** `{head:<branch>}` in the body stands for the current head of that branch. */
   z.strictObject({ comment: z.strictObject({ issue: issueNumber, author, body: z.string().min(1), project: projectKey.optional() }) }),
@@ -117,6 +119,10 @@ const stepSchema = z.union([
     issue: issueNumber, title: z.string().min(1).optional(), replace: z.strictObject({ from: z.string().min(1), to: z.string() }).optional(),
   }) }),
   z.strictObject({ close: issueNumber }),
+  /** The maintainer gives the App the right to create repositories, or takes it back. */
+  z.strictObject({ creation: z.enum(['allowed', 'refused']) }),
+  /** Somebody creates a repository Neon knows nothing about. */
+  z.strictObject({ repository: z.string().min(1) }),
   z.strictObject({ reopen: issueNumber }),
   /** A human commits a file to a branch. */
   z.strictObject({ commit: z.strictObject({ branch: z.string().min(1), path: z.string().min(1), content: z.string() }) }),
@@ -156,7 +162,9 @@ export const scenarioSchema = z.strictObject({
   seed: z.string().regex(/^[a-z0-9-]+$/).default('recette'),
   issueNumbers: z.array(issueNumber).min(1).max(10).default([1, 2, 3]),
   /** Several projects driven by one controller; without it, one project from `seed` and `issueNumbers`. */
-  projects: z.array(simProjectSchema).min(1).max(3).optional(),
+  projects: z.array(simProjectSchema).max(3).optional(),
+  /** A front desk beside them, or alone: the project `desk`. What Neon creates there is known by its name. */
+  frontDesk: z.strictObject({ projectsPer24h: z.number().optional() }).optional(),
   /** Gives Neon a test environment, and says what comes of each deployment; the last one stands for those after it. */
   testEnvironment: z.array(z.enum(appOutcomes)).min(1).optional(),
   steps: z.array(stepSchema).min(1),
@@ -192,36 +200,6 @@ export function loadScenarios(paths: string[]): Scenario[] {
   });
 }
 
-/** One GitHub port over the simulated repositories of a scenario, routed by repository id. */
-class RoutedGithub implements GitHubPort {
-  constructor(private readonly repos: Map<number, SimulatedGithub>) {}
-
-  private of(repo: Repo): SimulatedGithub {
-    const gh = this.repos.get(repo.id);
-    if (!gh) throw new Error('No simulated repository ' + repo.id);
-    return gh;
-  }
-
-  listComments(repo: Repo, since: string) { return this.of(repo).listComments(repo, since); }
-  listIssueComments(repo: Repo, issue: number) { return this.of(repo).listIssueComments(repo, issue); }
-  issue(repo: Repo, issue: number) { return this.of(repo).issue(repo, issue); }
-  branchSha(repo: Repo, branch: string) { return this.of(repo).branchSha(repo, branch); }
-  getOrPostComment(...args: Parameters<GitHubPort['getOrPostComment']>) { return this.of(args[0]).getOrPostComment(...args); }
-  getOrOpenPull(...args: Parameters<GitHubPort['getOrOpenPull']>) { return this.of(args[0]).getOrOpenPull(...args); }
-  labelReview(repo: Repo, issue: number) { return this.of(repo).labelReview(repo, issue); }
-  author(repo: Repo) { return this.of(repo).author(repo); }
-  acknowledge(repo: Repo, comment: number) { return this.of(repo).acknowledge(repo, comment); }
-  git(repo: Repo, args: string[], cwd: string) { return this.of(repo).git(repo, args, cwd); }
-  listIssuesByLabel(repo: Repo, label: string) { return this.of(repo).listIssuesByLabel(repo, label); }
-  getOrCreateIssue(...args: Parameters<GitHubPort['getOrCreateIssue']>) { return this.of(args[0]).getOrCreateIssue(...args); }
-  updateIssue(...args: Parameters<GitHubPort['updateIssue']>) { return this.of(args[0]).updateIssue(...args); }
-  pull(repo: Repo, number: number) { return this.of(repo).pull(repo, number); }
-  mergePull(...args: Parameters<GitHubPort['mergePull']>) { return this.of(args[0]).mergePull(...args); }
-  ensureIntegration(repo: Repo, from: string) { return this.of(repo).ensureIntegration(repo, from); }
-  contains(repo: Repo, head: string, commit: string) { return this.of(repo).contains(repo, head, commit); }
-  fastForward(repo: Repo, branch: string, commit: string) { return this.of(repo).fastForward(repo, branch, commit); }
-}
-
 /** A copy of a seed repository with more in its contract. */
 function seedWith(from: string, to: string, more: object): string {
   cpSync(from, to, { recursive: true });
@@ -241,27 +219,36 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   const root = mkdtempSync(join(tmpdir(), 'neon-scenario-'));
   let time = startTime;
   const now = () => time;
-  const declared = scenario.projects ?? [{ key: 'shelf', seed: scenario.seed, issueNumbers: scenario.issueNumbers, steeringIssues: [], writePaths: ['docs/'], autonomy: 'supervised' as const }];
+  const accountDir = join(root, 'github');
+  const account = new SimulatedAccount(accountDir, now);
+  const declared = scenario.projects ?? (scenario.frontDesk ? [] : [{ key: 'shelf', seed: scenario.seed, issueNumbers: scenario.issueNumbers, steeringIssues: [], writePaths: ['docs/'], autonomy: 'supervised' as const }]);
   const projects: SimProject[] = declared.map((item, index) => {
     const repo = { owner: 'neon-sim', name: item.key, id: 4242 + index };
-    const dir = join(root, 'github', item.key);
+    const dir = join(accountDir, item.key);
     const seed = 'contract' in item && item.contract ? seedWith(join(fixtures, item.seed), join(root, 'seeds', item.key), item.contract) : join(fixtures, item.seed);
     const baseSha = SimulatedGithub.init(dir, repo, seed);
-    return { key: item.key, repo, gh: new SimulatedGithub(dir, now), baseSha };
+    return { key: item.key, repo, gh: account.named(item.key)!.gh, baseSha };
   });
-  const byKey = (key?: string) => {
+  if (scenario.frontDesk) {
+    const repo = { owner: 'neon-sim', name: deskKey, id: 4200 };
+    SimulatedGithub.create(join(accountDir, deskKey), repo);
+    projects.unshift({ key: deskKey, repo, gh: account.named(deskKey)!.gh, baseSha: '' });
+  }
+  const byKey = (key?: string): SimProject => {
     const found = key === undefined ? projects[0] : projects.find((item) => item.key === key);
-    if (!found) throw new Error('Unknown scenario project ' + key);
-    return found;
+    if (found) return found;
+    const created = account.named(key!);
+    if (!created) throw new Error('Unknown scenario project ' + key + ' among ' + account.names().join(', '));
+    return { key: key!, ...created, baseSha: created.gh.firstCommit() };
   };
   const primary = projects[0]!;
-  const gh = new RoutedGithub(new Map(projects.map((item) => [item.repo.id, item.gh])));
   const config: ControlConfig = parseControlConfig({
-    mode: 'sim', simPath: join(root, 'github', primary.key), statePath: join(root, 'state.sqlite3'), spoolPath: join(root, 'spool'),
+    mode: 'sim', simPath: accountDir, statePath: join(root, 'state.sqlite3'), spoolPath: join(root, 'spool'),
     workspacePath: join(root, 'workspace'), workerSocket: join(root, 'worker.sock'), pollMs,
     ...(scenario.testEnvironment ? { apps: { socket: join(root, 'apps.sock'), spoolPath: join(root, 'apps'), domain: 'apps.example.test' } } : {}),
-    projects: declared.map((item, index) => ({
-      ...projects[index]!.repo, baseRef: 'main', policySha: projects[index]!.baseSha, issueNumbers: item.issueNumbers,
+    ...(scenario.frontDesk ? { frontDesk: { ...primary.repo, actorIds: [maintainerId], ...scenario.frontDesk } } : {}),
+    projects: declared.map((item) => ({
+      ...byKey(item.key).repo, baseRef: 'main', policySha: byKey(item.key).baseSha, issueNumbers: item.issueNumbers,
       steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, writePaths: item.writePaths, autonomy: item.autonomy, ...(item.budgets ? { budgets: item.budgets } : {}),
     })),
   });
@@ -269,7 +256,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   mkdirSync(config.workspacePath, { mode: 0o700 });
   const worker = new InProcessWorker(config.spoolPath);
   const apps = scenario.testEnvironment && new InProcessApps(config.apps!.spoolPath, scenario.testEnvironment);
-  const work = new GitCandidateWork(gh, config.workspacePath, config.spoolPath, config.apps?.spoolPath);
+  const work = new GitCandidateWork(account, config.workspacePath, config.spoolPath, config.apps?.spoolPath);
   const events: Record<string, unknown>[] = [];
   const alertLog: ScenarioReport['alerts'] = { heartbeats: [], mails: [] };
   const alerts: Alerts = {
@@ -283,7 +270,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     if (crashArmed && request.op === 'status' && state.getAttempt(request.attemptId)?.stage.startsWith('check:')) throw new DOMException('Stopped', 'AbortError');
     return worker.handle(request);
   };
-  const controller = () => new Controller(config, state, gh, call, work,
+  const controller = () => new Controller(config, state, account, call, work,
     (event, fields) => { events.push({ at: new Date(time).toISOString(), event, ...fields }); }, now, alerts,
     { pause: () => new Promise((resolve) => setImmediate(resolve)), ...(apps ? { apps: (request) => apps.handle(request) } : {}) });
   let control = controller();
@@ -319,7 +306,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     ticks++;
     time += pollMs;
   };
-  const fingerprint = () => JSON.stringify([projects.map((item) => item.gh.snapshot()), state.listRuns(), state.listAttempts(),
+  const fingerprint = () => JSON.stringify([account.names().map((name) => account.named(name)!.gh.snapshot()), state.listRuns(), state.listAttempts(),
     state.listEffects(Number.MAX_SAFE_INTEGER)]);
   const settle = async () => {
     let idle = 0;
@@ -335,7 +322,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     return check(expect, {
       gh: project.gh, repoId: project.repo.id, state, baseSha: project.baseSha, alerts: alertLog, deployed: apps?.asked ?? [],
       frozen: existsSync(frozenMarker(config.statePath)), now: time,
-    }).map((failure) => (scenario.projects ? project.key + ': ' : '') + failure);
+    }).map((failure) => (scenario.projects || scenario.frontDesk ? project.key + ': ' : '') + failure);
   };
 
   try {
@@ -343,7 +330,11 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     const failures: string[] = [];
     let lastComment: { project: SimProject; id: number } | undefined;
     for (const [index, step] of scenario.steps.entries()) {
-      if ('issue' in step) byKey(step.issue.project).gh.createIssue(step.issue.title, step.issue.body, step.issue.labels);
+      if ('issue' in step) {
+        const { title, body, labels, project, author: by } = step.issue;
+        byKey(project).gh.createIssue(title, body, labels, by === 'maintainer' ? maintainerId : by === 'bot' ? botAuthorId : by);
+      } else if ('creation' in step) primary.gh.allowCreation(step.creation === 'allowed');
+      else if ('repository' in step) SimulatedGithub.create(join(accountDir, step.repository), { owner: 'neon-sim', name: step.repository, id: 9000 }, 'Somebody else’s');
       else if ('comment' in step) {
         const { issue, author: by } = step.comment;
         const project = byKey(step.comment.project);
@@ -405,7 +396,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   } finally {
     await control.settle().catch(() => undefined);
     state.close();
-    for (const project of projects) project.gh.close();
+    account.close();
     rmSync(root, { recursive: true, force: true });
   }
 }

@@ -39,11 +39,17 @@ function mockGithub(route: (request: Request, url: URL) => Promise<Response> | R
     assert.equal(url.origin, "https://api.github.com");
     if (url.pathname === "/app/installations/80/access_tokens") {
       assert.equal(request.method, "POST");
-      assert.deepEqual(await request.json(), { repository_ids: [repo.id] });
+      const asked = await request.json() as { permissions?: unknown };
+      if (asked.permissions) {
+        assert.deepEqual(asked, { permissions: { metadata: "read", repository_creation: "write" } }, "a token that creates can do nothing else");
+        return response({ token: "fake-creation-token", expires_at: "2030-01-01T00:00:00Z" });
+      }
+      assert.deepEqual(asked, { repository_ids: [repo.id] });
       return response({ token: "fake-installation-token", expires_at: "2030-01-01T00:00:00Z" });
     }
     if (url.pathname === "/app") return response({ id: 79, slug: "neon-test" });
-    assert.equal(request.headers.get("authorization"), "token fake-installation-token");
+    const creates = url.pathname === "/user/repos" || url.pathname === "/repos/Owner/morpion";
+    assert.equal(request.headers.get("authorization"), creates ? "token fake-creation-token" : "token fake-installation-token");
     if (decodeURI(url.pathname) === "/users/neon-test[bot]") return response(appAuthor);
     return route(request, url);
   };
@@ -286,4 +292,68 @@ test("commits belong to the App's own bot account, and a receipt is a reaction o
   assert.deepEqual(await github.author(repo), {
     name: "neon-test[bot]", email: `${appAuthor.id}+neon-test[bot]@users.noreply.github.com`,
   });
+});
+
+test("creates a private repository once: a lost answer finds it again by its description", async () => {
+  const draft = { name: "morpion", description: "Morpion. Created by Neon for desk #4." };
+  const rawRepository = (extra: Record<string, unknown> = {}) =>
+    ({ id: 77, name: draft.name, private: true, owner: { login: repo.owner }, description: draft.description, ...extra });
+  let existing: ReturnType<typeof rawRepository> | undefined;
+  let creates = 0;
+  let answer: () => Response = () => { throw new TypeError("Socket closed after remote acknowledgement"); };
+  const github = mockGithub(async (request, url) => {
+    if (request.method === "GET") {
+      assert.equal(url.pathname, "/repos/Owner/morpion");
+      return existing ? response(existing) : response({ message: "Not Found" }, { status: 404 });
+    }
+    assert.equal(`${request.method} ${url.pathname}`, "POST /user/repos");
+    assert.deepEqual(await request.json(), { ...draft, private: true, has_wiki: false, has_projects: false, auto_init: false });
+    creates++;
+    return answer();
+  });
+  assert.equal(await github.getOrCreateRepository(repo, draft, false), null);
+  assert.equal(creates, 0);
+  await assert.rejects(github.getOrCreateRepository(repo, draft, true, () => { existing = rawRepository(); }), GitHubTransportError);
+  assert.deepEqual(await github.getOrCreateRepository(repo, draft, true), { owner: "Owner", name: "morpion", id: 77 });
+  assert.equal(creates, 1);
+
+  for (const other of [{ description: "Something else" }, { private: false }]) {
+    existing = rawRepository(other);
+    assert.equal(await github.getOrCreateRepository(repo, draft, true), "taken");
+  }
+  existing = undefined;
+  answer = () => response({ message: "Repository creation failed." }, { status: 422 });
+  assert.equal(await github.getOrCreateRepository(repo, draft, true), "taken", "a repository the App does not see has the name");
+  answer = () => response({ message: "Resource not accessible by integration" }, { status: 403 });
+  await assert.rejects(github.getOrCreateRepository(repo, draft, true), (error) => error instanceof GitHubTransportError && error.status === 403);
+  answer = () => response(rawRepository({ private: false }), { status: 201 });
+  await assert.rejects(github.getOrCreateRepository(repo, draft, true), GitHubConflictError, "never goes on with a public repository");
+  for (const invalid of [{ ...draft, name: "../x" }, { ...draft, name: "Morpion" }, { ...draft, description: "two\nlines" }]) {
+    await assert.rejects(github.getOrCreateRepository(repo, invalid, true), TypeError);
+  }
+});
+
+test("reads the issues opened at the desk with their date, without the pull requests", async () => {
+  const raw = (number: number, extra: Record<string, unknown> = {}) => ({
+    number, user: humanAuthor, body: null, title: "A game", state: "open", labels: [], created_at: createdAt,
+    html_url: `https://github.com/Owner/test-repo/issues/${number}`, ...extra,
+  });
+  const github = mockGithub((_request, url) => {
+    assert.equal(url.pathname, `${ownerPath}/issues`);
+    assert.equal(url.searchParams.get("state"), "open");
+    assert.equal(url.searchParams.get("since"), createdAt);
+    return response([raw(4), raw(5, { pull_request: { url: "x" } })]);
+  });
+  const issues = await github.listOpenedIssues(repo, createdAt);
+  assert.deepEqual(issues.map(({ number, body, authorId, createdAt: at }) => [number, body, authorId, at]), [[4, "", 801, createdAt]]);
+});
+
+test("an empty repository has no branch, and takes one first commit on main", async () => {
+  const github = mockGithub(() => response({ message: "Git Repository is empty." }, { status: 409 }));
+  assert.equal(await github.branchSha(repo, "main"), null);
+  const url = "https://github.com/Owner/test-repo.git";
+  assert.deepEqual(pushArguments(["seed", candidateSha], url),
+    ["push", "--no-recurse-submodules", "--force-with-lease=refs/heads/main:", "--", url, `${candidateSha}:refs/heads/main`]);
+  assert.equal(pushArguments(["seed", candidateSha, "main"], url), undefined);
+  assert.equal(pushArguments(["seed", "HEAD"], url), undefined);
 });

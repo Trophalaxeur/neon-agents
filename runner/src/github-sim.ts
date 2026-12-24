@@ -2,19 +2,20 @@
 // branches in a local bare repository. It enforces the same identities, markers and branch rules as the
 // real port, counts every remote mutation and can lose the acknowledgement of one write (fault injection).
 import { execFile, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import {
-  GitHubConflictError, GitHubTransportError, checkBranch, checkIssue, checkIssueDraft, checkLabel, checkWorkBranch, integrationBranch,
-  markerPresent, orderedComments, pushArguments, renderedBody, repoPath, type Comment, type GitAuthor, type GitHubPort, type Issue, type IssueDraft,
-  type IssuePatch, type ListedIssue, type MergeRequest, type Pull, type PullDraft, type PullState, type Repo,
+  GitHubConflictError, GitHubTransportError, checkBranch, checkIssue, checkIssueDraft, checkLabel, checkRepositoryDraft, checkWorkBranch,
+  integrationBranch, markerPresent, orderedComments, pushArguments, renderedBody, repoPath, type Comment, type GitAuthor, type GitHubPort, type Issue,
+  type IssueDraft, type IssuePatch, type ListedIssue, type MergeRequest, type OpenedIssue, type Pull, type PullDraft, type PullState, type Repo,
+  type RepositoryDraft,
 } from './github.js';
 
 export const simBotId = 900;
-export const simFaults = ['comment', 'pull', 'push', 'issue', 'merge', 'promote'] as const;
+export const simFaults = ['comment', 'pull', 'push', 'issue', 'merge', 'promote', 'repository'] as const;
 export type SimFault = typeof simFaults[number];
 /** Author of the issues the scenario writes, standing for the maintainer or a teammate. */
 export const simHumanId = 17;
@@ -29,6 +30,8 @@ interface SimIssue {
   /** Absent in documents written before issues had authors: a human. */
   authorId?: number;
   authorType?: string;
+  /** Absent in documents written before Neon read new issues. */
+  createdAt?: string;
 }
 
 interface SimPull {
@@ -58,10 +61,15 @@ export interface SimCounters {
   promotions?: number;
   /** Comments with a 👀 from Neon. Absent in documents written before the receipts. */
   acknowledgements?: number;
+  /** Repositories created beside this one. Absent in documents written before the front desk. */
+  repositoryCreates?: number;
 }
 
 interface SimDocument {
   repo: Repo;
+  description?: string;
+  /** The App may not create a repository beside this one. */
+  creationRefused?: boolean;
   nextNumber: number;
   nextCommentId: number;
   issues: SimIssue[];
@@ -102,6 +110,19 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', [...gitConfig, ...args], { cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
+function readDocument(db: DatabaseSync): SimDocument {
+  return JSON.parse(String(db.prepare('SELECT data FROM doc WHERE id = 1').get()?.data)) as SimDocument;
+}
+
+function documentIn(dir: string): SimDocument {
+  const db = new DatabaseSync(join(dir, 'github.db'), { readOnly: true, timeout: 5000 });
+  try {
+    return readDocument(db);
+  } finally {
+    db.close();
+  }
+}
+
 export class SimulatedGithub implements GitHubPort {
   private readonly db: DatabaseSync;
   private readonly remote: string;
@@ -115,14 +136,9 @@ export class SimulatedGithub implements GitHubPort {
 
   /** Creates the simulated repository from a seed directory and returns the SHA of `main`. */
   static init(dir: string, repo: Repo, seed: string): string {
-    repoPath(repo);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (existsSync(join(dir, 'github.db'))) throw new Error('Simulated GitHub already exists in ' + dir);
+    SimulatedGithub.create(dir, repo);
     const remote = join(dir, 'remote.git');
-    git(dir, ['init', '--quiet', '--bare', '--initial-branch=main', remote]);
-    git(remote, ['config', 'uploadpack.allowReachableSHA1InWant', 'true']);
     const temp = mkdtempSync(join(tmpdir(), 'neon-sim-seed-'));
-    let baseSha: string;
     try {
       const work = join(temp, 'tree');
       cpSync(seed, work, { recursive: true });
@@ -130,14 +146,24 @@ export class SimulatedGithub implements GitHubPort {
       git(work, ['add', '--all']);
       git(work, ['commit', '--quiet', '-m', 'Seed synthetic recette repository']);
       git(work, ['push', '--quiet', 'file://' + remote, 'main:refs/heads/main']);
-      baseSha = git(work, ['rev-parse', 'HEAD']).trim();
+      return git(work, ['rev-parse', 'HEAD']).trim();
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
+  }
+
+  /** Creates a simulated repository without any commit. */
+  static create(dir: string, repo: Repo, description = ''): void {
+    repoPath(repo);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (existsSync(join(dir, 'github.db'))) throw new Error('Simulated GitHub already exists in ' + dir);
+    const remote = join(dir, 'remote.git');
+    git(dir, ['init', '--quiet', '--bare', '--initial-branch=main', remote]);
+    git(remote, ['config', 'uploadpack.allowReachableSHA1InWant', 'true']);
     const db = new DatabaseSync(join(dir, 'github.db'));
     try {
       const document: SimDocument = {
-        repo, nextNumber: 1, nextCommentId: 1001, issues: [], comments: [], pulls: [],
+        repo, description, nextNumber: 1, nextCommentId: 1001, issues: [], comments: [], pulls: [],
         counters: { commentPosts: 0, pullCreates: 0, pushes: 0, labels: 0 }, faults: [],
       };
       db.exec('PRAGMA journal_mode = WAL; CREATE TABLE doc (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL) STRICT;');
@@ -145,7 +171,6 @@ export class SimulatedGithub implements GitHubPort {
     } finally {
       db.close();
     }
-    return baseSha;
   }
 
   close(): void {
@@ -239,7 +264,7 @@ export class SimulatedGithub implements GitHubPort {
     const created = this.mutate((document) => {
       const issue: SimIssue = {
         number: document.nextNumber++, title: draft.title, body: payload, state: 'open', isPullRequest: false,
-        labels: [...new Set(draft.labels)], authorId: simBotId, authorType: 'Bot',
+        labels: [...new Set(draft.labels)], authorId: simBotId, authorType: 'Bot', createdAt: new Date(this.now()).toISOString(),
       };
       document.issues.push(issue);
       document.counters.issueCreates = (document.counters.issueCreates ?? 0) + 1;
@@ -338,6 +363,34 @@ export class SimulatedGithub implements GitHubPort {
     });
   }
 
+  async listOpenedIssues(repo: Repo, since: string): Promise<OpenedIssue[]> {
+    // An edit does not move the date here: what is read again was read when it was created.
+    return this.read(repo).issues.filter((item) => !item.isPullRequest && item.state === 'open' && Date.parse(item.createdAt ?? '') >= Date.parse(since))
+      .map((item) => ({ ...this.toListed(repo, item), createdAt: item.createdAt! })).sort((left, right) => left.number - right.number);
+  }
+
+  /** The repositories of the account are the sibling directories of this one, each under its name. */
+  async getOrCreateRepository(
+    beside: Repo, draft: RepositoryDraft, allowPost: boolean, beforeWrite?: () => void,
+  ): Promise<Repo | 'taken' | null> {
+    checkRepositoryDraft(draft);
+    if (this.read(beside).creationRefused) throw new GitHubTransportError('repository creation token', 422);
+    const account = dirname(this.dir);
+    const dir = join(account, draft.name);
+    if (existsSync(join(dir, 'github.db'))) {
+      const found = documentIn(dir);
+      return found.description === draft.description ? found.repo : 'taken';
+    }
+    if (!allowPost) return null;
+    beforeWrite?.();
+    const ids = readdirSync(account).filter((name) => existsSync(join(account, name, 'github.db'))).map((name) => documentIn(join(account, name)).repo.id);
+    const repo: Repo = { owner: beside.owner, name: draft.name, id: Math.max(...ids) + 1 };
+    SimulatedGithub.create(dir, repo, draft.description);
+    this.mutate((document) => { document.counters.repositoryCreates = (document.counters.repositoryCreates ?? 0) + 1; });
+    this.lose('repository');
+    return repo;
+  }
+
   async git(repo: Repo, args: string[], cwd: string): Promise<string> {
     this.read(repo);
     const [operation, first, second] = args;
@@ -360,7 +413,7 @@ export class SimulatedGithub implements GitHubPort {
     } catch {
       throw new GitHubTransportError('git ' + operation);
     }
-    if (operation === 'push') {
+    if (push) {
       this.mutate((document) => { document.counters.pushes++; });
       this.lose('push');
     }
@@ -373,7 +426,8 @@ export class SimulatedGithub implements GitHubPort {
     labels.forEach(checkLabel);
     return this.mutate((document) => {
       const number = document.nextNumber++;
-      document.issues.push({ number, title, body, state: 'open', isPullRequest: false, labels: [...new Set(labels)], authorId, authorType: 'User' });
+      document.issues.push({ number, title, body, state: 'open', isPullRequest: false, labels: [...new Set(labels)], authorId, authorType: 'User',
+        createdAt: new Date(this.now()).toISOString() });
       return number;
     });
   }
@@ -479,6 +533,11 @@ export class SimulatedGithub implements GitHubPort {
     return mergeSha;
   }
 
+  /** The maintainer grants the App the right to create repositories beside this one, or takes it back. */
+  allowCreation(allowed: boolean): void {
+    this.mutate((document) => { document.creationRefused = !allowed; });
+  }
+
   /** Arms a one-shot fault: the next write of that kind succeeds remotely but its acknowledgement is lost. */
   armFault(kind: SimFault): void {
     this.mutate((document) => { document.faults.push(kind); });
@@ -494,6 +553,11 @@ export class SimulatedGithub implements GitHubPort {
     const pulls = document.pulls.map((pull) => ({ ...pull, headSha: this.headOf(pull) }));
     return { repo: document.repo, issues: document.issues, comments: document.comments, pulls, branches,
       counters: document.counters, faults: document.faults };
+  }
+
+  /** The commit `main` started from, or an empty text. */
+  firstCommit(): string {
+    return this.ref('main') ? git(this.remote, ['rev-list', '--max-parents=0', 'refs/heads/main']).trim() : '';
   }
 
   /** Content of a file on a branch of the simulated remote, or null when absent. */
@@ -572,8 +636,7 @@ export class SimulatedGithub implements GitHubPort {
   }
 
   private read(repo?: Repo): SimDocument {
-    const row = this.db.prepare('SELECT data FROM doc WHERE id = 1').get();
-    const document = JSON.parse(String(row?.data)) as SimDocument;
+    const document = readDocument(this.db);
     if (repo && (repo.id !== document.repo.id || repo.owner !== document.repo.owner || repo.name !== document.repo.name)) {
       throw new GitHubConflictError('simulated repository identity');
     }
@@ -593,4 +656,60 @@ export class SimulatedGithub implements GitHubPort {
       throw error;
     }
   }
+}
+
+/**
+ * Every simulated repository of one account, a directory each, behind one port. A repository Neon creates joins them on
+ * its first use.
+ */
+export class SimulatedAccount implements GitHubPort {
+  private readonly repos = new Map<number, SimulatedGithub>();
+
+  constructor(private readonly dir: string, private readonly now: () => number = Date.now) {}
+
+  /** The repository with this name, or undefined. */
+  named(name: string): { repo: Repo; gh: SimulatedGithub } | undefined {
+    const dir = join(this.dir, name);
+    if (!existsSync(join(dir, 'github.db'))) return undefined;
+    const { repo } = documentIn(dir);
+    const known = this.repos.get(repo.id);
+    const gh = known ?? new SimulatedGithub(dir, this.now);
+    this.repos.set(repo.id, gh);
+    return { repo, gh };
+  }
+
+  names(): string[] {
+    return readdirSync(this.dir).filter((name) => existsSync(join(this.dir, name, 'github.db'))).sort();
+  }
+
+  close(): void {
+    for (const gh of this.repos.values()) gh.close();
+  }
+
+  private of(repo: Repo): SimulatedGithub {
+    const gh = this.repos.get(repo.id) ?? this.named(repo.name)?.gh;
+    if (!gh) throw new GitHubTransportError('installation token', 404);
+    return gh;
+  }
+
+  listComments(repo: Repo, since: string) { return this.of(repo).listComments(repo, since); }
+  listIssueComments(repo: Repo, issue: number) { return this.of(repo).listIssueComments(repo, issue); }
+  issue(repo: Repo, issue: number) { return this.of(repo).issue(repo, issue); }
+  branchSha(repo: Repo, branch: string) { return this.of(repo).branchSha(repo, branch); }
+  getOrPostComment(...args: Parameters<GitHubPort['getOrPostComment']>) { return this.of(args[0]).getOrPostComment(...args); }
+  getOrOpenPull(...args: Parameters<GitHubPort['getOrOpenPull']>) { return this.of(args[0]).getOrOpenPull(...args); }
+  labelReview(repo: Repo, issue: number) { return this.of(repo).labelReview(repo, issue); }
+  author(repo: Repo) { return this.of(repo).author(repo); }
+  acknowledge(repo: Repo, comment: number) { return this.of(repo).acknowledge(repo, comment); }
+  git(repo: Repo, args: string[], cwd: string) { return this.of(repo).git(repo, args, cwd); }
+  listIssuesByLabel(repo: Repo, label: string) { return this.of(repo).listIssuesByLabel(repo, label); }
+  getOrCreateIssue(...args: Parameters<GitHubPort['getOrCreateIssue']>) { return this.of(args[0]).getOrCreateIssue(...args); }
+  updateIssue(...args: Parameters<GitHubPort['updateIssue']>) { return this.of(args[0]).updateIssue(...args); }
+  pull(repo: Repo, number: number) { return this.of(repo).pull(repo, number); }
+  mergePull(...args: Parameters<GitHubPort['mergePull']>) { return this.of(args[0]).mergePull(...args); }
+  ensureIntegration(repo: Repo, from: string) { return this.of(repo).ensureIntegration(repo, from); }
+  contains(repo: Repo, head: string, commit: string) { return this.of(repo).contains(repo, head, commit); }
+  fastForward(repo: Repo, branch: string, commit: string) { return this.of(repo).fastForward(repo, branch, commit); }
+  listOpenedIssues(repo: Repo, since: string) { return this.of(repo).listOpenedIssues(repo, since); }
+  getOrCreateRepository(...args: Parameters<GitHubPort['getOrCreateRepository']>) { return this.of(args[0]).getOrCreateRepository(...args); }
 }

@@ -82,6 +82,8 @@ export interface Run {
   resumedFrom?: string
   /** First preparation of the request this run belongs to; absent on that one, and on runs older than the field. */
   instruction?: string
+  /** The front desk issue this request came from, and its run there; on the first preparation of the request only. */
+  requestedBy?: { repoId: number; issue: number; runId: string }
   /** What happens to a blocked run of an autonomous project; absent when the maintainer has to act. */
   recovery?: Recovery
   /** Recoveries Neon already went through for this story or preparation: each one happens once. */

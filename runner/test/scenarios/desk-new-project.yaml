@@ -1,0 +1,33 @@
+id: desk-new-project
+title: One request at the front desk becomes a private repository, a specification and a delivered lot, with nobody in between
+frontDesk: {}
+testEnvironment: [online]
+steps:
+  - issue: { title: Medieval board, body: "A board with my reading statistics, medieval style." }
+  - tick: 2
+  - check:
+      runs: { 1: { status: publishing } }
+      noRun: [2]
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed } }
+    counters: { repositoryCreates: 1, issueCreates: 0, commentPosts: 1 }
+    commented:
+      1:
+        - Neon created the private repository
+        - A year without a book shows 0.
+        - https://medieval-board.apps.example.test
+    events:
+      1: [run.admitted, step.started, decision.recorded, effect.intent, effect.confirmed, run.finished]
+    roleVersions: { intake: intake@1.0.0, spec: spec@1.0.0 }
+  - project: medieval-board
+    lots: { lot-1: { status: done, stories: 3 } }
+    closed: [1]
+    mainAt: neon/integration
+    contents:
+      main:docs/specification.md: "> A board with my reading statistics, medieval style."
+      main:LICENSE: neon-sim
+      main:.neon/config.json: node src/server.js
+    commented:
+      1: [medieval-board.apps.example.test]

@@ -172,7 +172,11 @@ interface RoleBrief {
   feedback?: unknown;
   /** What the `user` role is asked, and the request in the maintainer's words. */
   matter?: { kind?: unknown; options?: { option?: unknown }[] };
-  request?: { body?: unknown };
+  request?: { title?: unknown; body?: unknown };
+  /** What the front desk knows, for the `intake` role. */
+  projects?: { name?: unknown }[];
+  /** Documents of the project, for the planner. */
+  refs?: { spec?: unknown[] };
   /** Checks that stopped the story of a `block`. */
   failed?: { name?: unknown }[];
   /** Set for the review of a change, absent for the review of a plan. */
@@ -234,6 +238,9 @@ function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
     story(2, 'Average pages per book', ['US1'], ['docs/spec.md#statistics']),
     story(3, 'Show the statistics with shelf stats', ['US1', 'US2'], ['docs/spec.md#commands']),
   ];
+  const [document] = brief.refs?.spec ?? [];
+  // A project Neon created has its own specification, and none of the files of the Shelf.
+  if (typeof document === 'string' && document !== 'docs/spec.md') for (const item of stories) item.refs = [document];
   if (script.has('bad-ref')) stories[1]!.refs = ['docs/missing.md'];
   if (script.has('cycle')) stories[0]!.deps = ['US3'];
   if (script.has('overbuilt') && !brief.feedback) {
@@ -244,6 +251,34 @@ function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
     if (target) target.summary += '\n\nneon-sim: ' + directive;
   }
   return partOf(brief) ? stories.slice(0, 1) : stories;
+}
+
+/**
+ * The scripted front desk: a new project named after the request, unless its text says `neon-sim: project <name>`, or
+ * `neon-sim: which`, which asks first.
+ */
+function intakeTurn(brief: RoleBrief): Record<string, unknown> {
+  const body = String(brief.request?.body ?? '');
+  const answer = String((brief.answers ?? []).at(-1)?.answer ?? '');
+  const asks = /^neon-sim: *which *$/m.test(body);
+  const none = { project: '', name: '', description: '', kind: 'none', question: '' };
+  if (asks && !answer) return { ...none, destination: 'needs_input', reason: 'Two projects fit.', question: 'Which project is it about?' };
+  const named = /^neon-sim: *project ([a-z0-9-]+) *$/m.exec(body)?.[1] ?? (brief.projects ?? []).map(({ name }) => String(name)).find((name) => answer.includes(name));
+  if (named) return { ...none, destination: 'existing', project: named, reason: 'The request extends ' + named + '.' };
+  const title = String(brief.request?.title ?? '');
+  return {
+    ...none, destination: 'new', name: title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), description: 'A synthetic project about ' + title + '.',
+    kind: /^neon-sim: *command *$/m.test(body) ? 'command' : 'web', reason: 'Nothing like it exists yet.',
+  };
+}
+
+function specTurn(brief: RoleBrief): Record<string, unknown> {
+  const title = String(brief.request?.title ?? '');
+  return {
+    title, summary: title + ', as the request describes it.',
+    sections: [{ heading: 'Statistics', rules: [{ text: 'It counts the books read per year.', added: false }, { text: 'A year without a book shows 0.', added: true }] }],
+    examples: ['Two books read in 2026 give 2.'], outOfScope: ['Accounts.'], open: [],
+  };
 }
 
 /** The scripted customer: it lets everything through, unless the request says otherwise. */
@@ -316,6 +351,10 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
     }
     case 'user':
       return userTurn(value);
+    case 'intake':
+      return intakeTurn(value);
+    case 'spec':
+      return specTurn(value);
     case 'proportionality':
       if (value.candidate) {
         const directive = storyDirective(value as StoryBrief);

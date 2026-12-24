@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "refs": { "spec": ["docs/specification.md"], "code": ["src/", "public/"] },
+  "stories": { "source": "markdown" },
+  "checks": [
+    { "name": "lint", "run": "node scripts/lint.mjs" },
+    { "name": "test", "run": "node --test" }
+  ],
+  "writePaths": ["src/", "public/", "test/", "README.md"],
+  "app": { "start": "node src/server.js", "port": 3000, "data": "data/" }
+}

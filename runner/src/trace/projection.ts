@@ -9,10 +9,12 @@ export const traceSchemaVersion = 1;
 export const personas: Record<string, string> = {
   dev: 'Gérard', verifier: 'Banc d’essai', controller: 'Marcel', maintainer: 'Patron',
   triage: 'Monique', planner: 'Martine', proportionality: 'JeanMichel', qa: 'Bernard', user: 'Ginette', visit: 'Ginette', look: 'Ginette',
-  'prepare-graph': 'Marcel', 'story-graph': 'Marcel', 'user-graph': 'Marcel',
+  intake: 'Monique', spec: 'Josiane',
+  'prepare-graph': 'Marcel', 'story-graph': 'Marcel', 'user-graph': 'Marcel', 'desk-graph': 'Marcel',
 };
 const plannedSteps: Record<string, string[]> = {
   'poc-docs': ['dev', 'verify', 'publish'], prepare: ['prepare', 'triage', 'planner'], story: ['dev', 'publish', 'merge'],
+  desk: ['desk', 'intake'],
 };
 
 export interface Segment {

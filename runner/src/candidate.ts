@@ -7,7 +7,7 @@ import { dirname, join, relative } from 'node:path';
 import { TextDecoder } from 'node:util';
 import type { Project, RepoContractV2 } from './config.js';
 import { repoContractSchema, repoContractV2Schema, repoPath, sha } from './config.js';
-import { integrationBranch, type GitHubPort } from './github.js';
+import { integrationBranch, type GitHubPort, type Repo } from './github.js';
 import { mayWrite, type Rights } from './policy.js';
 
 export interface ChangedFile {
@@ -46,6 +46,9 @@ export interface ChangeStat {
   removed: number;
 }
 
+/** Text files by path. */
+export type Files = Readonly<Record<string, string>>;
+
 export interface JournalEntry extends CommitOptions {
   path: string;
   content: string;
@@ -69,6 +72,12 @@ export interface CandidateWork {
   recordJournal(project: Project, runId: string, head: string, entry: JournalEntry): Promise<string>;
   /** Leaves the archive of a commit to the test environment, as `<name>/<commit>.tar`. */
   stageApp(project: Project, runId: string, commit: string, name: string): Promise<void>;
+  /** A checkout for the agents of a run that has no repository yet; returns its only commit. */
+  blank(runId: string, files: Files, options: CommitOptions): string;
+  /** The first commit of a repository: the same files, message and date give the same one again. */
+  firstCommit(repo: Repo, runId: string, files: Files, options: CommitOptions): Promise<string>;
+  /** Pushes it, which the remote refuses once the repository has a commit. */
+  pushFirst(repo: Repo, runId: string, commit: string): Promise<void>;
 }
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -187,7 +196,7 @@ export class GitCandidateWork implements CandidateWork {
   }
 
   /** Commits carry the account Neon writes with: on GitHub, a made-up address can belong to somebody else. */
-  private async sign(project: Project, local: string): Promise<void> {
+  private async sign(project: Repo, local: string): Promise<void> {
     const { name, email } = await this.gh.author(project);
     git(local, ['config', 'user.name', name]);
     git(local, ['config', 'user.email', email]);
@@ -399,6 +408,51 @@ export class GitCandidateWork implements CandidateWork {
     }
   }
 
+  private freshIndex(local: string): { GIT_INDEX_FILE: string } {
+    return { GIT_INDEX_FILE: join(local, '.git', 'neon-index-' + randomUUID()) };
+  }
+
+  /** The tree of an index once these files are in it. */
+  private writeTree(local: string, files: Files, index: { GIT_INDEX_FILE: string }): string {
+    for (const [path, content] of Object.entries(files)) {
+      const blob = git(local, ['hash-object', '-w', '--stdin'], content).toString().trim();
+      git(local, ['update-index', '--add', '--cacheinfo', '100644,' + blob + ',' + path], undefined, index);
+    }
+    return git(local, ['write-tree'], undefined, index).toString().trim();
+  }
+
+  private rootCommit(local: string, files: Files, { message, at }: CommitOptions, identity: Record<string, string> = {}): string {
+    const index = this.freshIndex(local);
+    try {
+      return sha.parse(git(local, ['commit-tree', this.writeTree(local, files, index)], message, { ...commitDates(at), ...identity }).toString().trim());
+    } finally {
+      rmSync(index.GIT_INDEX_FILE, { force: true });
+    }
+  }
+
+  blank(runId: string, files: Files, options: CommitOptions): string {
+    const paths = this.paths(runId);
+    mkdirSync(paths.local, { recursive: true, mode: 0o700 });
+    git(paths.local, ['init', '--quiet']);
+    // This commit never leaves the machine.
+    const commit = this.rootCommit(paths.local, files, options, {
+      GIT_AUTHOR_NAME: 'Neon', GIT_AUTHOR_EMAIL: 'neon@localhost', GIT_COMMITTER_NAME: 'Neon', GIT_COMMITTER_EMAIL: 'neon@localhost',
+    });
+    git(paths.local, ['update-ref', 'refs/heads/neon-base', commit]);
+    this.exportBase(paths, commit);
+    return commit;
+  }
+
+  async firstCommit(repo: Repo, runId: string, files: Files, options: CommitOptions): Promise<string> {
+    const { local } = this.paths(runId);
+    await this.sign(repo, local);
+    return this.rootCommit(local, files, options);
+  }
+
+  async pushFirst(repo: Repo, runId: string, commit: string): Promise<void> {
+    await this.gh.git(repo, ['seed', sha.parse(commit)], this.paths(runId).local);
+  }
+
   async recordJournal(project: Project, runId: string, head: string, entry: JournalEntry): Promise<string> {
     const { local } = this.paths(runId);
     repoPath.parse(entry.path.replace(/^\./, ''));
@@ -407,12 +461,10 @@ export class GitCandidateWork implements CandidateWork {
     // One entry per story: it is there already after a lost acknowledgement, or once an older state was restored.
     if (git(local, ['ls-tree', head, '--', entry.path]).length) return head;
     await this.sign(project, local);
-    const blob = git(local, ['hash-object', '-w', '--stdin'], entry.content).toString().trim();
-    const index = { GIT_INDEX_FILE: join(local, '.git', 'neon-journal-' + randomUUID()) };
+    const index = this.freshIndex(local);
     try {
       git(local, ['read-tree', head], undefined, index);
-      git(local, ['update-index', '--add', '--cacheinfo', '100644,' + blob + ',' + entry.path], undefined, index);
-      const tree = git(local, ['write-tree'], undefined, index).toString().trim();
+      const tree = this.writeTree(local, { [entry.path]: entry.content }, index);
       const commit = git(local, ['commit-tree', tree, '-p', head], entry.message, commitDates(entry.at)).toString().trim();
       const touched = lines(git(local, ['diff-tree', '-r', '--name-only', '--no-commit-id', commit]));
       if (touched.length !== 1 || touched[0] !== entry.path) throw new Error('The journal commit touches more than its entry');
