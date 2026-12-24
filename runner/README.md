@@ -293,6 +293,14 @@ see, gone, show). The worker plays them on the candidate, application and browse
 (`src/worker/player.ts`, image of `Containerfile.browser`), and she judges the pictures, the text and the errors of the page (role
 `look`). What a user would notice goes back to dev once, like a quality concern, then opens a `D<n>`. Visits that prove nothing are
 written again once; after that, a `D<n>` says that no agent saw the application work.
+What no visit can bring about (data that no page can add yet, a restart, another port, another day) is left to the tests: the visits then
+show what a visitor meets meanwhile, such as an empty list.
+
+**Checking the look.** `evals/look.yaml` holds small applications, a change of each and the fault laid in it, if any. `neon eval look`,
+with the options of `neon eval user`, commits the change, has Ginette write the visits, plays them in the browser and has her judge them, like in
+a real run. Play them all after any change to `roles/visit/ROLE.md`, `roles/look/ROLE.md` or to the model. Last run: 2026-12-24,
+`visit@1.1.0 look@1.1.0` on `gpt-6.3-astra`: 19 turns of 19 as expected (every case once, three of
+them three more times), about 40,000 tokens a turn.
 
 **Online.** Once the base branch holds a lot, by itself or by `/neon promote`, the controller hands the archive of that commit to the
 test environment, a third service (`neon apps --config <file>`, `src/apps/`) under its own user:

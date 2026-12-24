@@ -2,13 +2,11 @@
 
 Newest first. Each entry says why it was left out and when it is needed.
 
-## A look asks for what a browser cannot do
+## A visit that starts from a data file
 
-The first story of an application often shows data that no page can add yet. Ginette then answers `unclear` twice, since the
-visits start from empty data, and a `D<n>` holds the merge (story US1 of issue #34, 2026-12-24). She even asked for a restart on another
-port. Two parts: `look` treats such a criterion like one that does not show, and leaves it to the tests; or a visit may start from a
-file it writes in the `data` directory. The first is a few words in `roles/look/ROLE.md`, to play again on the recorded cases.
-**Now for the first part: a supervised project would ask the maintainer each time.**
+The first story of an application often shows data that no page can add yet. The visits start from empty data, so nobody sees the
+filled page before the next story: the tests alone judge it. A visit could start from a file it writes in the `data` directory.
+**When a fault of such a page gets through.**
 
 ## The base branch moved by hand
 
@@ -21,12 +19,10 @@ starts, when its branch is an ancestor of the base, and say so when it is not. *
 Each story leaves its `neon/<lot>/…` branch on GitHub: fourteen were removed by hand on 2026-12-24. Neon could delete its own once the
 journal entry is written. **When the list gets in the way.**
 
-## Recorded cases for the two looks at an application
+## Recorded cases for the quality review
 
-The `user` role has its cases in `evals/user.yaml`, played by `neon eval user`. `visit` and `look` were tried on seven small changes
-with the real agent and a real browser on 2026-12-24 (four faults seen, three sound pages passed, once the text of `visit` was
-corrected), by a script that is not in the repository: it has to build the candidates and play them, which `neon eval` cannot do
-yet. Bernard (`qa`) has no recorded case either. **Before changing the text or the model of one of these roles.**
+`user`, `visit` and `look` have their cases, played by `neon eval`. Bernard (`qa`) has none: his text was tried by hand on the commits
+of real stories. `src/bench.ts` already builds a candidate from a case. **Before changing his text or his model.**
 
 ## Take an application down
 

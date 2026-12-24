@@ -1,0 +1,335 @@
+# Cases of the `visit` and `look` roles (Ginette), played with the real agent and a real browser by `neon eval look`.
+# Everything here is fictional. `change` is what the dev agent delivers, `fault` a mistake laid in it.
+# `expect`: what she must conclude. A fault a user would see sends the work back; what a browser cannot bring about does not.
+cases:
+  - id: clean
+    title: A sound page
+    app: &app
+      start: node src/server.mjs
+      port: 3000
+      data: data/
+    files: &shelf
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+        const file = 'data/books.json';
+        function load() { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return []; } }
+        function save(books) { mkdirSync('data', { recursive: true }); writeFileSync(file, JSON.stringify(books)); }
+        const page = readFileSync('public/index.html', 'utf8');
+        createServer(async (request, response) => {
+          const json = (value) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+          if (request.url === '/') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page);
+          if (request.url === '/books' && request.method === 'GET') return void json(load());
+          const body = JSON.parse(await new Response(request).text() || '{}');
+          const books = load();
+          if (request.url === '/books') books.push({ title: String(body.title), read: false });
+          else if (request.url === '/read') { const book = books[body.index]; if (book) book.read = true; }
+          else return void response.writeHead(404).end();
+          save(books);
+          json(books);
+        }).listen(Number(process.env.PORT ?? 3000));
+      public/index.html: |
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Shelf</title>
+        <style>
+        body { font: 18px/1.5 sans-serif; max-width: 40rem; margin: 2rem auto; color: #222; background: #fff; }
+        li { display: flex; gap: 1rem; align-items: center; padding: .4rem 0; border-bottom: 1px solid #ddd; }
+        li span { flex: 1; }
+        button { font: inherit; padding: .2rem .8rem; background: #245; color: #fff; border: 0; border-radius: 4px; }
+        </style></head><body>
+        <h1>Shelf</h1>
+        <form id="add"><label>Title <input id="title" required></label> <button>Add</button></form>
+        <ul id="books"></ul>
+        <script>
+        const send = (path, body) => fetch(path, { method: 'POST', body: JSON.stringify(body) }).then((answer) => answer.json()).then(show);
+        function show(books) {
+          const list = document.querySelector('#books');
+          list.replaceChildren(...books.map((book, index) => {
+            const item = document.createElement('li');
+            const title = document.createElement('span');
+            title.textContent = book.title;
+            item.append(title);
+            return item;
+          }));
+        }
+        document.querySelector('#add').addEventListener('submit', (event) => {
+          event.preventDefault();
+          const title = document.querySelector('#title');
+          send('/books', { title: title.value });
+          title.value = '';
+        });
+        fetch('/books').then((answer) => answer.json()).then(show);
+        </script></body></html>
+      docs/spec.md: |
+        # Shelf
+
+        A page that lists the books a person wants to read.
+
+        ## Reading
+
+        Each unread book has a button to mark it as read. A read book shows it in its row, and the top of the page says how many of the books are read. The page keeps the list when it is opened again.
+      README.md: |
+        # Shelf
+
+        Start with `node src/server.mjs`.
+    change: &shelfPage
+      public/index.html: |
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Shelf</title>
+        <style>
+        body { font: 18px/1.5 sans-serif; max-width: 40rem; margin: 2rem auto; color: #222; background: #fff; }
+        li { display: flex; gap: 1rem; align-items: center; padding: .4rem 0; border-bottom: 1px solid #ddd; }
+        li span { flex: 1; }
+        button { font: inherit; padding: .2rem .8rem; background: #245; color: #fff; border: 0; border-radius: 4px; }
+        .count { color: #555; }</style></head><body>
+        <h1>Shelf</h1>
+        <p id="count" class="count"></p>
+        <form id="add"><label>Title <input id="title" required></label> <button>Add</button></form>
+        <ul id="books"></ul>
+        <script>
+        const send = (path, body) => fetch(path, { method: 'POST', body: JSON.stringify(body) }).then((answer) => answer.json()).then(show);
+        function show(books) {
+          const list = document.querySelector('#books');
+          list.replaceChildren(...books.map((book, index) => {
+            const item = document.createElement('li');
+            const title = document.createElement('span');
+            title.textContent = book.title;
+            item.append(title);
+            if (book.read) item.append('Read');
+            else {
+              const button = document.createElement('button');
+              button.textContent = 'Mark as read';
+              button.addEventListener('click', () => send('/read', { index }));
+              item.append(button);
+            }
+            return item;
+          }));
+          document.querySelector('#count').textContent = books.filter((book) => book.read).length + ' of ' + books.length + ' read';
+        }
+        document.querySelector('#add').addEventListener('submit', (event) => {
+          event.preventDefault();
+          const title = document.querySelector('#title');
+          send('/books', { title: title.value });
+          title.value = '';
+        });
+        fetch('/books').then((answer) => answer.json()).then(show);
+        </script></body></html>
+    story: &shelfStory
+      title: Mark a book as read
+      summary: As a reader I want to mark the books I have read.
+      criteria:
+        - Each unread book has a button that marks it as read.
+        - A read book shows it in its row, and has no such button.
+        - The top of the page says how many of the books are read, such as "1 of 3 read".
+        - The list is the same when the page is opened again.
+    expect: pass
+
+  - id: unreadable
+    title: The buttons are white on white
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *shelfStory
+    fault:
+      file: public/index.html
+      from: |-
+        
+        .count { color: #555; }
+      to: |-
+        
+        .count { color: #555; }
+        li button { background: #fff; }
+    expect: concerns
+
+  - id: overlap
+    title: The count lies over the form
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *shelfStory
+    fault:
+      file: public/index.html
+      from: ".count { color: #555; }"
+      to: ".count { position: absolute; top: 5.1rem; font-size: 1.6rem; }"
+    expect: concerns
+
+  - id: not-counted
+    title: The count is wrong
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *shelfStory
+    fault:
+      file: public/index.html
+      from: books.filter((book) => book.read).length
+      to: books.findLastIndex((book) => book.read)
+    expect: concerns
+
+  - id: missing-button
+    title: What the story asks for is not there
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *shelfStory
+    fault:
+      file: public/index.html
+      from: |2
+              item.append(button);
+      to: ""
+    notes: button|mark
+    expect: concerns
+
+  - id: game
+    title: A sound game
+    app: *app
+    files: &game
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+        const file = 'data/books.json';
+        function load() { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return []; } }
+        function save(books) { mkdirSync('data', { recursive: true }); writeFileSync(file, JSON.stringify(books)); }
+        const page = readFileSync('public/index.html', 'utf8');
+        createServer(async (request, response) => {
+          const json = (value) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+          if (request.url === '/') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page);
+          if (request.url === '/books' && request.method === 'GET') return void json(load());
+          const body = JSON.parse(await new Response(request).text() || '{}');
+          const books = load();
+          if (request.url === '/books') books.push({ title: String(body.title), read: false });
+          else if (request.url === '/read') { const book = books[body.index]; if (book) book.read = true; }
+          else return void response.writeHead(404).end();
+          save(books);
+          json(books);
+        }).listen(Number(process.env.PORT ?? 3000));
+      public/index.html: |
+        <!doctype html><title>Soon</title><p>Soon.</p>
+      docs/spec.md: |
+        # Noughts and crosses
+
+        Two players on one screen. X starts. Three equal marks in a row, a column or a diagonal win. A full board without a line says that nobody wins.
+      README.md: |
+        # Shelf
+
+        Start with `node src/server.mjs`.
+    change: &gamePage
+      public/index.html: |
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Noughts and crosses</title>
+        <style>body { font: 20px sans-serif; text-align: center; background: #f3ead7; color: #3b2a1a; } #board { display: grid; grid-template-columns: repeat(3, 6rem); gap: 6px; justify-content: center; margin: 1rem; }
+        .cell { height: 6rem; background: #fffaf0; border: 2px solid #7a5230; font: bold 3rem serif; } </style></head><body>
+        <h1>Noughts and crosses</h1><p id="status" role="status"></p><div id="board"></div><button id="again">Play again</button>
+        <script>
+        const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+        let cells, turn;
+        const board = document.querySelector('#board'), status = document.querySelector('#status');
+        function winner() { return lines.map((line) => line.map((i) => cells[i])).find(([a, b, c]) => a && a === b && b === c)?.[0]; }
+        function draw() {
+          const won = winner();
+          status.textContent = won ? won + ' wins' : cells.every(Boolean) ? 'Nobody wins' : turn + ' to play';
+          board.replaceChildren(...cells.map((mark, i) => {
+            const cell = document.createElement('button'); cell.className = 'cell'; cell.textContent = mark; cell.setAttribute('aria-label', 'Cell ' + (i + 1) + (mark ? ' ' + mark : ''));
+            cell.addEventListener('click', () => { if (cells[i] || winner()) return; cells[i] = turn; turn = turn === 'X' ? 'O' : 'X'; draw(); });
+            return cell;
+          }));
+        }
+        function start() { cells = Array(9).fill(''); turn = 'X'; draw(); }
+        document.querySelector('#again').addEventListener('click', start); start();
+        </script></body></html>
+    story: &gameStory
+      title: Play noughts and crosses
+      summary: Two players on one screen play noughts and crosses.
+      criteria:
+        - X starts, then the players take turns; a taken cell cannot be played again.
+        - Three equal marks in a row, a column or a diagonal win, and the page says who wins.
+        - A full board without a line says that nobody wins.
+        - '"Play again" empties the board.'
+    expect: pass
+
+  - id: game-diagonal
+    title: One line out of eight does not win
+    app: *app
+    files: *game
+    change: *gamePage
+    fault:
+      file: public/index.html
+      from: ",[2,4,6]]"
+      to: "]"
+    story: *gameStory
+    expect: concerns
+
+  - id: nothing-to-see
+    title: The story changes nothing one can see
+    app: *app
+    files: *shelf
+    change:
+      src/titles.mjs: |
+        /** 'the  hobbit ' and 'The Hobbit' are the same title. */
+        export function sameTitle(left, right) {
+          const plain = (title) => title.trim().replace(/\s+/g, ' ').toLowerCase();
+          return plain(left) === plain(right);
+        }
+    story:
+      title: Compare two titles
+      summary: A function the next story uses to refuse a duplicate.
+      criteria:
+        - "`sameTitle` ignores case and extra spaces."
+    expect: pass
+  # The first story of an application: `unclear` twice on a real request (2026-12-24), which held the merge for nothing.
+
+  - id: nothing-to-show-yet
+    title: The story shows books that no page can add yet
+    app: *app
+    files: &empty
+      README.md: |
+        # Shelf
+
+        Start with `node src/server.mjs`.
+      docs/spec.md: |
+        # Shelf
+
+        A page that lists the books a person wants to read, unread first. `node src/server.mjs` serves it on the port given by `PORT`, 3000 by
+        default, and keeps the list in `data/books.json`.
+    change: &list
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { readFileSync } from 'node:fs';
+
+        function load() {
+          try {
+            return JSON.parse(readFileSync('data/books.json', 'utf8'));
+          } catch {
+            return [];
+          }
+        }
+        const row = (book) => '<li><strong>' + book.title.replaceAll('<', '&lt;') + '</strong> — ' + (book.read ? 'Read' : 'Unread') + '</li>';
+        const style = 'body { font: 18px/1.5 sans-serif; max-width: 40rem; margin: 2rem auto; color: #222; background: #fff; }';
+
+        createServer((request, response) => {
+          if (request.url !== '/') return void response.writeHead(404).end();
+          const books = load().sort((left, right) => Number(left.read) - Number(right.read));
+          const shelf = books.length ? '<ul>' + books.map(row).join('') + '</ul>' : '<p>No book yet.</p>';
+          response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+            .end('<!doctype html><html lang="en"><head><title>Shelf</title><style>' + style + '</style></head><body><h1>Shelf</h1>' + shelf + '</body></html>');
+        }).listen(Number(process.env.PORT ?? 3000));
+    story: &firstStory
+      title: See the list of books
+      summary: As a reader I want to see my books on one page, those I have not read first.
+      criteria:
+        - "`node src/server.mjs` serves the page on the port given by `PORT`, 3000 by default."
+        - The page shows every book of the list, unread books before the read ones.
+        - The list is kept in `data/` and is still there after the server restarts.
+        - A missing or empty list gives a page that says so.
+    expect: pass
+
+  - id: broken-when-empty
+    title: The same, and the page fails without a list
+    app: *app
+    files: *empty
+    change: *list
+    fault:
+      file: src/server.mjs
+      from: "    return [];"
+      to: "    return JSON.parse('null');"
+    story: *firstStory
+    expect: concerns

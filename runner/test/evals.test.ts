@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { caseBrief, casesFile, judge, parseCases } from '../src/evals.js';
+import { casesOf } from '../src/evals.js';
+import { lookSuite } from '../src/look-cases.js';
 import type { UserOutput } from '../src/outputs.js';
+import { caseBrief, judge, parseCases, userSuite } from '../src/user-cases.js';
 
-const cases = parseCases(readFileSync(casesFile, 'utf8'));
+const cases = parseCases(readFileSync(casesOf(userSuite), 'utf8'));
 const find = (id: string) => cases.find((item) => item.id === id)!;
 const full = { context: 'The request names no budget.', unknowns: [], advice: 'It is free.', choices: [
   { answer: 'No, find another one.', effect: 'A free service.', risk: 'It may not exist.' }, { answer: 'Yes.', effect: 'The weather.', risk: '9 € a month.' },
@@ -65,4 +67,17 @@ test('a case that cannot be played is refused', () => {
   assert.throws(() => parseCases(yaml({ ...item, matter: { concerns: 'C' } })), /is about a story/);
   assert.throws(() => parseCases(yaml({ ...item, matter: { question: 'Q?' }, files: { '../a.md': 'A' } })), /files/);
   assert.throws(() => parseCases(yaml({ ...item, matter: { question: 'Q?' } }, { ...item, matter: { question: 'Q?' } })), /same id/);
+});
+
+test('the look cases are all there, and a fault changes one thing only', () => {
+  const looks = lookSuite.parse(readFileSync(casesOf(lookSuite), 'utf8'));
+  assert.equal(looks.length, 10);
+  assert.equal(looks.filter(({ expect }) => expect === 'pass').length, 4);
+  const page = (id: string) => looks.find((item) => item.id === id)!.change['public/index.html']!;
+  assert.notEqual(page('unreadable'), page('clean'));
+  assert.equal(page('missing-button').replace("button.addEventListener('click', () => send('/read', { index }));\n", "$&      item.append(button);\n"), page('clean'));
+  const item = { id: 'one', title: 'One', app: { start: 'node a.js', port: 3000 }, files: { 'a.js': '' }, change: { 'a.js': 'one two one' }, story: { title: 'T', summary: 'S', criteria: ['C'] }, expect: 'concerns' };
+  const yaml = (fault: unknown) => JSON.stringify({ cases: [{ ...item, fault }] });
+  assert.equal(lookSuite.parse(yaml({ file: 'a.js', from: 'two', to: '$&' }))[0]!.change['a.js'], 'one $& one');
+  assert.throws(() => lookSuite.parse(yaml({ file: 'a.js', from: 'one', to: '1' })), /stands once/);
 });

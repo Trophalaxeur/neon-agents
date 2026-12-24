@@ -31,7 +31,7 @@ const maxMergeRefusals = 3;
 /** Branch names a story may go through (`checkWorkBranch` accepts no more). */
 const maxStoryBranches = 9;
 /** Times an agent writes the visits of one candidate: they may name something the page does not have. */
-const maxLooks = 2;
+export const maxLooks = 2;
 /** Times one version is given to the test environment, when that is what fails. */
 const maxDeployments = 3;
 const minute = 60_000;
