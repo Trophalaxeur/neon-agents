@@ -2,6 +2,29 @@
 
 Newest first. Each entry says why it was left out and when it is needed.
 
+## Document projects
+
+A design file or a study instead of code: every trade covered, alternatives compared, one retained. Three things are missing:
+- a project can extend a built-in role (`roles.ts`) but not add one, such as an electrician or a plumber;
+- a candidate holds UTF-8 text files of 256 KB at most (`candidate.ts`), so no PDF, drawing or image;
+- no check reads a document: broken links, totals that do not add up, a choice without its alternatives, a figure without a source.
+
+What only the owner can give (measurements, professional studies) has to be asked once, in one list; the work goes on with marked
+assumptions. Left out of the autonomy plan of 2026-12-24, which covers code projects first. **After web research with cited
+sources, which it needs.**
+
+## BMAD before a large new project
+
+The autonomy plan reads the stories of a project that already has BMAD documents. Running the BMAD cycle itself (product,
+specification, architecture) is not planned: it is a dialogue with the maintainer, and its skills start through `uv`, absent from
+the worker image. Too much for a small proof of concept. **For the first large project that starts from nothing.**
+
+## A local model for the projects that need one
+
+Some projects call a local model at run time. No server offers one to the test environment, and the VM is cut off from the LAN: such a
+project is shown with a simulated model, which proves the screens, not the quality of the answers. **When a project has to prove
+that quality.**
+
 ## Toolchain image and `install` step for project checks
 
 Checks run offline in the worker image, on the candidate files only: a project whose checks need installed dependencies
