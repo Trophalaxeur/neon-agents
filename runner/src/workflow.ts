@@ -277,6 +277,7 @@ export class Controller {
       await this.githubGuard(() => this.checkOpenPulls(project));
       await this.githubGuard(() => this.story.advance(project, unsent));
       await this.githubGuard(() => this.story.promotions(project));
+      await this.githubGuard(() => this.dropClosed(project));
       await this.githubGuard(() => this.sendReceipts(project));
     }
     if (polled) this.lastPollAt = this.now();
@@ -290,6 +291,19 @@ export class Controller {
   private async pollHeartbeat(lastPollAt: number): Promise<void> {
     const stale = this.now() - lastPollAt > pollStaleAfter;
     await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'GitHub poll stale since ' + new Date(lastPollAt).toISOString() : 'OK');
+  }
+
+  /** The maintainer closes an issue to drop what is blocked there: the run ends and no longer counts for the breaker. */
+  private async dropClosed(project: Project): Promise<void> {
+    for (const run of this.state.listRuns(['blocked'])) {
+      if (!owns(project, run)) continue;
+      const issues = await Promise.all([...new Set([run.issueNumber, run.story?.issue ?? run.issueNumber])].map((number) => this.gh.issue(project, number)));
+      if (issues.every((issue) => issue.state === 'open')) continue;
+      this.state.tx(() => {
+        this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
+        this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed' } });
+      });
+    }
   }
 
   private async breaker(project: Project, since: number): Promise<boolean> {
@@ -579,8 +593,8 @@ export class Controller {
   /** How to go on after a block, unless its reason says so. */
   private unblock(run: Run, reason: string): string {
     if (!lotProfiles.has(run.profile) || reason.includes('/neon resume')) return '';
-    return '\n\n**Next**: ' + (run.story ? 'comment `/neon resume` to try again, from the current code. To say what to do differently, comment `/neon change <text>` first.'
-      : 'edit the issue if the request was not clear, then comment `/neon resume`.');
+    return '\n\n**Next**: ' + (run.story ? 'comment `/neon resume` to try again, from the current code. To say what to do differently, comment `/neon change <text>` first. To drop the story, close #' + run.story.issue + '.'
+      : 'edit the issue if the request was not clear, then comment `/neon resume`. To drop it, close this issue.');
   }
 
   /** The open dev or verification attempt of the POC flow; graph threads and their agent calls are driven apart. */

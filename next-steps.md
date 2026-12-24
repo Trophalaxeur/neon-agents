@@ -28,6 +28,12 @@ a full copy of the image (1.1 GB) that rootless podman writes for `--userns=keep
 copy: measure with `df`. Removing the image tag removes it too. Cleaned by hand on 2026-12-23 (69 % to 26 % of 30 GB, current
 version and the two before it kept). The Ansible role should do the same after each deployment. **Before the disk passes 80 %.**
 
+## The assumptions are listed again after a correction
+
+Each dev turn lists its choices, and a comment is posted for each turn. When a review or a red check sends the story back, the
+same choices come back under new numbers (`H1` to `H3`, then `H4` to `H7` in lot 20). One comment with the choices of the last
+turn would do, once the candidate is ready. More frequent now that quality concerns send a story back. **When it gets in the way.**
+
 ## Run a quality review again without a dev turn
 
 When the quality review gives no usable answer three times in a row, `D<n>` offers `keep` only. To get a review, the
