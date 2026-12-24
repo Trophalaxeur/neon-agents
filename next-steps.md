@@ -25,6 +25,13 @@ Some projects call a local model at run time. No server offers one to the test e
 project is shown with a simulated model, which proves the screens, not the quality of the answers. **When a project has to prove
 that quality.**
 
+## One reference document, in English
+
+`runner/README.md` says how to run Neon; nothing says in one place how it works and why. `docs/neon-minimal/` describes the first
+proof of concept, in French, and is out of date. The branch `docs/neon-final` (pull request #25, closed without a merge) holds a
+longer French reference written before the lots, the approvals and the promotion existed: its ideas were used, its text no longer
+matches. One English document replaces both. **Before somebody else than the maintainer has to use Neon.**
+
 ## Toolchain image and `install` step for project checks
 
 Checks run offline in the worker image, on the candidate files only: a project whose checks need installed dependencies
