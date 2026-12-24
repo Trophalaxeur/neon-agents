@@ -160,13 +160,13 @@ seven digits, as a link. The run id is in the hidden marker at the end of the co
 **Who says what.** The comment that ends a step quotes every agent that took part in it, under its own name: the lot
 proposal (Josiane, Martine, Jean-Michel), "the checks passed" and a blocked story (Gérard, Odette, Jean-Michel). An agent
 that asks a question or lists assumptions signs that comment instead. Each speaks once per comment, by its last turn, in
-the order they worked (`src/voices.ts`). Odette's review is advisory: her concerns do not stop a merge.
+the order they worked (`src/voices.ts`).
 
 | Command | Effect |
 |---|---|
 | `/neon execute <lot>@v<N>` | Approves the latest version of the lot, once. Its issues are read again: if one changed, the approval is refused and `v<N+1>` is posted with what changed. |
 | `/neon answer Q<n> <text>` | Answers a question; the same run goes on. |
-| `/neon answer D<n> keep\|simplify` | Decides on a change the proportionality review finds too large. The pull request is not merged before. |
+| `/neon answer D<n> <option>` | Decides on what a review still says after one correction, or on a quality review that did not run. The comment that opens `D<n>` lists its options: `keep` merges the change as it is, `simplify` (proportionality) and `fix` (quality) send it back to dev. The pull request is not merged before, and the story goes back once every open `D<n>` is answered. |
 | `/neon change <text>` | Sends the story back to dev with this request, on the same pull request, until it is merged. Also read on the pull request and on the story issue. A run at work ends its pass first; a blocked one waits for `/neon resume`. Closes the open `D<n>` of the story: the new version is reviewed again. If the pull request is merged before the new version is ready, the story ends with what was merged and Neon says that the change is missing. |
 | `/neon resume` | Goes on with a blocked run. If only the pull request or an effect was wrong, the same run continues; otherwise a new run starts on a fresh base and knows why the last one stopped. During a pause it lifts the pause. |
 | `/neon calibration on\|off` | Who merges the verified stories: the maintainer (`on`) or Neon (`off`). Without it, the maintainer merges the first `calibration` stories (contract, default 3). |
@@ -180,9 +180,11 @@ the order they worked (`src/voices.ts`). Odette's review is advisory: her concer
 2. runs the dev role (Gérard) with write access to the paths allowed by the contract and the operator;
 3. builds the candidate commit; a path outside the boundary goes back to dev without any check;
 4. runs, side by side on that exact SHA, the project checks (own container, no network, no provider session), QA
-   (Odette, advisory, a fresh session) and, when the change brings an unannounced dependency or service or is wider
+   (Odette, a fresh session) and, when the change brings an unannounced dependency or service or is wider
    than its size, the proportionality review (Jean-Michel);
-5. sends red checks and a first `simplify` back to dev, at most `fixCycles` times.
+5. sends red checks, the first `concerns` and the first `simplify` back to dev, at most `fixCycles` times. What a review
+   still says after that opens a `D<n>` for the maintainer, and so does a quality review that gave no usable answer three
+   times in a row. A provider out of quota is not that case: the review waits for the reset.
 
 A green candidate is pushed and gets one pull request into `neon/integration`.
 
@@ -206,5 +208,6 @@ replies `/neon resume`, and a branch already in use is left alone for the next n
 could not repair, or more than three blocked runs, pause Neon.
 
 In simulation, `neon-sim: us2 <directive>` in the steering issue scripts the dev role of one story: `question`, `red`,
-`red-once`, `outside`, `leak`, `assume`, `wide`, `oversized`, `shared`, `blocked`. `neon sim merge|close|edit|commit|fault`
-play the maintainer, other writers and lost answers.
+`red-once`, `outside`, `leak`, `assume`, `wide`, `oversized`, `shared`, `blocked`; and the quality review: `untested`
+(one concern, corrected), `unconvinced` (never satisfied), `contested` (also too large), `unreviewed` (no usable answer).
+`neon sim merge|close|edit|commit|fault` play the maintainer, other writers and lost answers.

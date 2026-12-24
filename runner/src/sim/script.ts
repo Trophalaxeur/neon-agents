@@ -85,6 +85,7 @@ interface StoryBrief {
 }
 
 const wideFiles = Array.from({ length: 10 }, (_, index) => 'src/plugins/plugin' + (index + 1) + '.ts');
+const emptyShelfTest = 'test/empty-shelf.test.mjs';
 export const storyQuestion = 'Should the statistics cover the current year only?';
 
 function storyDirective(value: StoryBrief): string {
@@ -105,6 +106,10 @@ function storyFiles(value: StoryBrief, result?: string): Record<string, string> 
   };
 }
 
+function emptyShelfText(value: StoryBrief): string {
+  return '// Story #' + String(value.story?.issue) + "\nimport { test } from 'node:test';\n\ntest('an empty shelf is fine', () => {});\n";
+}
+
 function storyTurn(value: StoryBrief): ScriptedTurn {
   const feedback = (value.feedback ?? []).map(String);
   // What the maintainer asked to change ends up in a note, so that a scenario can read it on the branch.
@@ -112,13 +117,17 @@ function storyTurn(value: StoryBrief): ScriptedTurn {
   const files = { ...storyFiles(value), ...(asked.length ? { ['docs/' + String(value.story?.key).toLowerCase() + '.md']: asked.join('\n') + '\n' } : {}) };
   const done = { outcome: 'candidate' as const, message: 'Story implemented.', files };
   const smaller = feedback.some((item) => /smaller option/i.test(item));
+  // The scripted quality review only sees which files changed: this one tells it that its concern was heard.
+  const covered = feedback.some((item) => item.startsWith('qa: ')) ? { ...done, files: { ...files, [emptyShelfTest]: emptyShelfText(value) } } : done;
   switch (storyDirective(value)) {
     case 'question':
       return (value.answers ?? []).length ? done : { outcome: 'needs_input', message: storyQuestion, files: {} };
     case 'red':
       return asked.length ? done : { ...done, files: storyFiles(value, 'wrong') };
     case 'red-once':
-      return feedback.length ? done : { ...done, files: storyFiles(value, 'wrong') };
+      return feedback.length ? covered : { ...done, files: storyFiles(value, 'wrong') };
+    case 'untested':
+      return covered;
     case 'red-change':
       return asked.length ? { ...done, files: storyFiles(value, 'wrong') } : done;
     case 'outside':
@@ -132,6 +141,7 @@ function storyTurn(value: StoryBrief): ScriptedTurn {
       if (smaller) return { ...done, files: { ...files, ...Object.fromEntries(wideFiles.map((path) => [path, null])) } };
       return { ...done, files: { ...files, ...Object.fromEntries(wideFiles.map((path) => [path, 'export const enabled = true;\n'])) } };
     case 'oversized':
+    case 'contested':
       // Never smaller, whatever the review says, until the maintainer decides.
       return { ...done, files: { ...files, ...Object.fromEntries(wideFiles.map((path) => [path, 'export const enabled = true;\n'])) } };
     case 'shared':
@@ -229,8 +239,15 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
     case 'planner':
       if (script.has('planner-blocked')) return { outcome: 'blocked', message: 'The scripted planner cannot plan.', stories: [], justification: '' };
       return { outcome: 'plan', message: '', stories: plan(value, script), justification: 'One story per statistic, then the command.' };
-    case 'qa':
-      return storyDirective(value as StoryBrief) === 'red-once' ? { verdict: 'concerns', notes: 'No test covers an empty shelf.' } : { verdict: 'pass', notes: '' };
+    case 'qa': {
+      const directive = storyDirective(value as StoryBrief);
+      // Not an output of this role: every attempt is refused and the review counts as not run.
+      if (directive === 'unreviewed') return { verdict: 'unsure', notes: '' };
+      const heard = (value.changes ?? []).some((item) => (item as { path?: unknown }).path === emptyShelfTest)
+        || (value as StoryBrief).answers?.some((item) => /^D\d+$/.test(String(item.questionId)));
+      return ['red-once', 'untested', 'unconvinced', 'contested'].includes(directive) && !heard
+        ? { verdict: 'concerns', notes: 'No test covers an empty shelf.' } : { verdict: 'pass', notes: '' };
+    }
     case 'proportionality':
       if (value.candidate) {
         const directive = storyDirective(value as StoryBrief);

@@ -1,0 +1,32 @@
+id: m4-two-decisions
+title: Two reviews ask about the same change; it goes back once both are answered, with both answers
+covers: [P6]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 contested" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check:
+      runs: { "1": { status: pr_open } }
+      commented: { "1": ["/neon answer D1 simplify", "/neon answer D2 fix", "**Next**: answer D1, D2 above. Nothing is merged before that."] }
+  - comment: { issue: 1, author: maintainer, body: /neon answer D1 simplify }
+  - settle: true
+  - check: { runs: { "1": { status: pr_open } }, counters: { pushes: 1 } }
+  - comment: { issue: 1, author: maintainer, body: /neon answer D2 fix }
+  - settle: true
+  - check:
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+      counters: { pushes: 2, merges: 0 }
+      commented: { "1": ["/neon answer D3 simplify", "/neon answer D4 fix"] }
+  - comment: { issue: 1, author: maintainer, body: /neon change Keep one file }
+  - settle: true
+  - check: { gates: [{ issue: 1, rule: open-story, verdict: allowed }], counters: { pushes: 3, merges: 0 } }
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  counters: { pullCreates: 1, merges: 0 }

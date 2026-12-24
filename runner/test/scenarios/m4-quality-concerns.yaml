@@ -1,0 +1,51 @@
+id: m4-quality-concerns
+title: Quality concerns are corrected once, and what remains or a review that did not run is left to the maintainer
+covers: [P6]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 untested\nneon-sim: us2 unconvinced\nneon-sim: us3 unreviewed" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  # US1 was corrected and merged without the maintainer; US2 was corrected too, and Odette still has her concern.
+  - check:
+      runs: { "1": { status: pr_open } }
+      lots: { lot-pilote: { merged: [US1] } }
+      gates: [{ issue: 1, rule: decision-pending, verdict: deferred }]
+      commented:
+        "1":
+          - "- **Sent back once by the quality review**: No test covers an empty shelf.\n- **Gérard** (dev): Story implemented.\n- **Odette** (qa): pass.\n\n**Next**: nothing to do."
+          - "D1 · US2 was corrected once and the quality review still has concerns:\n\n- No test covers an empty shelf.\n\n- `/neon answer D1 keep`: merge the change as it is.\n- `/neon answer D1 fix`: send it back to have this corrected."
+          - "**Next**: answer D1 above. Nothing is merged before that."
+      mailed: [lot-pilote@v1 needs your approval, D1 needs your decision]
+  - comment: { issue: 1, author: maintainer, body: /neon answer D1 simplify }
+  - settle: true
+  - check: { gates: [{ issue: 1, rule: decision-option, verdict: refused }], pulls: { "6": open } }
+  - comment: { issue: 1, author: maintainer, body: /neon answer D1 fix }
+  - settle: true
+  - check:
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+      commented: { "1": ["/neon answer D2 keep"] }
+      pulls: { "6": open }
+  # A change asked after `keep`: the concern the maintainer accepted is not raised again.
+  - comment: { issue: 1, author: maintainer, body: /neon answer D2 keep }
+  - comment: { issue: 1, author: maintainer, body: /neon change Say it in one word }
+  - settle: true
+  - check:
+      lots: { lot-pilote: { merged: [US1, US2] } }
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+      commented: { "1": ["D3 · US3 has no quality review: The qa agent failed 3 times in a row. No agent compared the change with its criteria.\n\n- `/neon answer D3 keep`: merge the change as it is.\n- `/neon change <text>`"] }
+  - comment: { issue: 1, author: maintainer, body: /neon answer D3 keep }
+  - settle: true
+expect:
+  lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
+  counters: { pullCreates: 3, merges: 3 }
+  contents:
+    "neon/integration:.neon/journal/lot-pilote/v1-us1.md": "Sent back once: No test covers an empty shelf."
+    "neon/integration:.neon/journal/lot-pilote/v1-us2.md": "→ fix"
+    "neon/integration:.neon/journal/lot-pilote/v1-us3.md": "did not run"

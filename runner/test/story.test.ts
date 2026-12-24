@@ -104,16 +104,56 @@ test('fixCycles bounds the corrections, then the story is blocked with the faili
   assert.equal(countStarts(log, 'dev:4'), 0);
 });
 
-test('a red non-blocking check and QA concerns do not trigger a correction', async (t) => {
+test('QA concerns send the change back once, then stay with the candidate for the maintainer', async (t) => {
   const { graph, log } = scripted(t, {
-    dev: [{ kind: 'candidate', sha: sha1 }], checks: { lint: { [sha1]: 'fail' } }, qa: { [sha1]: 'concerns' },
+    dev: [{ kind: 'candidate', sha: sha1 }, { kind: 'candidate', sha: sha2 }], checks: {}, qa: { [sha1]: 'concerns', [sha2]: 'concerns' },
   });
-  const brief: StoryBrief = { ...briefFixture('run-advisory'), checks: [
+  const outcome = await runStory(graph, 'concerns', briefFixture('run-concerns'));
+  assert.ok(outcome.kind === 'candidate' && outcome.sha === sha2 && outcome.cycles === 2);
+  assert.equal(outcome.qaRework, 'Empty shelf case not covered');
+  assert.deepEqual(outcome.qa.map((item) => item.verdict), ['concerns']);
+  assert.deepEqual(readCalls(log).find((entry) => entry.key === 'dev:2')?.feedback, ['qa: Empty shelf case not covered']);
+});
+
+test('a correction that changes nothing does not hide that QA was heard once', async (t) => {
+  const { graph, log } = scripted(t, {
+    dev: [{ kind: 'candidate', sha: sha1 }, { kind: 'candidate', sha: sha1 }], checks: {}, qa: { [sha1]: 'concerns' },
+  });
+  const outcome = await runStory(graph, 'concerns-same', briefFixture('run-concerns-same'));
+  assert.ok(outcome.kind === 'candidate' && outcome.cycles === 2 && outcome.qaRework !== undefined && outcome.qa.length === 1);
+  assert.equal(countStarts(log, 'dev:3'), 0);
+});
+
+test('QA concerns already heard with a red check do not send the change back again', async (t) => {
+  const { graph, log } = scripted(t, {
+    dev: [{ kind: 'candidate', sha: sha1 }, { kind: 'candidate', sha: sha2 }],
+    checks: { tests: { [sha1]: 'fail' } }, qa: { [sha1]: 'concerns', [sha2]: 'concerns' },
+  });
+  const outcome = await runStory(graph, 'concerns-red', briefFixture('run-concerns-red'));
+  assert.ok(outcome.kind === 'candidate' && outcome.sha === sha2 && outcome.qa[0]?.verdict === 'concerns');
+  assert.equal(countStarts(log, 'dev:3'), 0);
+});
+
+test('QA concerns that come with the last correction are left to the maintainer', async (t) => {
+  const { graph, log } = scripted(t, {
+    dev: [{ kind: 'candidate', sha: sha1 }, { kind: 'candidate', sha: sha2 }, { kind: 'candidate', sha: sha3 }],
+    checks: { tests: { [sha1]: 'fail', [sha2]: 'fail' } }, qa: { [sha3]: 'concerns' },
+  });
+  const outcome = await runStory(graph, 'concerns-late', briefFixture('run-concerns-late'));
+  assert.ok(outcome.kind === 'candidate' && outcome.sha === sha3 && outcome.qa[0]?.verdict === 'concerns' && outcome.qaRework === undefined);
+  assert.equal(countStarts(log, 'dev:4'), 0);
+});
+
+test('a red non-blocking check and a QA review that did not run do not trigger a correction', async (t) => {
+  const { graph, log } = scripted(t, {
+    dev: [{ kind: 'candidate', sha: sha1 }], checks: { lint: { [sha1]: 'fail' } }, qa: { [sha1]: 'fail' },
+  });
+  const brief: StoryBrief = { ...briefFixture('run-no-correction'), checks: [
     { name: 'lint', run: 'npm run lint', blocking: false }, { name: 'tests', run: 'npm test', blocking: true },
   ] };
-  const outcome = await runStory(graph, 'advisory', brief);
+  const outcome = await runStory(graph, 'no-correction', brief);
   assert.equal(outcome.kind, 'candidate');
-  assert.ok(outcome.kind === 'candidate' && outcome.qa[0]?.verdict === 'concerns' && outcome.checks[0]?.passed === false);
+  assert.ok(outcome.kind === 'candidate' && outcome.qa[0]?.verdict === 'not_run' && outcome.checks[0]?.passed === false);
   assert.equal(countStarts(log, 'dev:2'), 0);
 });
 

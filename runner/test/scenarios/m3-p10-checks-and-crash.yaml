@@ -19,6 +19,7 @@ expect:
   commented:
     "1":
       - "**US1 · Count books read per year**: the checks passed, pull request #5 is ready (commit [`"
-      - "- **Checks**: lint passed, test passed, after 1 correction.\n- **Changed**: 2 files, `src/us1.ts` (4 lines), `test/us1.test.mjs` (8 lines).\n"
-      - "- **Gérard** (dev): Story implemented.\n- **Odette** (qa, advisory): concerns:\n  - No test covers an empty shelf.\n\n**Next**: your turn."
+      - "- **Checks**: lint passed, test passed, after 1 correction.\n- **Changed**: 3 files, `src/us1.ts` (4 lines), `test/empty-shelf.test.mjs` (4 lines), `test/us1.test.mjs` (8 lines).\n"
+      - "- **Sent back once by the quality review**: No test covers an empty shelf.\n"
+      - "- **Gérard** (dev): Story implemented.\n- **Odette** (qa): pass.\n\n**Next**: your turn."
       - "You merge the first 3 stories yourself; this is number 1."

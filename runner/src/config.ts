@@ -145,7 +145,7 @@ export const repoContractV2Schema = z.strictObject({
   roles: z.array(roleName).max(10).default([]),
   /** Stories whose PR waits for the maintainer's merge before Neon merges on its own. */
   calibration: z.number().int().min(0).max(10).default(3),
-  /** Advisory review of each candidate against its criteria, by a fresh session that never saw the dev turn. */
+  /** Review of each candidate against its criteria, by a fresh session that never saw the dev turn. */
   qa: z.boolean().default(true),
   /** Per-role route, bounded by the operator's allowed models. */
   models: z.record(roleName, routeOverride).default({}),

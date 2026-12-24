@@ -28,6 +28,13 @@ a full copy of the image (1.1 GB) that rootless podman writes for `--userns=keep
 copy: measure with `df`. Removing the image tag removes it too. Cleaned by hand on 2026-12-23 (69 % to 26 % of 30 GB, current
 version and the two before it kept). The Ansible role should do the same after each deployment. **Before the disk passes 80 %.**
 
+## Run a quality review again without a dev turn
+
+When the quality review gives no usable answer three times in a row, `D<n>` offers `keep` only. To get a review, the
+maintainer has to send the story back with `/neon change`, which costs a dev turn. A `review` option would examine the same
+commit again: the push and the pull request of that commit are already done, so the run needs a way back to `pr_open` without
+them. Never seen on a real run yet. **When it happens.**
+
 ## The steering issue stays open after the promotion
 
 `Closes #<n>` names the story issue only: once `main` holds a lot of several stories, their issues close and the steering

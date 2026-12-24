@@ -3,8 +3,9 @@
 import type { ChangeStat } from './candidate.js';
 import { integrationBranch, type MergeRequest, type PullDraft } from './github.js';
 import { block, line } from './lot.js';
-import type { StoryOutcome } from './graphs/story.js';
+import type { QaVerdict, StoryOutcome } from './graphs/story.js';
 import type { Decision, Lot, LotStory, NeonEvent, Question, Run } from './state.js';
+import { findings } from './voices.js';
 
 /** `ordinal` counts the pull requests of the story: a second one never reuses the branch of the first. */
 export function storyBranch(lot: string, version: number, key: string, ordinal: number): string {
@@ -47,18 +48,31 @@ export function storyMerge(run: Run, lot: Lot, story: LotStory): MergeRequest {
   };
 }
 
-export const reviewOptions = ['keep', 'simplify'];
+/** What an answer to `D<n>` does; `rework` is the guidance that sends the story back to dev. */
+export const decisionOptions: Record<string, { effect: string; rework?: string }> = {
+  keep: { effect: 'merge the change as it is.' },
+  simplify: { effect: 'send it back for the smaller option.', rework: 'The maintainer asks for the smaller option.' },
+  fix: { effect: 'send it back to have this corrected.', rework: 'The maintainer asks to correct what the quality review found.' },
+};
 
 export function reviewDecision(story: LotStory, review: NonNullable<Extract<StoryOutcome, { kind: 'candidate' }>['review']>): string {
   return story.key + ' is larger than its need according to the proportionality review: ' + line(review.reason, 600)
     + (review.alternative ? ' Smaller option: ' + line(review.alternative, 600) : '');
 }
 
+/** `corrected`: these concerns, or others, already sent the change back once. */
+export function qualityDecision(story: LotStory, { verdict, notes }: QaVerdict, corrected: boolean): string {
+  if (verdict === 'not_run') return story.key + ' has no quality review: ' + line(notes, 600) + ' No agent compared the change with its criteria.';
+  return [
+    story.key + (corrected ? ' was corrected once and the quality review still has concerns:' : ' has concerns from the quality review, and no correction is left:'),
+    '', ...findings(notes).slice(0, 10).map((item) => '- ' + line(item, 600)),
+  ].join('\n');
+}
+
 export function decisionBody(decision: Decision): string {
   return [
     decision.decisionId + ' · ' + decision.text, '',
-    '- `/neon answer ' + decision.decisionId + ' keep`: merge the change as it is.',
-    '- `/neon answer ' + decision.decisionId + ' simplify`: send it back for the smaller option.',
+    ...decision.options.map((option) => '- `/neon answer ' + decision.decisionId + ' ' + option + '`: ' + decisionOptions[option]!.effect),
     '- `/neon change <text>`: send it back with your own guidance.', '',
     'The pull request stays open and is not merged until you answer.',
   ].join('\n');
@@ -85,6 +99,10 @@ export interface StoryReport {
 
 const maxListedFiles = 12;
 
+function sentBack(notes: string): string {
+  return line(findings(notes).join(' · '), 1000);
+}
+
 /** The comment that says a story is ready: what was checked, what changed, what each agent says, what comes next. */
 export function resultBody(facts: {
   run: Run; story: LotStory; url: string; outcome: Extract<StoryOutcome, { kind: 'candidate' }>; report?: StoryReport;
@@ -102,6 +120,7 @@ export function resultBody(facts: {
     ...(changed.length ? ['- **Changed**: ' + changed.length + (changed.length > 1 ? ' files' : ' file') + ', '
       + changed.slice(0, maxListedFiles).map((item) => '`' + line(item.path, 200).replaceAll('`', "'") + '` (' + item.lines + (item.lines === 1 ? ' line)' : ' lines)')).join(', ')
       + (more > 0 ? ' and ' + more + ' more' : '') + '.'] : []),
+    ...(outcome.qaRework ? ['- **Sent back once by the quality review**: ' + sentBack(outcome.qaRework)] : []),
     ...(changes.length ? ['- **You asked for**: ' + changes.map((text) => line(text, 300)).join(' · ')] : []),
     ...voices, '',
     '**Next**: ' + next,
@@ -144,7 +163,8 @@ export function journalEntry(record: StoryRecord): string {
   const { run, lot, story, candidates, questions, decisions, changes, hypotheses } = record;
   const last = candidates.at(-1);
   const review = candidates.findLast((item) => item.review)?.review;
-  const qa = candidates.findLast((item) => item.qa.length)?.qa.at(-1);
+  const reviewed = candidates.findLast((item) => item.qa.length);
+  const qa = reviewed?.qa.at(-1);
   const section = (title: string, items: string[]) => items.length ? ['', '## ' + title, '', ...items.map((item) => '- ' + item)] : [];
   return [
     '# ' + story.key + ' · ' + story.title, '',
@@ -157,7 +177,10 @@ export function journalEntry(record: StoryRecord): string {
     '| Run | `' + run.runId + '` |',
     ...section('Criteria', story.criteria),
     ...section('Checks', (last?.checks ?? []).map((check) => check.name + ': ' + (check.passed ? 'passed' : 'failed') + (check.blocking ? '' : ' (not blocking)'))),
-    ...section('Quality review (advisory)', qa ? [qa.verdict + (qa.notes ? ': ' + line(qa.notes, 1000) : '')] : []),
+    ...section('Quality review', [
+      ...(reviewed?.qaRework ? ['Sent back once: ' + sentBack(reviewed.qaRework)] : []),
+      ...(qa ? [(qa.verdict === 'not_run' ? 'did not run' : qa.verdict) + (qa.notes ? ': ' + line(qa.notes, 1000) : '')] : []),
+    ]),
     ...section('Proportionality review', review ? [review.verdict + ': ' + line(review.reason, 1000)] : []),
     ...section('Assumptions', hypotheses.map((event) => line(String(event.data.id) + ' · ' + String(event.data.choice) + ' (' + String(event.data.reason) + ')', 1000))),
     ...section('Answers', questions.filter((item) => item.answer !== undefined)

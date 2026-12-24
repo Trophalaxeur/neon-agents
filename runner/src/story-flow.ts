@@ -18,8 +18,8 @@ import { reviewRules, rightsFor, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import type { Attempt, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
-  changeReply, decisionBody, failedChecks, journalEntry, journalPath, lotDoneBody, lotDoneSummary, lotLabel, mergedEarlyBody, promotedBody, repoUrl,
-  resultBody, reviewDecision, reviewOptions, storyBranch, storyMerge, storyPull, type PromotedStory, type StoryReport,
+  changeReply, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, lotDoneBody, lotDoneSummary, lotLabel, mergedEarlyBody,
+  promotedBody, qualityDecision, repoUrl, resultBody, reviewDecision, storyBranch, storyMerge, storyPull, type PromotedStory, type StoryReport,
 } from './story.js';
 
 export const storyProfile = 'story';
@@ -68,17 +68,26 @@ export class StoryFlow extends GraphFlow {
       .filter((run) => run.story?.lot === lot.lot && run.story.version === lot.version);
   }
 
-  /** Answers given while the lot was prepared and in its earlier stories count for this one, and so do its own changes. */
+  /**
+   * Answers given while the lot was prepared and in its earlier stories count for this one, and so do its own changes.
+   * What the maintainer decided to keep is there too, so that no review sends it back again.
+   */
   protected override answers(run: Run) {
     const [first] = this.chain(this.requireRun(this.target(run).lot.runId));
     const answered = this.answered(this.ctx.state.listRunsForIssue(run.repoId, run.issueNumber).filter((item) => item.createdAt >= first!.createdAt));
-    return answered.concat(this.changes(run).map((answer, index) => (
+    const kept = this.storyRuns(run).flatMap(({ runId }) => this.ctx.state.listDecisions(runId)).filter(({ option }) => option === 'keep')
+      .map(({ decisionId, text }) => ({ questionId: decisionId, question: text, answer: 'Keep the change as it is.' }));
+    return answered.concat(kept, this.changes(run).map((answer, index) => (
       { questionId: 'C' + (index + 1), question: 'What must change in ' + run.story!.key + ', according to the maintainer who read it?', answer })));
+  }
+
+  private storyRuns(run: Run): Run[] {
+    return this.runsOf(this.target(run).lot).filter((item) => item.story!.key === run.story!.key);
   }
 
   /** What the maintainer asked to change in the story, oldest first, over all its runs. */
   private changes(run: Run): string[] {
-    const runs = new Set(this.runsOf(this.target(run).lot).filter((item) => item.story!.key === run.story!.key).map((item) => item.runId));
+    const runs = new Set(this.storyRuns(run).map((item) => item.runId));
     return this.ctx.state.listInbox('accepted').flatMap((item) => item.change !== undefined && runs.has(item.runId!) ? [item.change] : []);
   }
 
@@ -165,7 +174,8 @@ export class StoryFlow extends GraphFlow {
       state.answerDecision(found, item.commentId, item.createdAt, option);
       const run = this.requireRun(found.runId);
       this.ctx.event('decision.answered', run, { ...this.origin(item, 'decision', 'recorded'), data: { decisionId: found.decisionId, option } });
-      if (option === 'simplify' && run.status !== 'closed') state.saveRun(withRework(run, 'The maintainer asks for the smaller option. ' + found.text));
+      const rework = decisionOptions[option]?.rework;
+      if (rework && run.status !== 'closed') state.saveRun(withRework(run, rework + ' ' + found.text));
     });
   }
 
@@ -567,7 +577,7 @@ export class StoryFlow extends GraphFlow {
         const result = await this.roleTurn(project, run, thread, material, {
           name: 'qa', key: 'qa-' + cycle, input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha }],
         });
-        return result.kind === 'done' ? result.content as QaOutput : { verdict: 'concerns', notes: 'The review did not run. ' + result.reason };
+        return result.kind === 'done' ? result.content as QaOutput : { verdict: 'not_run', notes: result.reason };
       },
       proportionality: async (sha, cycle) => {
         const result = await this.roleTurn(project, run, thread, material, {
@@ -636,6 +646,7 @@ export class StoryFlow extends GraphFlow {
         return;
       }
       const { sha, review } = outcome;
+      const quality = outcome.qa.at(-1);
       const next: Run = {
         ...run, stage: 'publish', status: 'publishing', candidateSha: sha, verifiedSha: sha, feedback: undefined, updatedAt: at,
         checkedAgainst: rechecked ? run.checkedAgainst : run.baseSha, mergeVerdict: undefined,
@@ -643,11 +654,15 @@ export class StoryFlow extends GraphFlow {
       state.saveRun(next);
       this.ctx.event('decision.recorded', next, { data: { decision: 'publish', reason: 'checks passed', sha, cycles: outcome.cycles } });
       this.ctx.effect(next, 'push-' + sha.slice(0, 12), 'push', { sha });
-      if (review && review.verdict !== 'pass') {
-        const decision = state.openDecision(next, reviewDecision(story, review), reviewOptions, at);
-        this.ctx.event('decision.requested', next, { data: { decisionId: decision.decisionId, verdict: review.verdict, options: decision.options } });
+      const decide = (role: string, verdict: string, text: string, options: string[]) => {
+        const decision = state.openDecision(next, text, options, at);
+        this.ctx.event('decision.requested', next, { data: { decisionId: decision.decisionId, role, verdict, options } });
         this.ctx.effect(next, 'decision-' + decision.decisionId, 'comment', { body: decisionBody(decision) });
         this.ctx.mail(next, decision.decisionId, decision.decisionId + ' needs your decision', decision.text);
+      };
+      if (review && review.verdict !== 'pass') decide('proportionality', review.verdict, reviewDecision(story, review), ['keep', 'simplify']);
+      if (quality && quality.verdict !== 'pass') {
+        decide('qa', quality.verdict, qualityDecision(story, quality, outcome.qaRework !== undefined), quality.verdict === 'not_run' ? ['keep'] : ['keep', 'fix']);
       }
     });
   }
@@ -695,7 +710,9 @@ export class StoryFlow extends GraphFlow {
     if (pull.headSha !== run.verifiedSha) {
       return this.block(run, 'pr-head', name + ' holds commits Neon did not verify. Merge it yourself, or remove them, then reply `/neon resume`.');
     }
-    if (run.rework) {
+    const pendingDecisions = state.listDecisions(run.runId).filter((item) => item.option === undefined).map((item) => item.decisionId);
+    // Two reviews may ask at once: the story goes back with both answers, not after the first one.
+    if (run.rework && !pendingDecisions.length) {
       state.tx(() => {
         state.saveRun({ ...run, stage: 'story', status: 'queued', feedback: run.rework, rework: undefined, candidateSha: undefined, verifiedSha: undefined, updatedAt: this.ctx.now() });
         this.ctx.event('decision.recorded', run, { data: { decision: 'rework', reason: 'asked by the maintainer' } });
@@ -711,7 +728,7 @@ export class StoryFlow extends GraphFlow {
     const decision = mergeGate({
       verifiedSha: run.verifiedSha, headSha: pull.headSha, checkedAgainst: run.checkedAgainst, integrationHead: head,
       issuesOpen: issues.every((issue) => issue.state === 'open'), humanItems: issues.reduce((total, issue) => total + openHumanItems(issue.body), 0),
-      pendingDecisions: state.listDecisions(run.runId).filter((item) => item.option === undefined).map((item) => item.decisionId),
+      pendingDecisions,
       calibration: this.calibration(project.id, contract.calibration),
     });
     const mergeVerdict = decision.rule + ':' + decision.verdict;

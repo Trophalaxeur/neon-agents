@@ -14,6 +14,11 @@ export interface Voice {
   content?: unknown;
 }
 
+/** The findings of a quality review, one per line of its notes. */
+export function findings(notes: string): string[] {
+  return notes.split('\n').map((item) => item.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean);
+}
+
 /** The first line of what an agent says, then its findings; undefined when its words are the comment itself. */
 function speech({ schema, content }: Voice): string[] | undefined {
   switch (schema) {
@@ -33,9 +38,9 @@ function speech({ schema, content }: Voice): string[] | undefined {
     }
     case 'qa@1': {
       const { verdict, notes } = content as QaOutput;
-      const findings = notes.split('\n').map((item) => item.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean);
-      const more = findings.length - maxFindings;
-      return [verdict + (findings.length ? ':' : '.'), ...findings.slice(0, maxFindings), ...(more > 0 ? [more + ' more in the trace of the run.'] : [])];
+      const found = findings(notes);
+      const more = found.length - maxFindings;
+      return [verdict + (found.length ? ':' : '.'), ...found.slice(0, maxFindings), ...(more > 0 ? [more + ' more in the trace of the run.'] : [])];
     }
     case 'dev@1': {
       const { outcome, message } = content as { outcome: string; message: string };
@@ -54,11 +59,11 @@ function quoted(text: string): string {
 /** One list entry per agent. An agent that asked a question or gave up is quoted by that comment already. */
 export function voiceLines(voices: Voice[]): string[] {
   return voices.flatMap((voice) => {
-    const [first, ...findings] = speech(voice) ?? [];
+    const [first, ...others] = speech(voice) ?? [];
     if (!first?.trim()) return [];
     return [
-      '- **' + voice.persona + '** (' + voice.role + (voice.role === 'qa' ? ', advisory' : '') + '): ' + quoted(first),
-      ...findings.map((item) => '  - ' + quoted(item)),
+      '- **' + voice.persona + '** (' + voice.role + '): ' + quoted(first),
+      ...others.map((item) => '  - ' + quoted(item)),
     ];
   });
 }

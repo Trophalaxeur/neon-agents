@@ -1,7 +1,7 @@
 // Scripted story ports for simulation tests. Every call is appended to a log file before and after it
 // runs, so a parent process can count calls across a SIGKILL of the process that made them.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import type { CheckSpec, DevResult, StoryBrief, StoryPorts } from '../src/graphs/story.js';
+import type { CheckSpec, DevResult, QaVerdict, StoryBrief, StoryPorts } from '../src/graphs/story.js';
 
 export type Behaviour = 'pass' | 'fail' | 'concerns' | 'hang' | 'throw';
 
@@ -10,7 +10,7 @@ export interface StoryScript {
   dev: DevResult[];
   /** Behaviour per check name and candidate SHA. */
   checks: Record<string, Record<string, Behaviour>>;
-  /** QA behaviour per candidate SHA. */
+  /** QA behaviour per candidate SHA; `fail`: the review did not run. */
   qa: Record<string, Behaviour>;
   /** Behaviours that only apply to the first call of a port key, e.g. 'check:tests:<sha>'. */
   once?: Record<string, Behaviour>;
@@ -60,8 +60,9 @@ export class ScriptedStory implements StoryPorts {
     return { passed: behaviour === 'pass', log: check.run + (behaviour === 'pass' ? ' passed' : ' failed: expected 3, got 2') };
   }
 
-  async qa(sha: string): Promise<{ verdict: 'pass' | 'concerns'; notes: string }> {
+  async qa(sha: string): Promise<Pick<QaVerdict, 'verdict' | 'notes'>> {
     const behaviour = await this.play('qa', 'qa:' + sha, this.script.qa[sha] ?? 'pass');
+    if (behaviour === 'fail') return { verdict: 'not_run', notes: 'The qa agent failed.' };
     return behaviour === 'concerns'
       ? { verdict: 'concerns', notes: 'Empty shelf case not covered' }
       : { verdict: 'pass', notes: 'Criteria met' };

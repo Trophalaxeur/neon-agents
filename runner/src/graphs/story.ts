@@ -44,7 +44,8 @@ export interface CheckResult {
 
 export interface QaVerdict {
   sha: string;
-  verdict: 'pass' | 'concerns';
+  /** `not_run`: the review gave no usable answer, `notes` says why. */
+  verdict: 'pass' | 'concerns' | 'not_run';
   notes: string;
 }
 
@@ -53,7 +54,8 @@ export interface Review extends ProportionalityOutput {
 }
 
 export type StoryOutcome =
-  | { kind: 'candidate'; sha: string; cycles: number; checks: CheckResult[]; qa: QaVerdict[]; review?: Review }
+  /** `qaRework`: the quality concerns that sent an earlier candidate back to dev. */
+  | { kind: 'candidate'; sha: string; cycles: number; checks: CheckResult[]; qa: QaVerdict[]; qaRework?: string; review?: Review }
   | { kind: 'needs_input'; question: string; cycles: number }
   /** `baseRed`: the checks already failed on the base, and the story did not repair them. `failed`: the checks that stopped it. */
   | { kind: 'blocked'; reason: string; cycles: number; baseRed?: boolean; failed?: { name: string; log: string }[] };
@@ -70,7 +72,7 @@ export interface StoryPorts {
   dev(input: DevInput): Promise<DevResult>;
   /** `cycle` 0 is the baseline. */
   check(check: CheckSpec, sha: string, cycle: number): Promise<{ passed: boolean; log: string }>;
-  qa(sha: string, criteria: string[], cycle: number): Promise<{ verdict: 'pass' | 'concerns'; notes: string }>;
+  qa(sha: string, criteria: string[], cycle: number): Promise<Pick<QaVerdict, 'verdict' | 'notes'>>;
   proportionality?(sha: string, cycle: number): Promise<ProportionalityOutput>;
 }
 
@@ -127,12 +129,19 @@ function synthesize(state: Story): Partial<Story> {
     if (!result) throw new Error('Missing result for check ' + check.name + ' on ' + candidateSha);
     return result;
   });
-  const qa = state.qaVerdicts.filter((item) => item.sha === candidateSha);
+  const quality = state.qaVerdicts.findLast((item) => item.sha === candidateSha);
   const failed = results.filter((item) => item.blocking && !item.passed);
   const review = state.reviews.find((item) => item.sha === candidateSha);
+  // Each review sends the change back once; what it still says after that is left to the maintainer.
   const simplify = review?.verdict === 'simplify' && !state.reviews.some((item) => item !== review && item.verdict === 'simplify');
-  if (!failed.length && (!simplify || cycle > brief.fixCycles)) {
-    return { outcome: { kind: 'candidate', sha: candidateSha, cycles: cycle, checks: results, qa, ...(review ? { review } : {}) } };
+  const concerned = quality?.verdict === 'concerns';
+  const qaRework = state.qaVerdicts.find((item) => item !== quality && item.verdict === 'concerns')?.notes;
+  const correct = concerned && qaRework === undefined;
+  if (!failed.length && ((!simplify && !correct) || cycle > brief.fixCycles)) {
+    return { outcome: {
+      kind: 'candidate', sha: candidateSha, cycles: cycle, checks: results, qa: quality ? [quality] : [],
+      ...(qaRework === undefined ? {} : { qaRework }), ...(review ? { review } : {}),
+    } };
   }
   if (cycle > brief.fixCycles) {
     return { outcome: {
@@ -141,8 +150,7 @@ function synthesize(state: Story): Partial<Story> {
       failed: failed.map(({ name, log }) => ({ name, log })),
     } };
   }
-  // QA stays advisory: its notes help the next attempt but never trigger a correction on their own.
-  const notes = qa.filter((item) => item.verdict === 'concerns').map((item) => 'qa: ' + item.notes);
+  const notes = concerned ? ['qa: ' + quality.notes] : [];
   const smaller = review && review.verdict === 'simplify' ? ['proportionality: ' + review.reason + ' Smaller option: ' + review.alternative] : [];
   return { feedback: failed.map((item) => item.name + ': ' + item.log).concat(smaller, notes) };
 }

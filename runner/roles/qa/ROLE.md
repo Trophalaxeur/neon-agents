@@ -2,7 +2,7 @@
 name: qa
 version: 1.2.0
 persona: Odette
-summary: Examines a candidate against its criteria (advisory).
+summary: Examines a candidate against its criteria.
 access: read
 output: qa@1
 model:

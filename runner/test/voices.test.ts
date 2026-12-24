@@ -10,11 +10,11 @@ const gerard = (content: unknown): Voice => ({ persona: 'Gérard', role: 'dev', 
 test('each finding of the quality review is an entry of its own, and a long list points to the trace', () => {
   const notes = Array.from({ length: 12 }, (_, index) => '- finding ' + (index + 1)).join('\n\n');
   const lines = voiceLines([odette({ verdict: 'concerns', notes })]);
-  assert.equal(lines[0], '- **Odette** (qa, advisory): concerns:');
+  assert.equal(lines[0], '- **Odette** (qa): concerns:');
   assert.equal(lines[1], '  - finding 1');
   assert.equal(lines.length, 12);
   assert.equal(lines.at(-1), '  - 2 more in the trace of the run.');
-  assert.deepEqual(voiceLines([odette({ verdict: 'pass', notes: '' })]), ['- **Odette** (qa, advisory): pass.']);
+  assert.deepEqual(voiceLines([odette({ verdict: 'pass', notes: '' })]), ['- **Odette** (qa): pass.']);
 });
 
 test('what an agent says cannot leak a credential, call somebody or break out of its entry', () => {
@@ -25,7 +25,7 @@ test('what an agent says cannot leak a credential, call somebody or break out of
 });
 
 test('a silent agent is named, and one quoted by the question or the block is not repeated', () => {
-  assert.deepEqual(voiceLines([{ persona: 'Odette', role: 'qa' }]), ['- **Odette** (qa, advisory): no usable answer.']);
+  assert.deepEqual(voiceLines([{ persona: 'Odette', role: 'qa' }]), ['- **Odette** (qa): no usable answer.']);
   assert.deepEqual(voiceLines([
     gerard({ outcome: 'blocked', message: 'It cannot be done.' }), gerard({ outcome: 'candidate', message: ' ' }),
     { persona: 'Josiane', role: 'triage', schema: 'triage@1', content: { route: 'needs_input', reason: 'Scope.', refs: [], question: 'Which year?' } },
