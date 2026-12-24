@@ -2,6 +2,25 @@
 
 Newest first. Each entry says why it was left out and when it is needed.
 
+## A look asks for what a browser cannot do
+
+The first story of an application often shows data that no page can add yet. Ginette then answers `unclear` twice, since the
+visits start from empty data, and a `D<n>` holds the merge (story US1 of issue #34, 2026-12-24). She even asked for a restart on another
+port. Two parts: `look` treats such a criterion like one that does not show, and leaves it to the tests; or a visit may start from a
+file it writes in the `data` directory. The first is a few words in `roles/look/ROLE.md`, to play again on the recorded cases.
+**Now for the first part: a supervised project would ask the maintainer each time.**
+
+## The base branch moved by hand
+
+When the maintainer commits to the base branch, `neon/integration` stays behind: the next story starts without that commit, and the
+promotion is refused since it is no fast-forward. On 2026-12-24 the branch was moved forward by hand. Neon could do it itself before a lot
+starts, when its branch is an ancestor of the base, and say so when it is not. **Before a project the maintainer also writes in.**
+
+## Branches of merged stories stay on the project
+
+Each story leaves its `neon/<lot>/…` branch on GitHub: fourteen were removed by hand on 2026-12-24. Neon could delete its own once the
+journal entry is written. **When the list gets in the way.**
+
 ## Recorded cases for the two looks at an application
 
 The `user` role has its cases in `evals/user.yaml`, played by `neon eval user`. `visit` and `look` were tried on seven small changes
