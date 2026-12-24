@@ -60,6 +60,8 @@ switch (command) {
   case "logs": console.log(readFileSync(root + name + ".log", "utf8")); break;
   case "wait": console.log("0"); break;
   case "rm": {
+    // As podman does once its monitor was killed.
+    if (existsSync(root + name + ".stuck")) { rmSync(root + name + ".stuck"); process.exit(125); }
     const { pid } = kept();
     // The process that carries the socket outlives an application that stopped by itself: here the group ends both.
     try { if (pid) process.kill(-pid, "SIGKILL"); } catch {}
@@ -190,6 +192,12 @@ describe('the test environment', { concurrency: true }, () => {
     process.kill(-pid(), 'SIGKILL');
     await new AppHost(config).watch();
     assert.equal(await until(() => page()), '1:seed:1');
+    const before = pid();
+    await new AppHost(config).watch();
+    assert.equal(pid(), before, 'what runs is left alone');
+    writeFileSync(join(home, 'podman', 'neon-app-garden.stuck'), '');
+    await new AppHost(config).watch(true);
+    assert.notEqual(pid(), before, 'unless the service starts');
 
     // The service died while another version was trying the real data.
     mkdirSync(join(root, 'before'));

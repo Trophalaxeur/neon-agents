@@ -13,7 +13,7 @@ export async function startApps(input: unknown): Promise<Server> {
   const config = appsConfigSchema.parse(input);
   const host = new AppHost(config);
   const server = await serve('test environment', config.socketPath, appsRequestSchema, (request) => host.handle(request));
-  void host.watch();
+  void host.watch(true);
   const timer = setInterval(() => { void host.watch(); }, watchMs);
   server.once('close', () => clearInterval(timer));
   return server;

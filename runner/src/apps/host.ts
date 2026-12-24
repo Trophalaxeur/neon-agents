@@ -132,13 +132,16 @@ export class AppHost {
     return { ok: true, state: 'running' };
   }
 
-  /** Starts what should be online and is not, after a restart of the service or the end of an application. */
-  watch(): Promise<void> {
+  /**
+   * Starts what should be online and is not. `anew`: when the service itself starts, since the containers it had were
+   * killed with it, or run an older image.
+   */
+  watch(anew = false): Promise<void> {
     return this.#next(async () => {
       for (const name of await readdir(this.config.root)) {
         if (!appName.safeParse(name).success) continue;
         try {
-          await this.#watch(name);
+          await this.#watch(name, anew);
         } catch (error) {
           log('app_watch_failed', { name, reason: message(error) });
         }
@@ -299,7 +302,7 @@ export class AppHost {
     await rm(switching);
   }
 
-  async #watch(name: string): Promise<void> {
+  async #watch(name: string, anew = false): Promise<void> {
     const { data } = this.#paths(name);
     await this.#restore(name);
     const current = await this.#current(name);
@@ -310,7 +313,7 @@ export class AppHost {
       if (state === 'missing') return;
       await removeContainer(container(name));
       log('app_stopped', { name, reason: 'its data take ' + size + ' KB, the limit is ' + maxDataKb });
-    } else if (state !== 'running') {
+    } else if (anew || state !== 'running') {
       await this.#run(name, current);
       log('app_started', { name, sha: current.sha, after: state });
     }
