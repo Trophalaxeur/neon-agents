@@ -18,6 +18,8 @@ function codexArgs(cwd: string): string[] {
   return [
     'app-server', '--listen', 'stdio://',
     '-c', 'model_provider="openai"', '-c', 'mcp_servers={}',
+    // The search runs at the provider, outside the sandbox: on by default, it sends words of the request to search engines.
+    '-c', 'web_search="disabled"',
     '-c', `projects.${JSON.stringify(cwd)}.trust_level="untrusted"`,
     '--disable', 'apps', '--disable', 'hooks', '--disable', 'plugins',
     '--disable', 'multi_agent', '--disable', 'multi_agent_v2',

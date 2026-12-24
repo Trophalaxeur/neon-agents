@@ -9,6 +9,7 @@ const codex = `#!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
 if (process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.GITHUB_TOKEN) process.exit(13);
+if (!process.argv.includes('web_search="disabled"')) process.exit(19);
 const write = event => process.stdout.write(JSON.stringify(event) + '\\n');
 let threadId = 'codex-thread';
 const turnId = 'codex-turn';
