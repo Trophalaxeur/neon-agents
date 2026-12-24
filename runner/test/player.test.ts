@@ -51,8 +51,11 @@ test('the browser image and the player use the same Playwright', () => {
   assert.ok(readFileSync(join(root, 'Containerfile.browser'), 'utf8').includes(' playwright-core@' + devDependencies['playwright-core'] + ' '));
 });
 
+// Below the ports Linux gives to outgoing connections: there, another program could answer in place of the application.
+const [bookPort, deadPort] = [21_731, 21_732];
+
 test('a visit is played as a person would, and the report says what failed', { skip: !existsSync(browser) && 'no browser here' }, async (t) => {
-  const { out, report } = await play(t, { start: 'node server.mjs', port: 41_731 }, [
+  const { out, report } = await play(t, { start: 'node server.mjs', port: bookPort }, [
     { name: 'Add a book', steps: [
       step('open', '/'), step('see', 'text="Nothing yet"'), step('type', 'role=textbox[name="Title"]', 'Dune'), step('click', 'role=button[name="Add"]'),
       step('see', 'role=listitem >> text=Dune'), step('gone', 'text="Nothing yet"'), step('show', '', 'one book'), step('click', 'text="Clear"'), step('see', 'role=heading[name="Gone"]'),
@@ -74,6 +77,6 @@ test('a visit is played as a person would, and the report says what failed', { s
 });
 
 test('an application that stops at once is reported with what it said', async (t) => {
-  const { report } = await play(t, { start: 'echo "no such book" >&2; exit 4', port: 41_732 }, [{ name: 'Open', steps: [step('open', '/')] }]);
+  const { report } = await play(t, { start: 'echo "no such book" >&2; exit 4', port: deadPort }, [{ name: 'Open', steps: [step('open', '/')] }]);
   assert.deepEqual(report, { started: false, log: 'no such book\n\nThe application stopped (exit code 4).', visits: [] });
 });
