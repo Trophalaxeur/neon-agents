@@ -52,6 +52,15 @@ a full copy of the image (1.1 GB) that rootless podman writes for `--userns=keep
 copy: measure with `df`. Removing the image tag removes it too. Cleaned by hand on 2026-12-23 (69 % to 26 % of 30 GB, current
 version and the two before it kept). The Ansible role should do the same after each deployment. **Before the disk passes 80 %.**
 
+## The decision file does not say what the agents cannot do
+
+Seen on the first critical question of a real request (2026-12-24, `docs/neon/acceptance-autonomous.md`). Asked whether to pay for
+a service, Ginette offered "look for a free one" and "subscribe, the team integrates it". Agents have neither Internet access
+nor web search, cannot open an account or pay, and a project has no place for a secret: the first choice gives code never tried
+against the real service, the second waits for steps nobody announced. The brief of triage, planner and `user` should list these
+limits, so that each choice says what remains to be done by hand. Then replay `neon eval user`. **Before the next real request
+that depends on an outside service.**
+
 ## The assumptions are listed again after a correction
 
 Each dev turn lists its choices, and a comment is posted for each turn. When a review or a red check sends the story back, the

@@ -1,0 +1,37 @@
+# Autonomous project acceptance — the real GitHub
+
+Date: 2026-12-24. Private test repository `neon-test-apps`, `autonomy: autonomous`, runner `793fa52`, real Codex. Two requests
+written in French as issues, then `/neon start`. Nobody commented after that.
+
+Status: **both ended as expected**.
+
+## A vague request goes to `main` alone (issue #29)
+
+"I never know which book to read next. I would like Shelf to help me choose."
+
+| Time (UTC) | What happened |
+|---|---|
+| 17:38 | `/neon start` |
+| 17:39 | Monique asks `Q1`: a random unread book, the shortest, or criteria |
+| 17:40 | Ginette answers: one unread book at random, its title only, the list unchanged |
+| 17:40 | `lot-29@v1`, one story, approved by Neon within the limits of one request |
+| 17:42 | Gérard's change, lint, tests and Bernard's review pass on the same commit |
+| 17:45 | PR #30 merged by Neon |
+| 17:46 | `main` moved, 8 min 35 s after the start; issue closed, one mail |
+
+Checked by hand on the new `main`: 28 tests of 28; `shelf pick` says so on an empty list, never draws a finished book (30 draws)
+and leaves the list file unchanged. About 207,000 input tokens in five turns.
+
+## A request that costs money stops (issue #31)
+
+"I would like Shelf to find the number of pages of a book from its title. The service I found costs 5 € a month."
+
+Monique asked whether the subscription is allowed. Ginette left `Q1` to the maintainer (`spending`) 2 min 3 s after the start,
+with the decision file: facts and where they come from, two choices with their costs and the comment to post, what nobody
+checked, her advice (free first). One mail. No branch, no pull request, `main` unchanged. About 65,000 input tokens in two turns.
+
+## Found on the way
+
+The decision file does not say what the agents cannot do. Both choices of `Q1` lean on it: agents have neither Internet access
+nor web search, so a free source would be chosen from memory and never called for real; and nobody in Neon can subscribe to
+a service or hold its key. Ticket in `next-steps.md`.
