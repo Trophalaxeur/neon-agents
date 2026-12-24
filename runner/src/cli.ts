@@ -8,13 +8,14 @@ import { loadControlConfig, type ControlConfig } from './config.js';
 import { evalCommand } from './evals.js';
 import { Github, type GitHubPort } from './github.js';
 import { SimulatedGithub } from './github-sim.js';
+import { maxShots, maxVisits } from './look.js';
 import { runProvider } from './providers/index.js';
 import { alertsFrom } from './alerts.js';
 import { adminCommand, traceCommand } from './ops.js';
 import { simCommand } from './sim/cli.js';
 import { State } from './state.js';
 import { requestWorker, startWorker } from './worker/index.js';
-import { outputId } from './worker/protocol.js';
+import { outputId, picturePath } from './worker/protocol.js';
 import { Controller } from './workflow.js';
 
 function log(event: string, fields: Record<string, unknown> = {}) {
@@ -37,6 +38,7 @@ const providerInput = z.strictObject({
   model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/).optional(),
   effort: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/).optional(),
   output: outputId.optional(),
+  pictures: z.array(picturePath).max(maxVisits * maxShots).optional(),
   timeoutMs: z.number().int().positive().optional(),
 });
 

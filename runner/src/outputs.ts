@@ -2,6 +2,7 @@
 // controller validates it with. Validation is about shape; limits (lot size, budgets) are gates, so an
 // oversized plan is parsed, counted and refused with its count rather than rejected as malformed.
 import { z } from 'zod';
+import { stepActions, visitsSchema } from './look.js';
 
 const text = (max: number) => z.string().trim().max(max);
 const ref = z.string().trim().min(1).max(300);
@@ -48,6 +49,15 @@ export const qaOutput = z.strictObject({
   manual: z.array(text(1000).min(1)).max(10).default([]),
 });
 
+/** What to do in the application to see whether a change does what its story asks. */
+export const visitOutput = z.strictObject({ visits: visitsSchema });
+
+export const lookOutput = z.strictObject({
+  /** `unclear`: the visits were wrong, not the application; they are written again, once. */
+  verdict: z.enum(['pass', 'concerns', 'unclear']),
+  notes: text(4000),
+});
+
 /** Why a choice belongs to the maintainer; `none` lets the `user` role make it. */
 export const criticality = ['none', 'safety', 'spending', 'private-data', 'legal', 'irreversible', 'scope'] as const;
 
@@ -74,6 +84,8 @@ export type StoryDraft = z.infer<typeof storyDraft>;
 export type PlannerOutput = z.infer<typeof plannerOutput>;
 export type ProportionalityOutput = z.infer<typeof proportionalityOutput>;
 export type QaOutput = z.infer<typeof qaOutput>;
+export type VisitOutput = z.infer<typeof visitOutput>;
+export type LookOutput = z.infer<typeof lookOutput>;
 export type UserOutput = z.infer<typeof userOutput>;
 
 export const readOutputs = {
@@ -82,6 +94,8 @@ export const readOutputs = {
   'proportionality@1': proportionalityOutput,
   'qa@1': qaOutput,
   'user@1': userOutput,
+  'visit@1': visitOutput,
+  'look@1': lookOutput,
 } as const;
 
 export type ReadOutputId = keyof typeof readOutputs;
@@ -126,6 +140,10 @@ export const outputJsonSchemas: Record<ReadOutputId, JsonSchema> = {
       context: str, choices: { type: 'array', items: strict({ answer: str, effect: str, risk: str }) }, unknowns: strings, advice: str,
     }),
   }),
+  'visit@1': strict({ visits: { type: 'array', items: strict({
+    name: str, steps: { type: 'array', items: strict({ action: oneOf(stepActions), target: str, value: str }) },
+  }) } }),
+  'look@1': strict({ verdict: oneOf(['pass', 'concerns', 'unclear']), notes: str }),
 };
 
 export function parseOutput(id: ReadOutputId, value: unknown):

@@ -18,7 +18,7 @@ personas:
     skills: [qa]
   Ginette:
     post: Regular customer, stands in for the user
-    skills: [user]
+    skills: [user, visit, look]
   Marcel:
     post: Caretaker (controller and guards, code only, never a model)
     skills: []

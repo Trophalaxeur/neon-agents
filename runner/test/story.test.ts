@@ -134,6 +134,25 @@ test('QA concerns already heard with a red check do not send the change back aga
   assert.equal(countStarts(log, 'dev:3'), 0);
 });
 
+test('a fault seen in the application goes back to dev with the quality concerns, once, and the next one stays with the candidate', async (t) => {
+  const { saver } = workspace(t);
+  const feedback: string[][] = [];
+  const visits = [{ name: 'Open', steps: [{ action: 'open' as const, target: '/', value: '' }] }];
+  const ports: StoryPorts = {
+    dev: async (input: DevInput) => {
+      feedback.push(input.feedback);
+      return { kind: 'candidate', sha: [sha1, sha2][input.cycle - 1]! };
+    },
+    check: async () => ({ passed: true, log: 'ok' }),
+    qa: async (sha: string) => sha === sha1 ? { verdict: 'concerns', notes: 'No test' } : { verdict: 'pass', notes: '' },
+    look: async (sha: string) => ({ verdict: 'concerns', notes: sha === sha1 ? 'White on white' : 'Still hard to read', visits }),
+  };
+  const outcome = await runStory(buildStoryGraph(ports, saver, fast), 'look', { ...briefFixture('run-look'), look: true });
+  assert.deepEqual(feedback, [[], ['qa: No test', 'look: White on white']]);
+  assert.ok(outcome.kind === 'candidate' && outcome.sha === sha2);
+  assert.deepEqual([outcome.qaRework, outcome.lookRework, outcome.look], ['No test', 'White on white', { sha: sha2, verdict: 'concerns', notes: 'Still hard to read', visits }]);
+});
+
 test('QA concerns that come with the last correction are left to the maintainer', async (t) => {
   const { graph, log } = scripted(t, {
     dev: [{ kind: 'candidate', sha: sha1 }, { kind: 'candidate', sha: sha2 }, { kind: 'candidate', sha: sha3 }],

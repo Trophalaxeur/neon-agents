@@ -1,8 +1,9 @@
-// Story compute graph: baseline? → dev → [checks ∥ qa? ∥ proportionality?] → synthesis → back to dev (at most
+// Story compute graph: baseline? → dev → [checks ∥ qa? ∥ look? ∥ proportionality?] → synthesis → back to dev (at most
 // fixCycles) → typed outcome. A thread may also start from an existing candidate, to check it again on a new base.
 // The graph never waits for a human and never writes to GitHub: the lifecycle records its outcome.
 import { Annotation, END, Send, START, StateGraph, type RetryPolicy } from '@langchain/langgraph';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
+import type { Visit } from '../look.js';
 import type { ProportionalityOutput } from '../outputs.js';
 
 export interface CheckSpec {
@@ -17,6 +18,8 @@ export interface StoryBrief {
   criteria: string[];
   checks: CheckSpec[];
   qa: boolean;
+  /** Use the application of each candidate in a browser. */
+  look?: boolean;
   fixCycles: number;
   /** Run the checks on the base first: nothing proves it is green. */
   baseline?: boolean;
@@ -56,13 +59,19 @@ export interface QaVerdict {
   manual?: string[];
 }
 
+/** The same for an agent that used the application. */
+export interface LookVerdict extends Omit<QaVerdict, 'manual'> {
+  /** Visits whose every step worked: they must work again once the application is online. */
+  visits?: Visit[];
+}
+
 export interface Review extends ProportionalityOutput {
   sha: string;
 }
 
 export type StoryOutcome =
-  /** `qaRework`: the quality concerns that sent an earlier candidate back to dev. */
-  | { kind: 'candidate'; sha: string; cycles: number; checks: CheckResult[]; qa: QaVerdict[]; qaRework?: string; review?: Review }
+  /** `qaRework` and `lookRework`: the concerns that sent an earlier candidate back to dev. */
+  | { kind: 'candidate'; sha: string; cycles: number; checks: CheckResult[]; qa: QaVerdict[]; qaRework?: string; look?: LookVerdict; lookRework?: string; review?: Review }
   | { kind: 'needs_input'; question: string; cycles: number }
   /** `baseRed`: the checks already failed on the base, and the story did not repair them. `failed`: the checks that stopped it. */
   | { kind: 'blocked'; reason: string; cycles: number; baseRed?: boolean; failed?: { name: string; log: string }[] };
@@ -80,6 +89,7 @@ export interface StoryPorts {
   /** `cycle` 0 is the baseline. */
   check(check: CheckSpec, sha: string, cycle: number): Promise<{ passed: boolean; log: string }>;
   qa(sha: string, criteria: string[], cycle: number): Promise<Omit<QaVerdict, 'sha'>>;
+  look?(sha: string, cycle: number): Promise<Omit<LookVerdict, 'sha'>>;
   proportionality?(sha: string, cycle: number): Promise<ProportionalityOutput>;
 }
 
@@ -102,6 +112,7 @@ interface QaTask {
   cycle: number;
 }
 
+/** The proportionality review, or the look at the application. */
 interface ReviewTask {
   sha: string;
   cycle: number;
@@ -121,12 +132,20 @@ const StoryState = Annotation.Root({
   feedback: Annotation<string[]>({ reducer: last, default: () => [] }),
   checkResults: Annotation<CheckResult[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
   qaVerdicts: Annotation<QaVerdict[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
+  lookVerdicts: Annotation<LookVerdict[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
   reviews: Annotation<Review[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
   redBase: Annotation<boolean>({ reducer: last, default: () => false }),
   outcome: Annotation<StoryOutcome | undefined>({ reducer: last, default: () => undefined }),
 });
 
 type Story = typeof StoryState.State;
+
+/** The verdict on this candidate, and the concerns that sent an earlier one back: that happens once, the rest is left to the maintainer. */
+function judged<T extends LookVerdict>(verdicts: T[], sha: string): { verdict?: T; rework?: string; correct: boolean } {
+  const verdict = verdicts.findLast((item) => item.sha === sha);
+  const rework = verdicts.find((item) => item !== verdict && item.verdict === 'concerns')?.notes;
+  return { verdict, rework, correct: verdict?.verdict === 'concerns' && rework === undefined };
+}
 
 function synthesize(state: Story): Partial<Story> {
   const { brief, cycle, candidateSha } = state;
@@ -136,18 +155,17 @@ function synthesize(state: Story): Partial<Story> {
     if (!result) throw new Error('Missing result for check ' + check.name + ' on ' + candidateSha);
     return result;
   });
-  const quality = state.qaVerdicts.findLast((item) => item.sha === candidateSha);
+  const quality = judged(state.qaVerdicts, candidateSha);
+  const look = judged(state.lookVerdicts, candidateSha);
   const failed = results.filter((item) => item.blocking && !item.passed);
   const review = state.reviews.find((item) => item.sha === candidateSha);
   // Each review sends the change back once; what it still says after that is left to the maintainer.
   const simplify = review?.verdict === 'simplify' && !state.reviews.some((item) => item !== review && item.verdict === 'simplify');
-  const concerned = quality?.verdict === 'concerns';
-  const qaRework = state.qaVerdicts.find((item) => item !== quality && item.verdict === 'concerns')?.notes;
-  const correct = concerned && qaRework === undefined;
-  if (!failed.length && ((!simplify && !correct) || cycle > brief.fixCycles)) {
+  if (!failed.length && ((!simplify && !quality.correct && !look.correct) || cycle > brief.fixCycles)) {
     return { outcome: {
-      kind: 'candidate', sha: candidateSha, cycles: cycle, checks: results, qa: quality ? [quality] : [],
-      ...(qaRework === undefined ? {} : { qaRework }), ...(review ? { review } : {}),
+      kind: 'candidate', sha: candidateSha, cycles: cycle, checks: results, qa: quality.verdict ? [quality.verdict] : [],
+      ...(quality.rework === undefined ? {} : { qaRework: quality.rework }),
+      ...(look.verdict ? { look: look.verdict } : {}), ...(look.rework === undefined ? {} : { lookRework: look.rework }), ...(review ? { review } : {}),
     } };
   }
   if (cycle > brief.fixCycles) {
@@ -157,7 +175,10 @@ function synthesize(state: Story): Partial<Story> {
       failed: failed.map(({ name, log }) => ({ name, log })),
     } };
   }
-  const notes = concerned ? ['qa: ' + quality.notes] : [];
+  const notes = [
+    ...(quality.verdict?.verdict === 'concerns' ? ['qa: ' + quality.verdict.notes] : []),
+    ...(look.verdict?.verdict === 'concerns' ? ['look: ' + look.verdict.notes] : []),
+  ];
   const smaller = review && review.verdict === 'simplify' ? ['proportionality: ' + review.reason + ' Smaller option: ' + review.alternative] : [];
   return { feedback: failed.map((item) => item.name + ': ' + item.log).concat(smaller, notes) };
 }
@@ -171,6 +192,7 @@ export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointS
     const { brief, cycle } = state;
     const sends: Send[] = brief.checks.map((check) => new Send('check', { check, sha, cycle }));
     if (brief.qa) sends.push(new Send('qa', { sha, criteria: brief.criteria, cycle }));
+    if (brief.look && ports.look) sends.push(new Send('look', { sha, cycle }));
     if (state.needsReview && ports.proportionality) sends.push(new Send('proportionality', { sha, cycle }));
     return sends.length ? sends : 'synthesis';
   };
@@ -208,6 +230,11 @@ export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointS
       const { verdict, notes, manual } = await ports.qa(task.sha, task.criteria, task.cycle);
       return { qaVerdicts: [{ sha: task.sha, verdict, notes: notes.slice(0, logLimit), ...(manual?.length ? { manual } : {}) }] };
     }, policy)
+    .addNode('look', async (task: ReviewTask): Promise<Partial<Story>> => {
+      if (!ports.look) throw new Error('No look port');
+      const { verdict, notes, visits } = await ports.look(task.sha, task.cycle);
+      return { lookVerdicts: [{ sha: task.sha, verdict, notes: notes.slice(0, logLimit), ...(visits?.length ? { visits } : {}) }] };
+    }, policy)
     .addNode('proportionality', async (task: ReviewTask): Promise<Partial<Story>> => {
       if (!ports.proportionality) throw new Error('No proportionality port');
       return { reviews: [{ ...await ports.proportionality(task.sha, task.cycle), sha: task.sha }] };
@@ -215,14 +242,15 @@ export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointS
     .addNode('synthesis', synthesize)
     .addEdge(START, 'enter')
     .addConditionalEdges('enter', (state: Story) => state.brief.candidate ? examine(state) : state.brief.baseline ? 'baseline' : 'dev',
-      ['baseline', 'dev', 'check', 'qa', 'proportionality', 'synthesis'])
+      ['baseline', 'dev', 'check', 'qa', 'look', 'proportionality', 'synthesis'])
     .addEdge('baseline', 'dev')
     .addConditionalEdges('dev', (state: Story) => {
       if (state.outcome) return END;
       return state.candidateSha ? examine(state) : 'dev';
-    }, ['dev', 'check', 'qa', 'proportionality', 'synthesis', END])
+    }, ['dev', 'check', 'qa', 'look', 'proportionality', 'synthesis', END])
     .addEdge('check', 'synthesis')
     .addEdge('qa', 'synthesis')
+    .addEdge('look', 'synthesis')
     .addEdge('proportionality', 'synthesis')
     .addConditionalEdges('synthesis', (state: Story) => state.outcome ? END : 'dev', ['dev', END])
     .compile({ checkpointer });

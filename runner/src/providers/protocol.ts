@@ -14,6 +14,8 @@ export type ProviderRequest = {
   timeoutMs?: number;
   /** Read-only role: no write sandbox, and its structured output instead of the dev envelope. */
   output?: ReadOutputId;
+  /** Pictures to look at, by absolute path, in the order the prompt lists them. */
+  pictures?: string[];
 };
 
 /** What the provider CLI reported. Codex token counts are the thread's running total. */

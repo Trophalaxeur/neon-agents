@@ -120,6 +120,8 @@ export interface RoleCall {
   rounds?: number;
   /** Why a well-formed output cannot be used: the turn then runs again, like after a malformed one. */
   refuse?(content: unknown): string | undefined;
+  /** Attempt that used the application: its pictures go with the prompt. */
+  pictures?: string;
   /** Attempt whose provider session continues, when the route keeps its provider; a review never does. */
   resume?: Attempt;
 }
@@ -462,7 +464,7 @@ export abstract class GraphFlow {
           ],
           request: {
             op: 'start', runId: run.runId, attemptId, provider: route.provider, baseSha: run.baseSha!, prompt, timeoutMs: role.header.budget.timeoutMs,
-            ...(output ? { output } : {}), ...(resumeId ? { resumeId } : {}),
+            ...(output ? { output } : {}), ...(call.pictures ? { pictures: call.pictures } : {}), ...(resumeId ? { resumeId } : {}),
             ...(route.model ? { model: route.model } : {}), ...(route.effort ? { effort: route.effort } : {}),
           },
         };

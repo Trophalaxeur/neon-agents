@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import { appSchema, commandLine } from './look.js';
 
 const path = z.string().refine(isAbsolute, 'Expected an absolute path');
 const positiveId = z.number().int().positive().safe();
@@ -122,7 +123,7 @@ export const repoContractSchema = z.strictObject({
 
 const checkSchema = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
-  run: z.string().min(1).max(500).refine((value) => !/[\x00-\x1f]/.test(value), 'One command line'),
+  run: commandLine,
   blocking: z.boolean().default(true),
 });
 
@@ -153,6 +154,8 @@ export const repoContractV2Schema = z.strictObject({
   calibration: z.number().int().min(0).max(10).default(3),
   /** Review of each candidate against its criteria, by a fresh session that never saw the dev turn. */
   qa: z.boolean().default(true),
+  /** How the application runs, when the project is one: each candidate is then used in a browser before it is merged. */
+  app: appSchema.optional(),
   /** What only the maintainer may let through: an issue (`#12`), a document, or one heading of it (`docs/plan.md#release`). */
   humanStops: z.array(z.string().max(300).regex(/^(?:#[1-9]\d{0,8}|[A-Za-z0-9_][A-Za-z0-9_./-]*(?:#\S+)?)$/)).max(50).default([]),
   /** Per-role route, bounded by the operator's allowed models. */

@@ -5,7 +5,7 @@ projects:
   - key: shelf
     seed: shelf
     autonomy: autonomous
-    humanStops: ["docs/spec.md#commands"]
+    contract: { humanStops: ["docs/spec.md#commands"] }
   - key: small
     seed: shelf
     autonomy: autonomous

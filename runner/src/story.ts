@@ -3,7 +3,7 @@
 import type { ChangeStat } from './candidate.js';
 import { integrationBranch, type MergeRequest, type PullDraft } from './github.js';
 import { block, line } from './lot.js';
-import type { QaVerdict, StoryOutcome } from './graphs/story.js';
+import type { LookVerdict, QaVerdict, StoryOutcome } from './graphs/story.js';
 import type { Decision, Lot, LotStory, NeonEvent, Question, Run } from './state.js';
 import { findings } from './voices.js';
 
@@ -52,7 +52,7 @@ export function storyMerge(run: Run, lot: Lot, story: LotStory): MergeRequest {
 export const decisionOptions: Record<string, { effect: string; rework?: string }> = {
   keep: { effect: 'merge the change as it is.' },
   simplify: { effect: 'send it back for the smaller option.', rework: 'Take the smaller option.' },
-  fix: { effect: 'send it back to have this corrected.', rework: 'Correct what the quality review found.' },
+  fix: { effect: 'send it back to have this corrected.', rework: 'Correct what the review found.' },
 };
 
 export function reviewDecision(story: LotStory, review: NonNullable<Extract<StoryOutcome, { kind: 'candidate' }>['review']>): string {
@@ -61,12 +61,21 @@ export function reviewDecision(story: LotStory, review: NonNullable<Extract<Stor
 }
 
 /** `corrected`: these concerns, or others, already sent the change back once. */
-export function qualityDecision(story: LotStory, { verdict, notes }: QaVerdict, corrected: boolean): string {
-  if (verdict === 'not_run') return story.key + ' has no quality review: ' + line(notes, 600) + ' No agent compared the change with its criteria.';
+function concernsDecision(story: LotStory, by: string, notes: string, corrected: boolean): string {
   return [
-    story.key + (corrected ? ' was corrected once and the quality review still has concerns:' : ' has concerns from the quality review, and no correction is left:'),
+    story.key + (corrected ? ' was corrected once and ' + by + ' still has concerns:' : ' has concerns from ' + by + ', and no correction is left:'),
     '', ...findings(notes).slice(0, 10).map((item) => '- ' + line(item, 600)),
   ].join('\n');
+}
+
+export function qualityDecision(story: LotStory, { verdict, notes }: QaVerdict, corrected: boolean): string {
+  if (verdict === 'not_run') return story.key + ' has no quality review: ' + line(notes, 600) + ' No agent compared the change with its criteria.';
+  return concernsDecision(story, 'the quality review', notes, corrected);
+}
+
+export function lookDecision(story: LotStory, { verdict, notes }: LookVerdict, corrected: boolean): string {
+  if (verdict === 'not_run') return story.key + ' was not tried in a browser: ' + line(notes, 600) + ' No agent saw the application work with this change.';
+  return concernsDecision(story, 'the look at the application', notes, corrected);
 }
 
 /** `standIn` names the agent that answers in an autonomous project. */
@@ -124,6 +133,7 @@ export function resultBody(facts: {
       + changed.slice(0, maxListedFiles).map((item) => '`' + line(item.path, 200).replaceAll('`', "'") + '` (' + item.lines + (item.lines === 1 ? ' line)' : ' lines)')).join(', ')
       + (more > 0 ? ' and ' + more + ' more' : '') + '.'] : []),
     ...(outcome.qaRework ? ['- **Sent back once by the quality review**: ' + sentBack(outcome.qaRework)] : []),
+    ...(outcome.lookRework ? ['- **Sent back once by the look at the application**: ' + sentBack(outcome.lookRework)] : []),
     ...(changes.length ? ['- **' + (alone ? 'Asked for' : 'You asked for') + '**: ' + changes.map((text) => line(text, 300)).join(' · ')] : []),
     ...voices, '',
     '**Next**: ' + next,
@@ -180,6 +190,7 @@ export function journalEntry(record: StoryRecord): string {
   const review = candidates.findLast((item) => item.review)?.review;
   const reviewed = candidates.findLast((item) => item.qa.length);
   const qa = reviewed?.qa.at(-1);
+  const looked = candidates.findLast((item) => item.look);
   const section = (title: string, items: string[]) => items.length ? ['', '## ' + title, '', ...items.map((item) => '- ' + item)] : [];
   return [
     '# ' + story.key + ' · ' + story.title, '',
@@ -195,6 +206,10 @@ export function journalEntry(record: StoryRecord): string {
     ...section('Quality review', [
       ...(reviewed?.qaRework ? ['Sent back once: ' + sentBack(reviewed.qaRework)] : []),
       ...(qa ? [(qa.verdict === 'not_run' ? 'did not run' : qa.verdict) + (qa.notes ? ': ' + line(qa.notes, 1000) : '')] : []),
+    ]),
+    ...section('Look at the application', [
+      ...(looked?.lookRework ? ['Sent back once: ' + sentBack(looked.lookRework)] : []),
+      ...(looked?.look ? [(looked.look.verdict === 'not_run' ? 'did not run' : looked.look.verdict) + (looked.look.notes ? ': ' + line(looked.look.notes, 1000) : '')] : []),
     ]),
     ...section('To check by hand', leftToCheck(candidates).map((item) => line(item, 1000))),
     ...section('Proportionality review', review ? [review.verdict + ': ' + line(review.reason, 1000)] : []),

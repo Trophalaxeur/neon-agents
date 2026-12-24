@@ -86,6 +86,7 @@ interface StoryBrief {
 
 const wideFiles = Array.from({ length: 10 }, (_, index) => 'src/plugins/plugin' + (index + 1) + '.ts');
 const emptyShelfTest = 'test/empty-shelf.test.mjs';
+const stylePath = 'src/style.css';
 export const storyQuestion = 'Should the statistics cover the current year only?';
 
 function storyDirective(value: StoryBrief): string {
@@ -121,6 +122,8 @@ function storyTurn(value: StoryBrief): ScriptedTurn {
   const smaller = feedback.some((item) => /smaller option/i.test(item));
   // The scripted quality review only sees which files changed: this one tells it that its concern was heard.
   const covered = feedback.some((item) => item.startsWith('qa: ')) ? { ...done, files: { ...files, [emptyShelfTest]: emptyShelfText(value) } } : done;
+  // The same for the scripted look at the application.
+  const styled = feedback.some((item) => item.startsWith('look: ')) ? { ...done, files: { ...files, [stylePath]: 'body { color: black; }\n' } } : done;
   switch (storyDirective(value)) {
     case 'question':
       return (value.answers ?? []).length ? done : { outcome: 'needs_input', message: storyQuestion, files: {} };
@@ -130,6 +133,8 @@ function storyTurn(value: StoryBrief): ScriptedTurn {
       return feedback.length ? covered : { ...done, files: storyFiles(value, 'wrong') };
     case 'untested':
       return covered;
+    case 'ugly':
+      return styled;
     case 'red-change':
       return asked.length ? { ...done, files: storyFiles(value, 'wrong') } : done;
     case 'outside':
@@ -173,6 +178,8 @@ interface RoleBrief {
   /** Set for the review of a change, absent for the review of a plan. */
   candidate?: unknown;
   changes?: unknown[];
+  /** Set when the first visits to the application proved nothing. */
+  unclear?: unknown;
 }
 
 interface ScriptedStory {
@@ -292,6 +299,20 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
       if (directive === 'unproven') return { verdict: 'pass', notes: '', manual: ['Open the page of the service: it must be free.'] };
       return ['red-once', 'untested', 'unconvinced', 'contested'].includes(directive) && !heard
         ? { verdict: 'concerns', notes: 'No test covers an empty shelf.' } : { verdict: 'pass', notes: '' };
+    }
+    case 'visit': {
+      const directive = storyDirective(value as StoryBrief);
+      const lost = directive === 'lost' || (directive === 'mislaid' && !value.unclear);
+      return { visits: [{ name: 'Open the shelf', steps: [
+        { action: 'open', target: '/', value: '' }, { action: 'see', target: lost ? 'text=Missing' : 'text=Shelf', value: '' },
+      ] }] };
+    }
+    case 'look': {
+      const directive = storyDirective(value as StoryBrief);
+      if (directive === 'lost' || (directive === 'mislaid' && JSON.stringify(value).includes('Nothing matches'))) return { verdict: 'unclear', notes: 'The page never says Missing: look for Shelf.' };
+      const styled = (value.changes ?? []).some((item) => (item as { path?: unknown }).path === stylePath);
+      return directive === 'unsightly' || (directive === 'ugly' && !styled)
+        ? { verdict: 'concerns', notes: 'The title cannot be read: white on white.' } : { verdict: 'pass', notes: 'The shelf opens.' };
     }
     case 'user':
       return userTurn(value);

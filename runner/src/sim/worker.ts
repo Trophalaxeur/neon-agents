@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { PlayReport, Visit } from '../look.js';
 import type { WorkerRequest, WorkerResponse } from '../worker/index.js';
 import { maxCheckLog, type Change } from '../worker/protocol.js';
 import { scriptedRole, scriptedTurn } from './script.js';
@@ -65,7 +66,17 @@ export class InProcessWorker {
         this.finish(request.attemptId, { outcome: 'check', sha: request.sha, passed, exitCode, log: output.slice(-maxCheckLog) });
         return { ok: true, state: 'running' };
       }
+      case 'playStart':
+        this.finish(request.attemptId, { outcome: 'play', sha: request.sha, report: this.play(request.visits) });
+        return { ok: true, state: 'running' };
     }
+  }
+
+  /** No browser here: every step works, except those that name something `Missing`, and there is no picture. */
+  private play(visits: Visit[]): PlayReport {
+    return { started: true, log: '', visits: visits.map(({ name, steps }) => ({
+      name, errors: [], text: '', shots: [], steps: steps.map((step) => step.target.includes('Missing') ? { ...step, ok: false, error: 'Nothing matches ' + step.target + '.' } : { ...step, ok: true }),
+    })) };
   }
 
   private finish(attemptId: string, result: Finished['result']): void {

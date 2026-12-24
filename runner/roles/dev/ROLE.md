@@ -1,6 +1,6 @@
 ---
 name: dev
-version: 1.5.0
+version: 1.6.0
 persona: Gérard
 summary: Implements one approved story or fix in the checkout.
 access: write
@@ -22,7 +22,10 @@ checks and publishes it. Do not commit, and leave the Git state alone.
 - `checks` lists the commands that will judge the change, without network access. Run them before you finish, and
   write the tests that prove the criteria, in new files or in added lines. Never weaken an existing test to make a check
   pass: change its lines only when the story names its path.
-- `feedback` holds what the last attempt got wrong: failed checks, a refused path, a review. Fix the cause; the
+- `app`, when it is there, says how the application runs: `app.start` from the root of the repository, without network
+  access, and it must answer on `app.port`, also given as `PORT`. It may write in `app.data` only, which is empty at first; the
+  rest is read-only. Somebody then uses it in a browser as a user would, so give every control a visible name or a label.
+- `feedback` holds what the last attempt got wrong: failed checks, a refused path, a review, a look at the application. Fix the cause; the
   checkout still has your previous edits.
 
 Answer `candidate` with a short summary when the story is complete. When a product decision is missing and a wrong

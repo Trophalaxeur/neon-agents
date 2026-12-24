@@ -122,7 +122,7 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
   const pending: JsonObject[] = [];
   const reply = await client.request('turn/start', {
     threadId,
-    input: [{ type: 'text', text: request.prompt }],
+    input: [{ type: 'text', text: request.prompt }, ...(request.pictures ?? []).map((path) => ({ type: 'localImage', path }))],
     cwd: request.cwd,
     approvalPolicy: 'never',
     sandboxPolicy: policy,

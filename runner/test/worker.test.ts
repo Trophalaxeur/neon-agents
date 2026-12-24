@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { runProvider } from "../src/providers/index.js";
 import { requestWorker, startWorker } from "../src/worker/index.js";
 import type { WorkerConfig } from "../src/worker/index.js";
@@ -137,7 +137,7 @@ test("socket protocol rejects a path or free command from the caller", async (t)
 
 /** Stands in for podman: logs its arguments, keeps one container per name, and "runs" it for an instant. */
 const fakePodman = `
-const { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
 const root = process.env.HOME + "/podman/";
 const [, command, ...args] = process.argv.slice(2);
 mkdirSync(root, { recursive: true });
@@ -146,20 +146,31 @@ const name = args.at(-1);
 switch (command) {
   case "container": process.exit(existsSync(root + name) ? 0 : 1);
   case "create": writeFileSync(root + args[args.indexOf("--name") + 1], JSON.stringify(args)); break;
-  case "start": break;
+  case "start": {
+    const out = JSON.parse(readFileSync(root + name, "utf8")).find((argument) => argument.endsWith(":/out:rw"))?.slice(0, -":/out:rw".length);
+    // The browser leaves its report and one picture.
+    if (out) {
+      const shots = [{ file: "1.png", about: "the end of the visit" }];
+      writeFileSync(out + "/report.json", JSON.stringify({ started: true, log: "", visits: [{ name: "Open", steps: [], errors: [], text: "Shelf", shots }] }));
+      if (existsSync(process.env.HOME + "/link-picture")) symlinkSync("/etc/passwd", out + "/1.png");
+      else writeFileSync(out + "/1.png", "picture");
+    }
+    break;
+  }
   case "ps": {
     const labels = args.filter((_, index) => args[index - 1] === "--filter").map((filter) => filter.slice("label=".length));
     console.log(readdirSync(root).filter((file) => labels.every((label) => JSON.parse(readFileSync(root + file, "utf8")).includes(label))).join("\\n"));
     break;
   }
-  case "inspect": console.log("exited 3"); break;
+  case "inspect": console.log(readFileSync(root + name, "utf8").includes("neon-play") ? "exited 0" : "exited 3"); break;
   case "logs": console.log("not ok 1 - expected 3, got 2"); break;
   case "rm": rmSync(root + name); break;
   default: process.exit(125);
 }
 `;
 
-test("a check runs its command offline on the staged candidate and returns the end of its output", async (t) => {
+/** A worker whose podman is the stand-in, with a candidate staged for one run. */
+async function withFakePodman(t: TestContext, runId: string, more: Partial<WorkerConfig> = {}) {
   const { root, config } = await setup();
   const { HOME, PATH } = workerEnvironment;
   t.after(() => {
@@ -170,12 +181,16 @@ test("a check runs its command offline on the staged candidate and returns the e
   await mkdir(bin);
   await writeFile(join(bin, "podman"), `#!${process.execPath}\n${fakePodman}`, { mode: 0o700 });
   Object.assign(workerEnvironment, { HOME: root, PATH: `${bin}:${PATH}` });
-  const spool = join(config.spoolDir, "run-3");
+  const spool = join(config.spoolDir, runId);
   await mkdir(spool, { mode: 0o750 });
   await writeFile(join(spool, "candidate.tar"), "archive");
   await chmod(join(spool, "candidate.tar"), 0o640);
+  const calls = async () => (await readFile(join(root, "podman.log"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
+  return { root, config, runner: new WorkerRunner({ ...config, ...more }), calls };
+}
 
-  const runner = new WorkerRunner(config);
+test("a check runs its command offline on the staged candidate and returns the end of its output", async (t) => {
+  const { config, runner, calls } = await withFakePodman(t, "run-3");
   const check = { op: "checkStart", runId: "run-3", attemptId: "check-1", sha: "a".repeat(40), command: "node --test && echo \"$HOME\"" } as const;
   assert.deepEqual(await runner.handle(check), { ok: true, state: "running" });
   // The check of one run neither blocks nor counts as the dev container of another.
@@ -187,12 +202,36 @@ test("a check runs its command offline on the staged candidate and returns the e
 
   // Finished: a second request returns the stored result instead of running the check again.
   assert.equal((await runner.handle(check) as { state?: string }).state, "finished");
-  const calls = (await readFile(join(root, "podman.log"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
-  const creates = calls.filter(([command]) => command === "create");
+  const creates = (await calls()).filter(([command]) => command === "create");
   assert.equal(creates.length, 1);
   const create = creates[0]!;
   assert.equal(create[create.indexOf("--network") + 1], "none");
   assert.ok(create.includes("io.neon.run=run-3") && create.includes("io.neon.kind=check"));
   assert.ok(!create.some((argument) => argument.includes(config.codexHome) || argument.includes(":/auth")), "no provider session in a check");
   assert.equal(create.at(-1), check.command, "the command stays one argument");
+});
+
+test("the browser uses the staged candidate offline, and its pictures go to the agent that judges them", async (t) => {
+  const { root, config, runner, calls } = await withFakePodman(t, "run-5", { browserImage: "localhost/neon-browser:test" });
+  const play = {
+    op: "playStart", runId: "run-5", attemptId: "play-1", sha: "a".repeat(40), app: { start: "node src/server.ts", port: 3000, data: "data/" },
+    visits: [{ name: "Open", steps: [{ action: "open", target: "/", value: "" }] }],
+  } as const;
+  await runner.handle({ ...play, app: { ...play.app }, visits: play.visits.map((visit) => ({ ...visit, steps: [...visit.steps] })) });
+  const played = await runner.handle({ op: "status", runId: "run-5", attemptId: "play-1" });
+  assert.ok("state" in played && played.state === "finished" && played.result.outcome === "play" && played.result.report.visits[0]?.shots[0]?.file === "1.png");
+  const create = (await calls()).find(([command]) => command === "create")!;
+  assert.equal(create[create.indexOf("--network") + 1], "none");
+  assert.ok(create.includes("localhost/neon-browser:test") && create.at(-1) === "data/");
+  assert.ok(!create.some((argument) => argument.includes(config.codexHome) || argument.includes(":/workspace")), "neither a provider session nor the checkout");
+
+  await assert.rejects(runner.handle({ op: "start", runId: "run-5", attemptId: "look-1", baseSha: play.sha, provider: "codex", prompt: "Look", output: "look@1", pictures: "play-2" }));
+  // The worker of an older configuration says no instead of trying.
+  await assert.rejects(new WorkerRunner(config).handle({ ...play, attemptId: "play-3", app: { ...play.app }, visits: [] }), /no browser image/);
+
+  // A picture that is a link to something else is not a picture.
+  await writeFile(join(root, "link-picture"), "");
+  await runner.handle({ ...play, attemptId: "play-4", app: { ...play.app }, visits: [] });
+  const linked = await runner.handle({ op: "status", runId: "run-5", attemptId: "play-4" });
+  assert.ok("state" in linked && linked.state === "finished" && linked.result.outcome === "interrupted");
 });

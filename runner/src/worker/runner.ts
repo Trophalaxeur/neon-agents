@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, readFile, rm } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { playReport } from "../look.js";
+import type { PlayRequest } from "../look.js";
 import { execute, workerEnvironment } from "./exec.js";
 import {
   maxCheckLog, outputId, providerResultSchema, resultSchema, sha, workerConfigSchema,
@@ -11,12 +14,16 @@ import type { ResolvedWorkerConfig, Result, WorkerConfig, WorkerRequest, WorkerR
 import { atomicJSON, candidateChanges, ensureCheckout, isMissing, pathsFor, trustedSpoolFile } from "./workspace.js";
 
 type Attempt = { runId: string; attemptId: string };
-type StartRequest = Extract<WorkerRequest, { op: "start" | "verifyStart" | "checkStart" }>;
+type StartRequest = Extract<WorkerRequest, { op: "start" | "verifyStart" | "checkStart" | "playStart" }>;
 const managedLabel = "io.neon-poc.owner=v1";
 type Kind = "write" | "read" | "check";
 const kindLabel = (kind: Kind) => `io.neon.kind=${kind}`;
 const runLabel = (runId: string) => `io.neon.run=${runId}`;
 const maxReadResult = 1024 * 1024;
+const maxPicture = 10 * 1024 * 1024;
+/** A few visits in a browser take longer than a check; the player stops by itself before its container. */
+const playTimeoutMs = 180_000;
+const playerPath = fileURLToPath(new URL("player.js", import.meta.url));
 const containerPattern = /^neon-poc-[a-f0-9]{32}$/;
 const missing = { ok: true, state: "missing" } as const;
 
@@ -24,6 +31,7 @@ const metadataSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("provider"), provider: z.enum(["codex", "claude"]), output: outputId.optional() }),
   z.strictObject({ kind: z.literal("verify"), sha }),
   z.strictObject({ kind: z.literal("check"), sha }),
+  z.strictObject({ kind: z.literal("play"), sha }),
 ]);
 
 function containerName(attempt: Attempt) {
@@ -90,6 +98,11 @@ const unpackCandidate = [
 const verifier = [...unpackCandidate, "exec /bin/bash /run/neon-verify.sh"].join(" && ");
 // The command is an argument, not part of this script; both streams go to stdout so the log keeps their order.
 const checker = [...unpackCandidate, 'exec /bin/bash -o pipefail -c "$1" 2>&1'].join(" && ");
+// The application writes where the contract says and nowhere else, as it will once it is online.
+const player = [
+  ...unpackCandidate, 'if [ -n "$1" ]; then mkdir -p "$1"; fi', "chmod -R a-w .", 'if [ -n "$1" ]; then chmod -R u+w "$1"; fi',
+  "exec /usr/local/bin/node /opt/look/player.js /run/neon-play.json /tmp/candidate /out",
+].join(" && ");
 
 export class WorkerRunner {
   readonly #config: ResolvedWorkerConfig;
@@ -105,12 +118,13 @@ export class WorkerRunner {
       dir, metadata: join(dir, "attempt.json"), result: join(dir, "result.json"), request: join(dir, "request.json"),
       archive: join(dir, "candidate.tar"), script: join(dir, "verify.sh"),
       out: join(dir, "out"), readResult: join(dir, "out", "result.json"),
+      play: join(dir, "play.json"), playReport: join(dir, "out", "report.json"), pictures: join(dir, "pictures"),
     };
   }
 
   async #clearInputs(key: Attempt): Promise<void> {
-    const { request, archive, script, out } = this.#attemptPaths(key);
-    await Promise.all([request, archive, script, out].map((path) => rm(path, { force: true, recursive: true })));
+    const { request, archive, script, out, play } = this.#attemptPaths(key);
+    await Promise.all([request, archive, script, out, play].map((path) => rm(path, { force: true, recursive: true })));
   }
 
   /** The result a read-only role wrote to its `/out` mount: a bounded regular file. */
@@ -118,6 +132,28 @@ export class WorkerRunner {
     const info = await lstat(path);
     if (!info.isFile() || info.size > maxReadResult) throw new Error("Unexpected read-only result file");
     return providerResultSchema.parse(JSON.parse(await readFile(path, "utf8")));
+  }
+
+  /** What the browser saw, once every picture it names is a bounded regular file; the pictures stay with the attempt. */
+  async #playResult(key: Attempt, sha: string): Promise<Result> {
+    const files = this.#attemptPaths(key);
+    const info = await lstat(files.playReport);
+    if (!info.isFile() || info.size > maxReadResult) throw new Error("Unexpected report file");
+    const report = playReport.parse(JSON.parse(await readFile(files.playReport, "utf8")));
+    for (const { file } of report.visits.flatMap(({ shots }) => shots)) {
+      const picture = await lstat(join(files.out, file));
+      if (!picture.isFile() || picture.nlink !== 1 || picture.size > maxPicture) throw new Error("Unexpected picture file");
+    }
+    await rm(files.pictures, { force: true, recursive: true });
+    await rename(files.out, files.pictures);
+    return { outcome: "play", sha, report };
+  }
+
+  /** The pictures of a finished look, in the order of its report. */
+  async #picturesOf(key: Attempt): Promise<{ dir: string; files: string[] }> {
+    const result = await this.#storedResult(key);
+    if (result?.outcome !== "play") throw new Error("That attempt has no pictures");
+    return { dir: this.#attemptPaths(key).pictures, files: result.report.visits.flatMap(({ shots }) => shots.map(({ file }) => file)) };
   }
 
   async #storedResult(key: Attempt): Promise<Result | undefined> {
@@ -162,6 +198,16 @@ export class WorkerRunner {
         outcome: "check", sha: meta.sha, passed: code === "0", exitCode: Number(code),
         log: logs.code === 0 ? logs.stdout.slice(-maxCheckLog) : "The output of the check could not be read.",
       };
+    } else if (meta.kind === "play") {
+      try {
+        if (code !== "0") throw new Error("The player failed");
+        result = await this.#playResult(key, meta.sha);
+      } catch {
+        // The application shares this container: what it broke there is no proof of anything. Another try may do better.
+        const logs = await podman(["logs", "--tail", "20", "--", name], 1024 * 1024);
+        process.stderr.write(JSON.stringify({ event: "play_failed", attemptId: key.attemptId, code, log: logs.stdout.slice(-1000) }) + "\n");
+        result = { outcome: "interrupted", message: "The browser did not produce a usable report." };
+      }
     } else {
       result = { outcome: "interrupted", message: "Provider did not produce a usable terminal response." };
       if (code === "0") {
@@ -193,10 +239,10 @@ export class WorkerRunner {
     const kind: Kind = request.op !== "start" ? "check" : output ? "read" : "write";
     if ((await liveNames(kind)).length >= config.slots[kind]) throw new Error(`No free ${kind} slot in the worker`);
 
-    const timeoutMs = request.op !== "start" ? config.verifyTimeoutMs : Math.min(config.attemptTimeoutMs, request.timeoutMs ?? Infinity);
+    const timeoutMs = request.op === "playStart" ? playTimeoutMs : request.op !== "start" ? config.verifyTimeoutMs : Math.min(config.attemptTimeoutMs, request.timeoutMs ?? Infinity);
     const args = sharedArgs(name, runId, timeoutMs, kind);
     const metadata = request.op === "start" ? { kind: "provider", provider: request.provider, ...(output ? { output } : {}) }
-      : { kind: request.op === "checkStart" ? "check" : "verify", sha: request.sha };
+      : { kind: { checkStart: "check", verifyStart: "verify", playStart: "play" }[request.op], sha: request.sha };
     await mkdir(attempt.dir, { mode: 0o700, recursive: true });
     await this.#clearInputs(request);
     if (request.op === "checkStart") {
@@ -205,6 +251,18 @@ export class WorkerRunner {
       await chmod(attempt.archive, 0o600);
       args.push("--volume", `${attempt.archive}:/run/neon-candidate.tar:ro`,
         "--entrypoint", "/bin/sh", config.image, "-e", "-c", checker, "neon-check", request.command);
+    } else if (request.op === "playStart") {
+      if (!config.browserImage) throw new Error("This worker has no browser image");
+      const archive = await trustedSpoolFile(config, runId, "candidate.tar");
+      await copyFile(archive, attempt.archive, constants.COPYFILE_EXCL);
+      await chmod(attempt.archive, 0o600);
+      await mkdir(attempt.out, { mode: 0o700 });
+      await atomicJSON(attempt.play, { app: request.app, visits: request.visits, timeoutMs: timeoutMs - 60_000 } satisfies PlayRequest);
+      args.push(
+        "--volume", `${attempt.archive}:/run/neon-candidate.tar:ro`, "--volume", `${attempt.play}:/run/neon-play.json:ro`,
+        "--volume", `${playerPath}:/opt/look/player.js:ro`, "--volume", `${attempt.out}:/out:rw`,
+        "--entrypoint", "/bin/sh", config.browserImage, "-e", "-c", player, "neon-play", request.app.data ?? "",
+      );
     } else if (request.op === "verifyStart") {
       const archive = await trustedSpoolFile(config, runId, "candidate.tar");
       const script = await trustedSpoolFile(config, runId, "verify.sh");
@@ -234,6 +292,8 @@ export class WorkerRunner {
         "--volume", `${attempt.request}:/run/neon-request.json:ro`,
         "--workdir", "/workspace",
       );
+      const pictures = request.pictures === undefined ? undefined : await this.#picturesOf({ runId, attemptId: request.pictures });
+      if (pictures) args.push("--volume", `${pictures.dir}:/shots:ro`);
       const codex = request.provider === "codex";
       const home = codex ? config.codexHome : config.claudeHome;
       if (!fixture) args.push("--volume", `${home}:/auth:rw`);
@@ -245,6 +305,7 @@ export class WorkerRunner {
       await atomicJSON(attempt.request, {
         provider: request.provider, cwd: "/workspace", prompt: request.prompt, resumeId: request.resumeId,
         model: request.model, effort: request.effort, output,
+        ...(pictures ? { pictures: pictures.files.map((file) => `/shots/${file}`) } : {}),
         // The provider stops a little before its container, so that a timeout still leaves a usable result.
         ...(request.timeoutMs === undefined ? {} : { timeoutMs: Math.max(5000, timeoutMs - 15_000) }),
       });
@@ -266,6 +327,7 @@ export class WorkerRunner {
       case "start":
       case "verifyStart":
       case "checkStart":
+      case "playStart":
         return this.#start(request);
       case "status":
         return this.#status(request);

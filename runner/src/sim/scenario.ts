@@ -12,6 +12,7 @@ import { backupState } from '../backup.js';
 import { GitCandidateWork } from '../candidate.js';
 import { parseControlConfig, type ControlConfig } from '../config.js';
 import type { GitHubPort, Repo } from '../github.js';
+import { appSchema } from '../look.js';
 import { simBotId, simFaults, SimulatedGithub, type SimSnapshot } from '../github-sim.js';
 import { resume } from '../ops.js';
 import { frozenMarker, State, type Run } from '../state.js';
@@ -140,7 +141,7 @@ const simProjectSchema = z.strictObject({
   budgets: z.record(z.string(), z.number()).optional(),
   autonomy: z.enum(['supervised', 'autonomous']).default('supervised'),
   /** Set in the contract of the seed repository before Neon starts. */
-  humanStops: z.array(z.string()).optional(),
+  contract: z.strictObject({ humanStops: z.array(z.string()).optional(), app: appSchema.optional() }).optional(),
   /** Operator bound on what the project's stories may write. */
   writePaths: z.array(z.string()).default(['src/', 'test/', 'docs/']),
 });
@@ -216,11 +217,11 @@ class RoutedGithub implements GitHubPort {
   fastForward(repo: Repo, branch: string, commit: string) { return this.of(repo).fastForward(repo, branch, commit); }
 }
 
-/** A copy of a seed repository whose contract keeps some stories for the maintainer. */
-function seedWith(from: string, to: string, humanStops: string[]): string {
+/** A copy of a seed repository with more in its contract. */
+function seedWith(from: string, to: string, more: object): string {
   cpSync(from, to, { recursive: true });
   const contract = join(to, '.neon', 'config.json');
-  writeFileSync(contract, JSON.stringify({ ...JSON.parse(readFileSync(contract, 'utf8')) as object, humanStops }, null, 2) + '\n');
+  writeFileSync(contract, JSON.stringify({ ...JSON.parse(readFileSync(contract, 'utf8')) as object, ...more }, null, 2) + '\n');
   return to;
 }
 
@@ -239,7 +240,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   const projects: SimProject[] = declared.map((item, index) => {
     const repo = { owner: 'neon-sim', name: item.key, id: 4242 + index };
     const dir = join(root, 'github', item.key);
-    const seed = 'humanStops' in item && item.humanStops ? seedWith(join(fixtures, item.seed), join(root, 'seeds', item.key), item.humanStops) : join(fixtures, item.seed);
+    const seed = 'contract' in item && item.contract ? seedWith(join(fixtures, item.seed), join(root, 'seeds', item.key), item.contract) : join(fixtures, item.seed);
     const baseSha = SimulatedGithub.init(dir, repo, seed);
     return { key: item.key, repo, gh: new SimulatedGithub(dir, now), baseSha };
   });

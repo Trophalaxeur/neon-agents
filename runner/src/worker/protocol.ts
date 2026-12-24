@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { appSchema, commandLine, playReport, shotFile, visitsSchema } from "../look.js";
 import { readOutputs } from "../outputs.js";
 
 export const identifier = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/);
@@ -21,9 +22,9 @@ export const usageSchema = z.strictObject({
   quota: z.strictObject({ usedPercent: tokens, windowMinutes: tokens.optional(), resetsAt: tokens.optional() }).optional(),
 });
 
-/** One command line, read by the controller from the contract at the approved policy commit. */
-export const checkCommand = z.string().min(1).max(500).refine((value) => !/[\x00-\x1f]/.test(value), "One command line");
 export const maxCheckLog = 8000;
+/** Pictures a read-only role receives with its prompt, as its container sees them. */
+export const picturePath = z.string().regex(new RegExp("^/shots/" + shotFile.source.slice(1)));
 
 export const requestSchema = z.discriminatedUnion("op", [
   z.strictObject({
@@ -40,11 +41,16 @@ export const requestSchema = z.discriminatedUnion("op", [
     timeoutMs: z.number().int().min(5000).max(3_600_000).optional(),
     /** Read-only attempt: checkout mounted read-only, the role's structured output instead of a candidate. */
     output: outputId.optional(),
+    /** A finished `playStart` attempt of the same run: its pictures go with the prompt. */
+    pictures: identifier.optional(),
   }).refine((value) => value.output === undefined || (!value.quotaFixture && value.resumeId === undefined),
-    "A read-only attempt starts a fresh session without the quota fixture"),
+    "A read-only attempt starts a fresh session without the quota fixture")
+    .refine((value) => value.pictures === undefined || value.output !== undefined, "Only a read-only attempt receives pictures"),
   z.strictObject({ op: z.literal("verifyStart"), ...attempt, sha }),
   /** One check of the repository contract, on the candidate archive the controller staged for `sha`. */
-  z.strictObject({ op: z.literal("checkStart"), ...attempt, sha, command: checkCommand }),
+  z.strictObject({ op: z.literal("checkStart"), ...attempt, sha, command: commandLine }),
+  /** Visits to the application of the candidate the controller staged for `sha`, in a browser. */
+  z.strictObject({ op: z.literal("playStart"), ...attempt, sha, app: appSchema, visits: visitsSchema }),
   z.strictObject({ op: z.literal("status"), ...attempt }),
   z.strictObject({ op: z.literal("stop"), ...attempt }),
   z.strictObject({ op: z.literal("candidate"), ...attempt }),
@@ -69,7 +75,8 @@ const verificationResult = z.strictObject({ outcome: z.literal("verification"), 
 const checkResult = z.strictObject({
   outcome: z.literal("check"), sha, passed: z.boolean(), exitCode: z.number().int(), log: z.string().max(maxCheckLog),
 });
-export const resultSchema = z.union([providerResultSchema, verificationResult, checkResult]);
+const playResult = z.strictObject({ outcome: z.literal("play"), sha, report: playReport });
+export const resultSchema = z.union([providerResultSchema, verificationResult, checkResult, playResult]);
 
 export const changeSchema = z.strictObject({
   path: z.string().min(1).max(4096),
@@ -100,6 +107,8 @@ export const workerConfigSchema = z.strictObject({
   claudeHome: absolutePath,
   image,
   quotaFixtureImage: image.optional(),
+  /** Without it, no application is looked at. */
+  browserImage: image.optional(),
   attemptTimeoutMs: z.number().int().min(5000).max(3_600_000),
   /** Concurrent containers per kind; the controller holds the same caps. */
   slots: z.strictObject({

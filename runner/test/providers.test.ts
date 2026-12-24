@@ -37,6 +37,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     if (params.approvalPolicy !== 'never' || !params.outputSchema || params.sandboxPolicy.type !== policy) process.exit(15);
     if (read && !params.outputSchema.properties.route) process.exit(18);
     fs.writeFileSync('turn-route', JSON.stringify({ model: params.model, effort: params.effort }));
+    fs.writeFileSync('turn-input', JSON.stringify(params.input));
     reply({ turn: { id: turnId, status: 'inProgress' } });
     const total = { inputTokens: 1200, cachedInputTokens: 800, outputTokens: 90, reasoningOutputTokens: 40, totalTokens: 1290 };
     notice('thread/tokenUsage/updated', { tokenUsage: { total, last: total, modelContextWindow: 400000 } });
@@ -167,6 +168,8 @@ test('a read-only role runs Codex in the read-only sandbox and returns its struc
   const result = await runProvider({ provider: 'codex', cwd, prompt: 'Triage the request.', output: 'triage@1' });
   assert.equal(result.outcome, 'output');
   assert.deepEqual(result.output, { route: 'fix', reason: 'One bug.', refs: ['src/a.ts'], question: '' });
+  await runProvider({ provider: 'codex', cwd, prompt: 'Look.', output: 'triage@1', pictures: ['/shots/1.png'] });
+  assert.deepEqual(JSON.parse(await readFile(join(cwd, 'turn-input'), 'utf8')), [{ type: 'text', text: 'Look.' }, { type: 'localImage', path: '/shots/1.png' }]);
   const invalid = await runProvider({ provider: 'codex', cwd: await fixture(t, 'read-invalid'), prompt: 'Triage.', output: 'triage@1' });
   assert.equal(invalid.outcome, 'blocked');
   assert.equal(invalid.output, undefined);

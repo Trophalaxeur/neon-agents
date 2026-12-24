@@ -4,22 +4,23 @@
 import { randomUUID } from 'node:crypto';
 import { CandidateRejected, journalDir, storyPolicy, type ReadMaterial } from './candidate.js';
 import { isAutonomous, type Project } from './config.js';
-import { GraphFlow, lotBase, plainText, type FlowContext, type LotBase } from './graph-flow.js';
+import { GraphFlow, lotBase, plainText, type FlowContext, type LotBase, type RoleCall, type TurnResult } from './graph-flow.js';
 import {
-  buildStoryGraph, runStory, threadStatus, type CheckResult, type DevInput, type DevResult, type StoryBrief, type StoryOutcome, type StoryPorts,
+  buildStoryGraph, runStory, threadStatus, type CheckResult, type DevInput, type DevResult, type LookVerdict, type StoryBrief, type StoryOutcome, type StoryPorts,
 } from './graphs/story.js';
 import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError, integrationBranch, type Issue, type IssueDraft, type PullState } from './github.js';
 import {
   approvalGate, changeGate, decisionGate, finishedLotGate, mergeGate, openHumanItems, promotionGate, steeringGate, type GateDecision,
 } from './guards.js';
 import { amendLot, driftedStories, followUpDraft, type RemoteStories } from './lot.js';
-import type { ProportionalityOutput, QaOutput } from './outputs.js';
+import type { App, PlayReport, Visit } from './look.js';
+import type { LookOutput, ProportionalityOutput, QaOutput, VisitOutput } from './outputs.js';
 import { reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
   changeReply, checksLeft, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, leftToCheck, logEnd, lotDoneBody, lotDoneMail, lotLabel, mergedEarlyBody,
-  promotedBody, qualityDecision, repoUrl, requestDoneBody, resultBody, reviewDecision, storyBranch, storyMerge, storyPull,
+  lookDecision, promotedBody, qualityDecision, repoUrl, requestDoneBody, resultBody, reviewDecision, storyBranch, storyMerge, storyPull,
   type Delivery, type PromotedStory, type StoryRecord, type StoryReport,
 } from './story.js';
 
@@ -28,6 +29,8 @@ export const storyProfile = 'story';
 const maxMergeRefusals = 3;
 /** Branch names a story may go through (`checkWorkBranch` accepts no more). */
 const maxStoryBranches = 9;
+/** Times an agent writes the visits of one candidate: they may name something the page does not have. */
+const maxLooks = 2;
 const day = 24 * 60 * 60_000;
 /** Final answers of GitHub to a promotion: missing right or protected branch, unknown commit, not a fast-forward. */
 const promotionRefusals = [403, 404, 409, 422];
@@ -685,7 +688,7 @@ export class StoryFlow extends GraphFlow {
     // The verified change, merged with a newer integration head: only the checks run again, and nothing is corrected.
     if (run.candidateSha && run.candidateSha !== run.verifiedSha) return { ...shared, qa: false, fixCycles: 0, candidate: run.candidateSha };
     return {
-      ...shared, qa: contract.qa, fixCycles: project.budgets.fixCycles, baseline: !this.proven(run),
+      ...shared, qa: contract.qa, look: contract.app !== undefined, fixCycles: project.budgets.fixCycles, baseline: !this.proven(run),
       ...(run.feedback ? { feedback: [run.feedback] } : {}),
     };
   }
@@ -705,7 +708,7 @@ export class StoryFlow extends GraphFlow {
       dev: async ({ cycle, feedback }: DevInput): Promise<DevResult> => {
         const result = await this.roleTurn(project, run, thread, material, {
           name: 'dev', key: 'dev-' + cycle, facts: { size: story.size }, rounds: cycle - 1, resume: this.lastDevTurn(run, thread, cycle),
-          input: { ...shared, writePaths: rights.write, neverWrite: rights.excluded, checks: contract.checks.map(({ name, run: command }) => ({ name, command })), feedback },
+          input: { ...shared, writePaths: rights.write, neverWrite: rights.excluded, checks: contract.checks.map(({ name, run: command }) => ({ name, command })), ...(contract.app ? { app: contract.app } : {}), feedback },
           inputs: [...inputs, ...answers.map((item) => ({ type: 'answer', ref: item.questionId })), ...(feedback.length ? [{ type: 'feedback', ref: feedback.length + ' items' }] : [])],
         });
         if (result.kind === 'blocked') return result;
@@ -739,6 +742,9 @@ export class StoryFlow extends GraphFlow {
         });
         return result.kind === 'done' ? result.content as QaOutput : { verdict: 'not_run', notes: result.reason };
       },
+      ...(contract.app ? { look: (sha: string, cycle: number) => this.look(project, run, thread, material, contract.app!, sha, cycle, {
+        input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha }],
+      }) } : {}),
       proportionality: async (sha, cycle) => {
         const result = await this.roleTurn(project, run, thread, material, {
           name: 'proportionality', key: 'proportionality-' + cycle, inputs: [...inputs, { type: 'candidate', ref: sha }],
@@ -748,6 +754,48 @@ export class StoryFlow extends GraphFlow {
           : { verdict: 'needs_human', criterion: '', alternative: '', reason: 'The review did not run. ' + result.reason };
       },
     };
+  }
+
+  /** An agent writes what to do in the application of a candidate, a browser does it, and the agent judges what came out. */
+  private async look(project: Project, run: Run, thread: Attempt, material: ReadMaterial, app: App, sha: string, cycle: number,
+    call: Pick<RoleCall, 'input' | 'inputs'>): Promise<Omit<LookVerdict, 'sha'>> {
+    let unclear: { visits: PlayReport['visits']; why: string } | undefined;
+    for (let round = 1; round <= maxLooks; round++) {
+      const key = cycle + '-' + round;
+      const input = { ...call.input, app };
+      const asked = await this.roleTurn(project, run, thread, material, {
+        ...call, name: 'visit', key: 'visit-' + key, input: { ...input, ...(unclear ? { unclear } : {}) },
+      });
+      if (asked.kind === 'blocked') return { verdict: 'not_run', notes: asked.reason };
+      const { visits } = asked.content as VisitOutput;
+      const played = await this.play(run, thread, 'play-' + key, sha, app, visits);
+      if (played.kind === 'blocked') return { verdict: 'not_run', notes: played.reason };
+      const { report } = played.content as { report: PlayReport };
+      const judged = await this.roleTurn(project, run, thread, material, {
+        ...call, name: 'look', key: 'look-' + key, input: { ...input, report }, inputs: [...call.inputs, { type: 'play', ref: played.attempt.attemptId }], pictures: played.attempt.attemptId,
+      });
+      if (judged.kind === 'blocked') return { verdict: 'not_run', notes: judged.reason };
+      const { verdict, notes } = judged.content as LookOutput;
+      if (verdict !== 'unclear') return { verdict, notes, visits: visits.filter((_, index) => report.visits[index]?.steps.every(({ ok }) => ok)) };
+      unclear = { visits: report.visits, why: notes };
+    }
+    return { verdict: 'not_run', notes: 'The visits did not show what the story asks, ' + maxLooks + ' times. ' + (unclear?.why ?? '') };
+  }
+
+  private play(run: Run, thread: Attempt, key: string, sha: string, app: App, visits: Visit[]): Promise<TurnResult> {
+    return this.turn(run, thread, {
+      key, stage: 'play', slot: 'check', actor: 'controller', label: 'The browser', role: 'browser', roleVersion: 'contract@' + run.specificationsRef!.slice(0, 12),
+      schema: 'play@1', accepted: ['played', 'not_started'],
+      open: (attemptId) => {
+        this.ctx.work.stageVerification(run.runId, sha);
+        return {
+          events: [{ type: 'step.started', data: { role: 'browser', inputs: [{ type: 'candidate', ref: sha }] } }],
+          request: { op: 'playStart', runId: run.runId, attemptId, sha, app, visits },
+        };
+      },
+      close: (closed) => closed.outcome === 'play' && closed.sha === sha
+        ? { outcome: closed.report.started ? 'played' : 'not_started', content: closed } : { outcome: 'message' in closed ? closed.outcome : 'invalid_output' },
+    });
   }
 
   /** The dev turn whose session a new one continues: the previous cycle, or the last one of an earlier thread. */
@@ -818,7 +866,7 @@ export class StoryFlow extends GraphFlow {
         this.ctx.block({ ...run, ...(outcome.baseRed ? { baseRed: true } : {}) }, story.key + ' stopped. ' + plainText(outcome.reason, 500), 'story', [...this.voices(run), ...failedChecks(outcome.failed ?? [])]);
         return;
       }
-      const { sha, review } = outcome;
+      const { sha, review, look } = outcome;
       const alone = this.alone(run);
       const quality = outcome.qa.at(-1);
       const next: Run = {
@@ -837,6 +885,9 @@ export class StoryFlow extends GraphFlow {
       if (review && review.verdict !== 'pass') decide('proportionality', review.verdict, reviewDecision(story, review), ['keep', 'simplify']);
       if (quality && quality.verdict !== 'pass') {
         decide('qa', quality.verdict, qualityDecision(story, quality, outcome.qaRework !== undefined), quality.verdict === 'not_run' ? ['keep'] : ['keep', 'fix']);
+      }
+      if (look && look.verdict !== 'pass') {
+        decide('look', look.verdict, lookDecision(story, look, outcome.lookRework !== undefined), look.verdict === 'not_run' ? ['keep'] : ['keep', 'fix']);
       }
     });
   }
