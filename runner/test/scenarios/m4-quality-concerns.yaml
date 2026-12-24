@@ -12,14 +12,14 @@ steps:
   - comment: { issue: 1, author: maintainer, body: /neon calibration off }
   - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
   - settle: true
-  # US1 was corrected and merged without the maintainer; US2 was corrected too, and Odette still has her concern.
+  # US1 was corrected and merged without the maintainer; US2 was corrected too, and Bernard still has his concern.
   - check:
       runs: { "1": { status: pr_open } }
       lots: { lot-pilote: { merged: [US1] } }
       gates: [{ issue: 1, rule: decision-pending, verdict: deferred }]
       commented:
         "1":
-          - "- **Sent back once by the quality review**: No test covers an empty shelf.\n- **Gérard** (dev): Story implemented.\n- **Odette** (qa): pass.\n\n**Next**: nothing to do."
+          - "- **Sent back once by the quality review**: No test covers an empty shelf.\n- **Gérard** (dev): Story implemented.\n- **Bernard** (qa): pass.\n\n**Next**: nothing to do."
           - "D1 · US2 was corrected once and the quality review still has concerns:\n\n- No test covers an empty shelf.\n\n- `/neon answer D1 keep`: merge the change as it is.\n- `/neon answer D1 fix`: send it back to have this corrected."
           - "**Next**: answer D1 above. Nothing is merged before that."
       mailed: [lot-pilote@v1 needs your approval, D1 needs your decision]

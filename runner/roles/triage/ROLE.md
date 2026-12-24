@@ -1,7 +1,7 @@
 ---
 name: triage
 version: 1.0.0
-persona: Josiane
+persona: Monique
 summary: Qualifies a request on a steering issue and routes it.
 access: read
 output: triage@1

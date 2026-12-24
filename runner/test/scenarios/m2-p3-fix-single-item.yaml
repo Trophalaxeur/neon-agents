@@ -15,6 +15,6 @@ expect:
     fix-empty-list: { version: 1, status: proposed, stories: 1, issuesLinked: true }
   counters: { issueCreates: 0, issueUpdates: 0, commentPosts: 1 }
   labelled: { "neon:proposed": 0 }
-  commented: { "1": ["- **US1** · Sources: `docs/spec.md`.\n\n- **Josiane** (triage): route `fix`. Scripted triage.\n\n**Next**: comment `/neon execute fix-empty-list@v1` here"] }
+  commented: { "1": ["- **US1** · Sources: `docs/spec.md`.\n\n- **Monique** (triage): route `fix`. Scripted triage.\n\n**Next**: comment `/neon execute fix-empty-list@v1` here"] }
   events:
     "1": [run.admitted, step.started, step.finished, step.finished, decision.recorded, effect.intent, effect.confirmed, run.waiting]

@@ -128,7 +128,7 @@ export function buildPrepareGraph(ports: PreparePorts, checkpointer: BaseCheckpo
       }
       if (review.verdict === 'simplify' && state.round < maxRounds) return { verdict: review };
       return { verdict: review, outcome: { kind: 'needs_input', stage: 'proportionality',
-        question: 'Jean-Michel finds the plan larger than the request needs (' + review.criterion + '). Smaller option: '
+        question: 'JeanMichel finds the plan larger than the request needs (' + review.criterion + '). Smaller option: '
           + (review.alternative || 'none given') + '. Should Neon propose the smaller option?' } };
     })
     .addNode('accept', (state: Prepare): Partial<Prepare> => ({ outcome: {

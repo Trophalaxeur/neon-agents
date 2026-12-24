@@ -1,5 +1,5 @@
 id: m2-proportionality-simplify
-title: A plan that adds a plugin system goes to Jean-Michel, who asks for a smaller plan; the second plan passes without review
+title: A plan that adds a plugin system goes to JeanMichel, who asks for a smaller plan; the second plan passes without review
 covers: [P6]
 projects:
   - key: shelf
@@ -17,6 +17,6 @@ expect:
   roleVersions: { proportionality: proportionality@1.1.0 }
   commented:
     "1":
-      - "- **Josiane** (triage): route `prepare-backlog`. Scripted triage.\n"
-      - "- **Jean-Michel** (proportionality): simplify. A plugin system is not needed.\n"
+      - "- **Monique** (triage): route `prepare-backlog`. Scripted triage.\n"
+      - "- **JeanMichel** (proportionality): simplify. A plugin system is not needed.\n"
       - "- **Martine** (planner): One story per statistic, then the command.\n"

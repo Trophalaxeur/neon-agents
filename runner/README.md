@@ -126,8 +126,8 @@ agents: read an issue written by somebody else before starting it. An issue that
 (rule `story-issue`), and the planner does not see the issues held by another lot.
 
 **Flow.** `/neon start` by the maintainer on a steering issue queues a run. The `prepare` graph (`src/graphs/prepare.ts`)
-runs triage (Josiane), the planner (Martine), pure plan gates (size, keys, dependencies, reuse, references at the pinned
-commit) and, when a story adds a dependency, service or contract or is large, the proportionality review (Jean-Michel,
+runs triage (Monique), the planner (Martine), pure plan gates (size, keys, dependencies, reuse, references at the pinned
+commit) and, when a story adds a dependency, service or contract or is large, the proportionality review (JeanMichel,
 one revision at most). Agents run read-only: checkout mounted read-only, Codex `readOnly` sandbox, Claude without write
 tools, structured output written to `/out` and validated by the controller. The outcome is recorded in one transaction:
 gates, an all-or-nothing reservation in the 24-hour issue budget, the manifest `lot@vN` (hash of the approved fields),
@@ -158,7 +158,7 @@ failed check; the end of a lot links each merge, each journal entry and what `ma
 seven digits, as a link. The run id is in the hidden marker at the end of the comment.
 
 **Who says what.** The comment that ends a step quotes every agent that took part in it, under its own name: the lot
-proposal (Josiane, Martine, Jean-Michel), "the checks passed" and a blocked story (Gérard, Odette, Jean-Michel). An agent
+proposal (Monique, Martine, JeanMichel), "the checks passed" and a blocked story (Gérard, Bernard, JeanMichel). An agent
 that asks a question or lists assumptions signs that comment instead. Each speaks once per comment, by its last turn, in
 the order they worked (`src/voices.ts`).
 
@@ -180,8 +180,8 @@ the order they worked (`src/voices.ts`).
 2. runs the dev role (Gérard) with write access to the paths allowed by the contract and the operator;
 3. builds the candidate commit; a path outside the boundary goes back to dev without any check;
 4. runs, side by side on that exact SHA, the project checks (own container, no network, no provider session), QA
-   (Odette, a fresh session) and, when the change brings an unannounced dependency or service or is wider
-   than its size, the proportionality review (Jean-Michel);
+   (Bernard, a fresh session) and, when the change brings an unannounced dependency or service or is wider
+   than its size, the proportionality review (JeanMichel);
 5. sends red checks, the first `concerns` and the first `simplify` back to dev, at most `fixCycles` times. What a review
    still says after that opens a `D<n>` for the maintainer, and so does a quality review that gave no usable answer three
    times in a row. A provider out of quota is not that case: the review waits for the reset.

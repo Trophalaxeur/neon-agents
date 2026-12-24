@@ -145,14 +145,14 @@ test('a preparation trace names the personas and waits for the lot approval', ()
       state.addAttempt({ attemptId, runId: prepare.runId, stage: role, provider: 'codex', startedAt: at(2 + index * 10), endedAt: at(10 + index * 10),
         outcome: 'output', parentId: 'run-prepare-p1' });
       state.appendEvent({ type: 'step.started', at: at(2 + index * 10), actor: 'role:' + role, runId: prepare.runId, attemptId, stepId: role,
-        data: { role, roleVersion: role + '@1.0.0', persona: role === 'triage' ? 'Josiane' : 'Martine', provider: 'codex' } });
+        data: { role, roleVersion: role + '@1.0.0', persona: role === 'triage' ? 'Monique' : 'Martine', provider: 'codex' } });
     }
     state.appendEvent({ type: 'run.waiting', at: at(40), actor: 'controller', runId: prepare.runId, data: { reason: 'approval', lot: 'lot-pilote', version: 1 } });
     const trace = traceRun(state, prepare.runId, at(100));
     assert.deepEqual(trace.steps.map((step) => [step.role, step.persona]),
-      [['prepare-graph', 'Marcel'], ['triage', 'Josiane'], ['planner', 'Martine']]);
+      [['prepare-graph', 'Marcel'], ['triage', 'Monique'], ['planner', 'Martine']]);
     assert.equal(trace.path.current.blocker, 'waiting: approval');
-    assert.match(renderRunHtml(trace), /Josiane/);
+    assert.match(renderRunHtml(trace), /Monique/);
   } finally {
     state.close();
   }

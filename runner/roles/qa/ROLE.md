@@ -1,7 +1,7 @@
 ---
 name: qa
 version: 1.2.0
-persona: Odette
+persona: Bernard
 summary: Examines a candidate against its criteria.
 access: read
 output: qa@1
