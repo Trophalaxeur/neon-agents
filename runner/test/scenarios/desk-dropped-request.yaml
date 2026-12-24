@@ -12,16 +12,24 @@ steps:
       lots: { lot-1: { status: proposed } }
   - close: { issue: 1, project: shelf }
   - settle: true
+  # Closed at the front desk before Neon knows which project it is about: nothing to report.
+  - issue: { title: Something else, body: "Something.\n\nneon-sim: which" }
+  - settle: true
+  - check:
+      runs: { 2: { status: waiting_input } }
+  - close: 2
+  - settle: true
 expect:
   - project: desk
-    runs: { 1: { status: closed } }
+    runs: { 1: { status: closed }, 2: { status: closed } }
     closed: [1]
+    botComments: { 1: 2, 2: 1 }
     commented:
       1:
         - "### Qui est intervenu"
         - "maintainer closes the issue of the plan, which stops it."
         - "Marcel closes the request, which was dropped. Nothing of it was delivered."
-    mailed: [lot-1@v1 needs your approval, Count my books is dropped]
+    mailed: [lot-1@v1 needs your approval, Count my books is dropped, Q1 needs your answer]
   - project: shelf
     runs: { 1: { status: closed } }
     mainUnchanged: true

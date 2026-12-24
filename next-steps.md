@@ -2,6 +2,29 @@
 
 Newest first. Each entry says why it was left out and when it is needed.
 
+## Change the contract of a project Neon created
+
+Neon keeps the commit whose `.neon/config.json` it obeys, and agents cannot write there. For a project of the configuration, the operator
+gives another commit. For one Neon created, nothing does it: its checks, its rights and its application stay as they were born. A command of the
+operator would name the commit, after the same validation as at the start. **When a project outgrows its template**, at the
+latest with installed dependencies.
+
+## Closing a request at the front desk does not stop its work
+
+The work goes on in the project, whose issue stays open: closing that one drops it. Neon could close it itself when the maintainer closes
+the request. **If it surprises somebody.**
+
+## TypeScript in the templates
+
+A new project starts in plain JavaScript, checked by a small script and `node --test`: a type check needs the `typescript` package, and nothing
+can be installed yet. **With installed dependencies.**
+
+## The cost of polling many projects
+
+Each poll reads the issues and the comments of each project, one after the other. With three new projects a day at most, the hourly
+limit of the App (5,000 calls) is far at first; it is not with dozens of them. Projects where nothing is open could be read less often.
+**When a poll takes longer than its interval, or beyond about twenty projects.**
+
 ## A visit that starts from a data file
 
 The first story of an application often shows data that no page can add yet. The visits start from empty data, so nobody sees the
