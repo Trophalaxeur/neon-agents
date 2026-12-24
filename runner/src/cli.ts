@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { GitCandidateWork } from './candidate.js';
 import { loadControlConfig, type ControlConfig } from './config.js';
+import { evalCommand } from './evals.js';
 import { Github, type GitHubPort } from './github.js';
 import { SimulatedGithub } from './github-sim.js';
 import { runProvider } from './providers/index.js';
@@ -77,6 +78,7 @@ async function main(): Promise<void> {
   if (mode === 'sim') return simCommand(process.argv.slice(3));
   if (mode === 'trace') return traceCommand(process.argv.slice(3));
   if (mode === 'admin') return adminCommand(process.argv.slice(3));
+  if (mode === 'eval') return evalCommand(process.argv.slice(3), signalHandler().signal);
   const { values } = parseArgs({
     args: process.argv.slice(3), options: { config: { type: 'string' }, once: { type: 'boolean' } },
   });
@@ -90,7 +92,7 @@ async function main(): Promise<void> {
     if (stop.signal.aborted) server.close();
     return;
   }
-  if (mode !== 'control') throw new Error('Expected control, worker, provider, sim, trace or admin');
+  if (mode !== 'control') throw new Error('Expected control, worker, provider, sim, trace, admin or eval');
   const cfg = loadControlConfig(values.config);
   const gh = githubPort(cfg);
   const state = new State(cfg.statePath);
@@ -119,7 +121,7 @@ async function main(): Promise<void> {
   }
 }
 
-const operatorCommand = ['sim', 'trace', 'admin'].includes(process.argv[2] ?? '');
+const operatorCommand = ['sim', 'trace', 'admin', 'eval'].includes(process.argv[2] ?? '');
 
 main().catch((error: unknown) => {
   // Operator commands run interactively on the host: their message is for the operator.

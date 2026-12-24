@@ -131,10 +131,15 @@ export function resultBody(facts: {
 }
 
 /** The end of the log of each failed check, folded. */
+/** The last lines of a log, enough to see what failed. */
+export function logEnd(log: string): string {
+  return log.trim().split('\n').slice(-30).join('\n').slice(-3000);
+}
+
 export function failedChecks(failed: { name: string; log: string }[]): string[] {
   return failed.filter(({ log }) => log.trim()).flatMap(({ name, log }) => [
     '', '<details><summary>End of the ' + line(name, 60) + ' log</summary>', '',
-    '```text', block(log.trim().split('\n').slice(-30).join('\n').slice(-3000), 3000).replaceAll('```', "'''"), '```', '', '</details>',
+    '```text', block(logEnd(log), 3000).replaceAll('```', "'''"), '```', '', '</details>',
   ]);
 }
 

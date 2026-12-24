@@ -18,7 +18,7 @@ import { reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js
 import type { PrepareFlow } from './prepare-flow.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
-  changeReply, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, lotDoneBody, lotDoneSummary, lotLabel, mergedEarlyBody,
+  changeReply, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, logEnd, lotDoneBody, lotDoneSummary, lotLabel, mergedEarlyBody,
   promotedBody, qualityDecision, repoUrl, requestDoneBody, resultBody, reviewDecision, storyBranch, storyMerge, storyPull,
   type Delivery, type PromotedStory, type StoryReport,
 } from './story.js';
@@ -252,6 +252,12 @@ export class StoryFlow extends GraphFlow {
     }
     if (decision.verdict === 'allowed' && commit) save({ ...item, commit, decision: 'deferred_promote' });
     else this.ctx.state.tx(() => this.judge(item, 'promote', decision, save));
+  }
+
+  /** The checks that stopped a story, for the role that decides what to leave out of it. */
+  stoppedBy(run: Run): { name: string; log: string }[] {
+    const outcome = this.ctx.state.listArtifacts(run.runId).filter((item) => item.schema === outcomeSchema).map((item) => item.content as StoryOutcome).at(-1);
+    return outcome?.kind === 'blocked' ? (outcome.failed ?? []).map(({ name, log }) => ({ name, log: logEnd(log) })) : [];
   }
 
   /** Every story the lot had over its versions, up to this one, and the run that merged it. */

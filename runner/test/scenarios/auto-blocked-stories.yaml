@@ -19,12 +19,12 @@ expect:
   mailed: ["#1 is done"]
   paused: false
   contents:
-    "main:docs/us1.md": Leave out the average.
-    "main:.neon/journal/lot-1/v1-us1.md": "## Changes asked for\n\n- Leave out the average."
+    "main:docs/us1.md": "Leave out the average. Red check: test."
+    "main:.neon/journal/lot-1/v1-us1.md": "## Changes asked for\n\n- Leave out the average. Red check: test."
   commented:
     "1":
       - "**Next**: nothing to do. **Ginette** (user) decides in a few minutes what to do with the story"
-      - "**Ginette** (user) reduces US1: Leave out the average."
+      - "**Ginette** (user) reduces US1: Leave out the average. Red check: test."
       - "- **Asked for**: Leave out the average."
       - "**Ginette** (user) reduces US2: Leave out the average."
       - "**Ginette** (user) drops US2: #3 is closed."

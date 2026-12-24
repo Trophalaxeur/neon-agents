@@ -22,12 +22,41 @@ const criticalReasons: Record<Exclude<(typeof criticality)[number], 'none'>, str
 };
 
 /** Something the run waits for. `key` is `Q<n>`, `D<n>`, or the comment that announced a block. */
-interface Matter {
+export interface Matter {
   key: string;
   kind: 'question' | 'decision' | 'block';
   text: string;
   /** What may be answered, with its effect; empty for a question, answered in free text. */
   options: { option: string; effect: string }[];
+}
+
+export const blockOptions: Matter['options'] = [
+  { option: 'reduce', effect: 'Neon writes the story again without what `guidance` leaves out.' },
+  { option: 'drop', effect: 'The story leaves the lot, its issue is closed, and the other stories go on.' },
+];
+
+/** What the role is given beside its matter. The cases of `evals/user.yaml` hold the same facts. */
+export interface UserFacts {
+  request: { title: string; body: string };
+  issue: { number: number; title: string; body: string };
+  story?: { key: string; title: string; criteria: string[] };
+  lot?: { name: string; stories: { key: string; title: string; deps: string[] }[] };
+  /** Checks that stopped the story, with the end of their logs. */
+  failed?: { name: string; log: string }[];
+  answers: { questionId: string; question: string; answer: string }[];
+  specification: { spec: string[]; code: string[] };
+}
+
+export function userBrief({ key, kind, text, options }: Matter, { request, ...facts }: UserFacts): Record<string, unknown> {
+  return { request, matter: { id: key, kind, text, options }, ...facts };
+}
+
+/** Why an answer cannot be used as it is; the role is asked again. */
+export function unusableAnswer(matter: Matter, output: UserOutput): string | undefined {
+  if (output.critical !== 'none' || !matter.options.length) return undefined;
+  const option = output.answer.toLowerCase();
+  if (!matter.options.some((item) => item.option === option)) return 'The answer must be one of: ' + matter.options.map((item) => item.option).join(', ') + '.';
+  return option === 'reduce' && !output.guidance ? 'The guidance must say what to leave out.' : undefined;
 }
 
 export class UserFlow extends GraphFlow {
@@ -46,10 +75,8 @@ export class UserFlow extends GraphFlow {
     if (run.status === 'blocked') {
       const { recovery } = run;
       if (!run.story || recovery?.by !== 'user' || !posted(recovery.key)) return [];
-      return [{ key: recovery.key, kind: 'block', text: run.feedback ?? '', options: [
-        ...(run.recovered?.includes('reduced') ? [] : [{ option: 'reduce', effect: 'Neon writes the story again without what `guidance` leaves out.' }]),
-        { option: 'drop', effect: 'The story leaves the lot, its issue is closed, and the other stories go on.' },
-      ] }];
+      return [{ key: recovery.key, kind: 'block', text: run.feedback ?? '',
+        options: blockOptions.filter(({ option }) => option !== 'reduce' || !run.recovered?.includes('reduced')) }];
     }
     if (!run.story || run.status === 'closed') return [];
     const sendBacks = this.sendBacks(run);
@@ -112,33 +139,28 @@ export class UserFlow extends GraphFlow {
       : await this.roleTurn(project, run, thread, material, {
         name: 'user', key: 'user', input: this.brief(run, matter, material),
         inputs: [{ type: 'issue', ref: '#' + (run.story?.issue ?? run.issueNumber) }, { type: matter.kind, ref: matter.key }, { type: 'base', ref: run.baseSha! }],
-        refuse: (content) => this.unusable(matter, content as UserOutput),
+        refuse: (content) => unusableAnswer(matter, content as UserOutput),
       });
     this.record(run.runId, thread, matter, result);
   }
 
   private brief(run: Run, matter: Matter, { contract }: ReadMaterial): Record<string, unknown> {
     const target = run.story && this.story.target(run);
-    return {
-      request: this.prepare.instructionText(run), matter: { id: matter.key, kind: matter.kind, text: matter.text, options: matter.options },
+    const failed = matter.kind === 'block' ? this.story.stoppedBy(run) : [];
+    return userBrief(matter, {
+      request: this.prepare.instructionText(run),
       issue: { number: run.story?.issue ?? run.issueNumber, ...run.brief },
       ...(target ? {
         story: { key: target.story.key, title: target.story.title, criteria: target.story.criteria },
         lot: { name: lotLabel(target.lot), stories: target.lot.stories.map(({ key, title, deps }) => ({ key, title, deps })) },
       } : {}),
+      ...(failed.length ? { failed } : {}),
       answers: run.story ? this.story.answers(run) : this.answers(run), specification: contract.refs,
-    };
+    });
   }
 
   private option(output: UserOutput): string {
     return output.answer.toLowerCase();
-  }
-
-  private unusable(matter: Matter, output: UserOutput): string | undefined {
-    if (output.critical !== 'none' || !matter.options.length) return undefined;
-    const option = this.option(output);
-    if (!matter.options.some((item) => item.option === option)) return 'The answer must be one of: ' + matter.options.map((item) => item.option).join(', ') + '.';
-    return option === 'reduce' && !output.guidance ? 'The guidance must say what to leave out.' : undefined;
   }
 
   /** Records the answer once: a comment that carries it out when GitHub confirms it, or the matter goes to the maintainer. */

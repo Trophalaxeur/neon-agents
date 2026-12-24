@@ -42,6 +42,11 @@ export interface CheckResult {
   log: string;
 }
 
+/** Why a story stops on its checks. */
+export function redChecks(names: string[], corrections: number): string {
+  return 'Blocking checks still fail after ' + corrections + ' corrections: ' + names.join(', ');
+}
+
 export interface QaVerdict {
   sha: string;
   /** `not_run`: the review gave no usable answer, `notes` says why. */
@@ -146,7 +151,7 @@ function synthesize(state: Story): Partial<Story> {
   if (cycle > brief.fixCycles) {
     return { outcome: {
       kind: 'blocked', cycles: cycle, ...(state.redBase ? { baseRed: true } : {}),
-      reason: 'Blocking checks still fail after ' + brief.fixCycles + ' corrections: ' + failed.map((item) => item.name).join(', '),
+      reason: redChecks(failed.map((item) => item.name), brief.fixCycles),
       failed: failed.map(({ name, log }) => ({ name, log })),
     } };
   }

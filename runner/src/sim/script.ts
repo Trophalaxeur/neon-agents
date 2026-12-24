@@ -168,6 +168,8 @@ interface RoleBrief {
   /** What the `user` role is asked, and the request in the maintainer's words. */
   matter?: { kind?: unknown; options?: { option?: unknown }[] };
   request?: { body?: unknown };
+  /** Checks that stopped the story of a `block`. */
+  failed?: { name?: unknown }[];
   /** Set for the review of a change, absent for the review of a plan. */
   candidate?: unknown;
   changes?: unknown[];
@@ -244,7 +246,10 @@ function userTurn(brief: RoleBrief): Record<string, unknown> {
   const says = (answer: string, guidance = '') => ({ answer, guidance, reason: 'The request does not say, and this is the simplest.', critical: 'none' });
   if (script.has('critical')) return { answer: 'It depends.', guidance: '', reason: 'The statistics would need a paid service.', critical: 'spending' };
   if (brief.matter?.kind === 'question') return says('No, every year.');
-  if (brief.matter?.kind === 'block') return script.has('reduce') && options.includes('reduce') ? says('reduce', 'Leave out the average.') : says('drop');
+  if (brief.matter?.kind === 'block') {
+    if (!script.has('reduce') || !options.includes('reduce')) return says('drop');
+    return says('reduce', ['Leave out the average.', ...(brief.failed ?? []).map(({ name }) => 'Red check: ' + String(name) + '.')].join(' '));
+  }
   // `insist` sends the change back as long as it may.
   return says((script.has('insist') ? options.find((option) => option !== 'keep') : undefined) ?? 'keep');
 }

@@ -133,7 +133,7 @@ agents: read an issue written by somebody else before starting it. An issue that
 runs triage (Monique), the planner (Martine), pure plan gates (size, keys, dependencies, reuse, references at the pinned
 commit) and, when a story adds a dependency, service or contract or is large, the proportionality review (JeanMichel,
 one revision at most). Agents run read-only: checkout mounted read-only, Codex `readOnly` sandbox, Claude without write
-tools, structured output written to `/out` and validated by the controller. The outcome is recorded in one transaction:
+tools, no web search in either, structured output written to `/out` and validated by the controller. The outcome is recorded in one transaction:
 gates, an all-or-nothing reservation in the 24-hour issue budget, the manifest `lot@vN` (hash of the approved fields),
 then outbox effects that create the story issues (label `neon:proposed`, marker `<!-- neon:lot:<lot>:story:<key> -->`)
 or update reused ones, and finally post the preview on the steering issue, with the reason and the sources of each story.
@@ -250,6 +250,14 @@ had to do, by lot or by commit, Neon goes on with the request.
 
 **Tests nobody reads.** A change that rewrites or deletes lines of an existing test goes back to dev, unless the story or an answer
 about it names that file (rule `existing-tests`). New tests and added lines are free.
+
+**Checking Ginette.** `evals/user.yaml` holds the cases agreed with the maintainer: what she decides, and what she must leave.
+`neon eval user --config /etc/neon/worker.json` plays them with the real agent, with the brief, prompt and container of a
+real turn; nothing goes to the state or to GitHub. It runs as the worker user, uses the subscription, and shares the memory of
+the host with Neon: run it while Neon is idle. Options: `--case <id>[,<id>]`, `--repeat <n>`, `--parallel <1-4>`, `--model <name>`.
+A critical case is played three times by default. One JSON line per turn; exit code 1 when a turn is not as expected. Play them all
+after any change to `roles/user/ROLE.md` or to the model: one miss on a critical case keeps a project out of the autonomous mode.
+Last run: 2026-12-24, `user@1.1.0` on `gpt-6.3-astra`, 40 turns of 40 as expected (24 on critical cases), about 1.1 million tokens.
 
 An autonomous project is driven by lots only: `issueNumbers` must be empty. In simulation, scenarios set `autonomy` and
 `humanStops` per project, and the steering issue scripts the `user` role (`critical`, `reduce`, `insist`) and the planner
