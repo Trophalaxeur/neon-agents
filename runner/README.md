@@ -115,8 +115,9 @@ At the top level, `workerSlots {write, read, check}` (default 1 / 1 / 2) caps co
 
 **Repository contract.** `.neon/config.json` with `schemaVersion: 2`, read at `policySha`: `refs {spec, code}`,
 `stories` (`markdown`, `issues` with a label, or `bmad` with a path), `checks [{name, run, blocking}]`, `writePaths`,
-`fixtures`, `roles` (project roles under `.neon/roles/<name>/ROLE.md`), `calibration`, `models` (route per role) and
-`humanStops` (stories an autonomous project leaves to the maintainer: `#14`, `docs/spec.md` or `docs/spec.md#payments`).
+`fixtures`, `roles` (project roles under `.neon/roles/<name>/ROLE.md`), `calibration`, `models` (route per role),
+`humanStops` (stories an autonomous project leaves to the maintainer: `#14`, `docs/spec.md` or `docs/spec.md#payments`) and
+`app` (how the application runs, see "Applications").
 An agent never writes `.neon/`, `.github/` or a file a check names (`src/policy.ts`).
 
 **Roles.** Built-in roles live in `roles/<name>/ROLE.md` (YAML header: version, persona, access, output, model default
@@ -187,8 +188,9 @@ the order they worked (`src/voices.ts`).
 3. builds the candidate commit; a path outside the boundary goes back to dev without any check;
 4. runs, side by side on that exact SHA, the project checks (own container, no network, no provider session), QA
    (Bernard, a fresh session) and, when the change brings an unannounced dependency or service or is wider
-   than its size, the proportionality review (JeanMichel);
-5. sends red checks, the first `concerns` and the first `simplify` back to dev, at most `fixCycles` times. What a review
+   than its size, the proportionality review (JeanMichel); with an `app` block, the application is also used in a browser
+   (Ginette, see "Applications");
+5. sends red checks, the first `concerns` of each review and the first `simplify` back to dev, at most `fixCycles` times. What a review
    still says after that opens a `D<n>` for the maintainer, and so does a quality review that gave no usable answer three
    times in a row. A provider out of quota is not that case: the review waits for the reset.
 
@@ -238,7 +240,7 @@ under its name (`controller` or `role:user`) and never posted as the maintainer.
 | Verified story | Merges it. No calibration, unless `/neon calibration on` asks for one. |
 | Merge conflict | Writes the story again on the new base, once. |
 | Blocked run | Starts it again, once. Then Ginette makes the story smaller, once, or drops it; the rest of the lot goes on. |
-| Lot done | Promotes it and closes the steering issue. |
+| Lot done | Promotes it, puts the application online if there is one, and closes the steering issue. |
 | Part of the request left out by the planner | Opens an issue labelled `neon:follow-up` with the request word for word, and starts the next lot there. |
 
 **The maintainer comes first.** Each comment says what Neon does next, and it waits one pass after posting it: a command, an
@@ -272,3 +274,44 @@ with a complete file. About 1.4 million tokens, four minutes with `--parallel 4`
 An autonomous project is driven by lots only: `issueNumbers` must be empty. In simulation, scenarios set `autonomy` and
 `humanStops` per project, and the steering issue scripts the `user` role (`critical`, `reduce`, `insist`) and the planner
 (`later`: one story now and the rest in a follow-up; `endless`: always something left).
+
+## Applications
+
+A project whose contract has an `app` block is looked at before each merge, and put online once its base branch holds a lot.
+Without the block, nothing of this section happens.
+
+```json
+"app": { "start": "node src/server.ts", "port": 3000, "data": "data/" }
+```
+
+`start` is one command line, run from the root of the repository; the application listens on `port` (also given as `PORT`), on any
+local address, and keeps running. `data` is the one directory it may write, empty the first time. Everything else is read-only, and
+there is no network, no secret and no installed package.
+
+**Before the merge.** Ginette writes one to four visits from the criteria of the story (role `visit`: open, click, type, choose, press,
+see, gone, show). The worker plays them on the candidate, application and browser in one container without network
+(`src/worker/player.ts`, image of `Containerfile.browser`), and she judges the pictures, the text and the errors of the page (role
+`look`). What a user would notice goes back to dev once, like a quality concern, then opens a `D<n>`. Visits that prove nothing are
+written again once; after that, a `D<n>` says that no agent saw the application work.
+
+**Online.** Once the base branch holds a lot, by itself or by `/neon promote`, the controller hands the archive of that commit to the
+test environment, a third service (`neon apps --config <file>`, `src/apps/`) under its own user:
+
+1. the version starts on empty data, and the last visits of the lot are played on it;
+2. it takes the place of the version online, on the real data, of which a copy is kept aside until it answers;
+3. a version that fails either step is refused: the former one is online, with its data as they were.
+
+The comment that ends the lot gives the address, `https://<repository name>.<domain>`, or says why the application is not online; the
+request is done either way, and a mail is sent when it is not. A test environment that does not answer is tried three times, a refused
+version once. The service watches each application every minute, starts it again when it stops, and starts them all when it starts.
+Nothing removes the data of an application.
+
+| Configuration | Fields |
+|---|---|
+| `config.json` | `apps {socket, spoolPath, domain}`; without it, applications are looked at and never put online |
+| `worker.json` | `browserImage`, needed by any project with an `app` block |
+| the `apps` service | `socketPath`, `spoolDir`, `root` (releases and data), `socketsDir` (one Unix socket per application, for the web server), `image` |
+
+Limits of an application online: 512 MB of memory, one CPU, 128 processes, 1 GB of data, a name of 40 characters at most. In
+simulation, scenarios set `app` in the `contract` and the outcomes in `testEnvironment` (`online`, `refused`, `failed`, `lost`, `down`);
+`neon-sim: us1 ugly | mislaid | lost` scripts the look.

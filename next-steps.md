@@ -2,6 +2,19 @@
 
 Newest first. Each entry says why it was left out and when it is needed.
 
+## Recorded cases for the two looks at an application
+
+The `user` role has its cases in `evals/user.yaml`, played by `neon eval user`. `visit` and `look` were tried on seven small changes
+with the real agent and a real browser on 2026-12-24 (four faults seen, three sound pages passed, once the text of `visit` was
+corrected), by a script that is not in the repository: it has to build the candidates and play them, which `neon eval` cannot do
+yet. Bernard (`qa`) has no recorded case either. **Before changing the text or the model of one of these roles.**
+
+## Take an application down
+
+Nothing removes an application from the test environment: its data go with it, so it is done by hand (container, then
+`<root>/<name>`). A command of the maintainer would do both, after a copy of the data. **When the applications online no longer
+fit in the memory of the host.** One idle Node application takes about 30 MB.
+
 ## Document projects
 
 A design file or a study instead of code: every trade covered, alternatives compared, one retained. Three things are missing:
@@ -44,13 +57,6 @@ blocked. Shelf needs neither. **Before the first project with dependencies.**
 
 The worker reports every file that differs from the base, ignored ones included. A dev turn that runs `npm install` would
 report `node_modules/` as its change and be refused by the write boundary or the file limit. Comes with the ticket above.
-
-## Old worker images and releases stay on the VM
-
-Each deployed commit leaves about 1.3 GB: a release folder (0.1 GB), its image layers (0.1 GB) and, from the first container on,
-a full copy of the image (1.1 GB) that rootless podman writes for `--userns=keep-id`. `podman system df` does not count that
-copy: measure with `df`. Removing the image tag removes it too. Cleaned by hand on 2026-12-23 (69 % to 26 % of 30 GB, current
-version and the two before it kept). The Ansible role should do the same after each deployment. **Before the disk passes 80 %.**
 
 ## Try the change against the real service
 
