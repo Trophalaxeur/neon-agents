@@ -6,10 +6,12 @@ import { repoPath, type Project } from './config.js';
 import { renderedBody, type Issue, type IssueDraft } from './github.js';
 import type { GateDecision } from './guards.js';
 import type { StoryDraft } from './outputs.js';
+import { isHumanStop } from './policy.js';
 import { redact } from './redact.js';
 import { canonical, type Lot, type LotStory } from './state.js';
 
 export const proposedLabel = 'neon:proposed';
+export const followUpLabel = 'neon:follow-up';
 
 /** The version keeps a second lot on the same steering issue from adopting the issues of the first one. */
 export function storyMarker(lot: string, version: number, key: string): string {
@@ -172,10 +174,15 @@ function sealed(lot: Omit<Lot, 'hash'>, texts: IssueTexts): Lot {
   }) });
 }
 
-export function planLot(identity: LotIdentity, stories: StoryDraft[], later = '', texts: IssueTexts = new Map()): Lot {
+/** Marks the stories the project contract keeps for the maintainer. */
+function kept(stops: string[], story: LotStory): LotStory {
+  return isHumanStop(stops, story) ? { ...story, humanStop: true } : story;
+}
+
+export function planLot(identity: LotIdentity, stories: StoryDraft[], later = '', texts: IssueTexts = new Map(), humanStops: string[] = []): Lot {
   return sealed({
     ...identity, status: 'proposing', route: 'prepare-backlog', ...(later.trim() ? { later: line(later, 1000) } : {}),
-    stories: stories.map((story): LotStory => ({
+    stories: stories.map((story): LotStory => kept(humanStops, {
       key: story.key, title: line(story.title, 200), summary: block(story.summary, 2000),
       criteria: story.criteria.map((item) => line(item, 500)), deps: story.deps, refs: story.refs.map((ref) => line(ref, 300)),
       size: story.size, introduces: story.introduces,
@@ -187,13 +194,13 @@ export function planLot(identity: LotIdentity, stories: StoryDraft[], later = ''
 
 /** A fix or a single story: the steering issue itself is the only item, and no issue is created. */
 export function singleLot(identity: LotIdentity, route: 'fix' | 'story', title: string, reason: string, refs: string[],
-  texts: IssueTexts = new Map()): Lot {
+  texts: IssueTexts = new Map(), humanStops: string[] = []): Lot {
   return sealed({
     ...identity, status: 'proposing', route,
-    stories: [{
+    stories: [kept(humanStops, {
       key: 'US1', title: line(title, 200), summary: block(reason, 2000), criteria: [], deps: [], refs: refs.map((ref) => line(ref, 300)),
       size: 'S', introduces: [], action: 'steering', issue: identity.steeringIssue,
-    }],
+    })],
   }, texts);
 }
 
@@ -290,8 +297,18 @@ export function amendLot(lot: Lot, identity: Pick<LotIdentity, 'version' | 'runI
   }
   const loop = cycle(stories);
   if (loop) return { refused: 'The dependencies form a cycle: ' + loop.join(' → ') + '. Fix the "Depends on" lines.' };
-  const { hash: _hash, approval: _approval, ...kept } = lot;
-  return { lot: withHash({ ...kept, ...identity, status: 'proposing', stories, delta }) };
+  const { hash: _hash, approval: _approval, ...rest } = lot;
+  return { lot: withHash({ ...rest, ...identity, status: 'proposing', stories, delta }) };
+}
+
+/** The issue that carries the rest of a request to its next lot; the request itself is quoted, so that no agent reads it as Neon's words. */
+export function followUpDraft(lot: Lot, later: string, instruction: { title: string; body: string }): IssueDraft {
+  const quoted = [instruction.title, '', ...instruction.body.split(/\r?\n/)].map((text) => ('> ' + defuse(text)).trimEnd());
+  return {
+    marker: '<!-- neon:follow-up:' + lot.lot + ':v' + lot.version + ' -->', labels: [followUpLabel], title: line('Next lot: ' + later, 120),
+    body: ['Neon opened this issue for what `' + lot.lot + '@v' + lot.version + '` (#' + lot.steeringIssue + ') left out of the request.', '',
+      '### Still to do', '', block(later, 2000), '', '### The request, word for word', '', ...quoted].join('\n'),
+  };
 }
 
 /** Why a story is there, what it rests on and what it is judged on; `told` when an agent says why below. */
@@ -306,8 +323,9 @@ function storyReason(story: LotStory, told: boolean): string[] {
 /**
  * `voices`: what the agents that prepared the lot say. The reason of a single story is the one of the triage.
  * `answers`: what the maintainer settled meanwhile; dev gets them with the stories, so they are part of what is approved.
+ * `unattended`: whether an autonomous project starts the lot by itself.
  */
-export function previewBody(lot: Lot, voices: string[] = [], answers: { questionId: string; question: string; answer: string }[] = []): string {
+export function previewBody(lot: Lot, voices: string[] = [], answers: { questionId: string; question: string; answer: string }[] = [], unattended?: GateDecision): string {
   const count = (action: LotStory['action']) => lot.stories.filter((story) => story.action === action).length;
   const rows = lot.stories.map((story) => '| ' + story.key + ' | ' + (story.issue ? '#' + story.issue : '—') + ' | ' + story.title.replaceAll('|', '/')
     + ' | ' + story.size + ' | ' + (story.deps.join(', ') || '—') + ' |');
@@ -320,11 +338,17 @@ export function previewBody(lot: Lot, voices: string[] = [], answers: { question
     'Neon proposes lot `' + lot.lot + '@v' + lot.version + '`. ' + summary, '',
     '| Story | Issue | Title | Size | Depends on |', '|---|---|---|---|---|', ...rows, '',
     ...lot.stories.flatMap((story) => storyReason(story, lot.route !== 'prepare-backlog' && voices.length > 0)), '',
-    ...(answers.length ? ['You answered:', ...answers.map((item) => '- **' + item.questionId + '** · ' + line(item.question, 500) + ' → ' + line(item.answer, 1000)), ''] : []),
+    ...(answers.length ? [unattended ? 'Answered so far:' : 'You answered:', ...answers.map((item) => '- **' + item.questionId + '** · ' + line(item.question, 500) + ' → ' + line(item.answer, 1000)), ''] : []),
     ...(voices.length ? [...voices, ''] : []),
     ...(lot.delta?.length ? ['Changes since `v' + (lot.version - 1) + '`:', ...lot.delta.map((item) => '- ' + item), ''] : []),
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
-    '**Next**: comment `/neon execute ' + lot.lot + '@v' + lot.version + '` here to approve it. Nothing starts before that. Each story then becomes one pull request into `neon/integration`, with the project checks and a quality review.',
-    'To change a story, edit its issue, then post the same command: Neon proposes the new version instead of starting.',
+    ...(unattended?.verdict === 'allowed' ? [
+      '**Next**: nothing to do. Neon starts it in about a minute: each story becomes one pull request into `neon/integration`, with the project checks and a quality review.',
+      'To change a story, edit its issue: Neon proposes the new version and goes on with it. To drop one, close its issue; to stop everything, close this one.',
+    ] : [
+      ...(unattended ? ['**This lot needs you**: ' + unattended.reason, ''] : []),
+      '**Next**: comment `/neon execute ' + lot.lot + '@v' + lot.version + '` here to approve it. Nothing starts before that. Each story then becomes one pull request into `neon/integration`, with the project checks and a quality review.',
+      'To change a story, edit its issue, then post the same command: Neon proposes the new version instead of starting.',
+    ]),
   ].join('\n');
 }

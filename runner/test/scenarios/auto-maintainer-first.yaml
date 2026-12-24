@@ -1,0 +1,48 @@
+id: auto-maintainer-first
+title: The maintainer may answer, edit, correct or stop before Neon acts, and always comes first
+covers: [P4, P5, P7d]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: question\nneon-sim: us1 red\nneon-sim: later" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  # The question is on GitHub: the maintainer answers while Ginette thinks.
+  - tick: 2
+  - check:
+      runs: { "1": { status: waiting_input, question: Q1 } }
+  - comment: { issue: 1, author: maintainer, body: /neon answer Q1 This year only. }
+  - tick: 3
+  - check:
+      commented: { "1": ["Answered so far:\n- **Q1** · Should the statistics cover the current year only? → This year only."] }
+      gates: [{ issue: 1, rule: open-matter, verdict: refused }]
+      runs: { "1": { status: waiting_approval } }
+  # The proposal is there: an edited story is proposed again instead of starting.
+  - editIssue: { issue: 2, replace: { from: "- [ ] Count books read per year as the specification describes.", to: "- [ ] Books without a date are left out." } }
+  - tick: 2
+  - check:
+      lots: { lot-1: { version: 2 } }
+      gates: [{ issue: 1, rule: lot-unchanged, verdict: refused }]
+      commented: { "1": ['new criterion "Books without a date are left out."'] }
+  - tick: 3
+  - check:
+      runs: { "1": { status: blocked } }
+  # Said while Neon is about to try again: the new run knows.
+  - comment: { issue: 1, author: maintainer, body: /neon change Count the finished books only. }
+  - settle: true
+  - check:
+      commented: { "1": ["Noted. US1 is blocked: it starts again by itself in a minute, with this change."] }
+      contents: { "main:docs/us1.md": Count the finished books only. }
+      mailed: ["#4 is done"]
+  - issue: { title: Something else, body: "Do better." }
+  - comment: { issue: 7, author: maintainer, body: /neon start }
+  - tick: 3
+  - check:
+      lots: { lot-7: { status: proposed } }
+  - close: 7
+  - settle: true
+expect:
+  runs: { "7": { status: closed } }
+  lots: { lot-7: { status: proposed } }

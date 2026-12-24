@@ -26,6 +26,9 @@ const budgetsSchema = z.strictObject({
   targetsPerLot: z.number().int().min(1).max(50).default(3),
   prPerStory: z.number().int().min(1).max(3).default(1),
   fixCycles: z.number().int().min(0).max(5).default(2),
+  /** What one instruction may lead an autonomous project to: beyond it, the maintainer approves. */
+  lotsPerInstruction: z.number().int().min(1).max(20).default(3),
+  storiesPerInstruction: z.number().int().min(1).max(100).default(9),
 });
 
 function defaultLot(issueNumber: number): string {
@@ -47,6 +50,8 @@ export const projectSchema = z.strictObject({
   /** Names for the lots of some issues; without one, issue 12 steers `lot-12`. Beside POC issues, only these steer a lot. */
   steeringIssues: z.array(z.strictObject({ number: positiveId, lot: lotName })).max(10).default([]),
   profiles: z.array(profileName).min(1).default(['prepare-backlog', 'fix', 'story']),
+  /** `autonomous`: Neon approves, answers, merges and promotes by itself, and leaves the critical decisions to the maintainer. */
+  autonomy: z.enum(['supervised', 'autonomous']).default('supervised'),
   /** Operator bound on what Neon may write in this repository, intersected with the repository contract. */
   writePaths: z.array(repoPath).min(1).max(32).default(['docs/']),
   budgets: budgetsSchema.default(budgetsSchema.parse({})),
@@ -58,7 +63,8 @@ export const projectSchema = z.strictObject({
     && new Set(project.steeringIssues.map((item) => item.lot)).size === project.steeringIssues.length,
   'Steering issues and their lots must be unique')
   .refine((project) => project.steeringIssues.every((item) => !/^lot-\d+$/.test(item.lot) || item.lot === defaultLot(item.number)),
-    'A lot named after an issue number belongs to that issue');
+    'A lot named after an issue number belongs to that issue')
+  .refine((project) => project.autonomy === 'supervised' || project.issueNumbers.length === 0, 'An autonomous project is driven by lots only: any of its issues may steer one');
 
 // sim and hybrid both talk to the simulated GitHub; they differ by the worker image (scripted or real providers).
 const configSchema = z.strictObject({
@@ -147,6 +153,8 @@ export const repoContractV2Schema = z.strictObject({
   calibration: z.number().int().min(0).max(10).default(3),
   /** Review of each candidate against its criteria, by a fresh session that never saw the dev turn. */
   qa: z.boolean().default(true),
+  /** What only the maintainer may let through: an issue (`#12`), a document, or one heading of it (`docs/plan.md#release`). */
+  humanStops: z.array(z.string().max(300).regex(/^(?:#[1-9]\d{0,8}|[A-Za-z0-9_][A-Za-z0-9_./-]*(?:#\S+)?)$/)).max(50).default([]),
   /** Per-role route, bounded by the operator's allowed models. */
   models: z.record(roleName, routeOverride).default({}),
 }).refine((contract) => new Set(contract.checks.map((check) => check.name)).size === contract.checks.length,
@@ -167,6 +175,10 @@ export function usesLots(project: Project): boolean {
 export function steeringLot(project: Project, issueNumber: number): Project['steeringIssues'][number] | undefined {
   const named = project.steeringIssues.find((item) => item.number === issueNumber);
   return named ?? (project.issueNumbers.length === 0 ? { number: issueNumber, lot: defaultLot(issueNumber) } : undefined);
+}
+
+export function isAutonomous(project: Project | undefined): boolean {
+  return project?.autonomy === 'autonomous';
 }
 
 /** Whether Neon reads the commands posted on an issue. */

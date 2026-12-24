@@ -2,7 +2,7 @@
 // `gate.decided`, so a refusal shows in the trace at the same level as a success.
 import type { Comment, Issue } from './github.js';
 import type { Project } from './config.js';
-import type { Decision, Lot, Run } from './state.js';
+import type { Decision, Lot, Recovery, Run } from './state.js';
 
 export type Verdict = 'allowed' | 'refused' | 'deferred';
 
@@ -86,6 +86,20 @@ export function approvalGate(facts: {
   if (found.status === 'proposing') return decision('approval', 'lot-published', 'deferred', target + ' is not confirmed on GitHub yet; the approval waits for it.', { target });
   if (active && active.runId !== found.runId) return refused('one-run-per-issue', 'Another run is active on this issue (' + active.status + ').');
   return decision('approval', 'lot-unchanged', 'allowed', target + ' is the latest version and its issues are unchanged.', { target });
+}
+
+/** Whether an autonomous project starts a lot by itself. `lots` and `stories` count the whole request, this lot included. */
+export function unattendedGate(facts: { lot: string; humanStops: string[]; lots: number; stories: number; budgets: { lotsPerInstruction: number; storiesPerInstruction: number } }): GateDecision {
+  const { lot: target, humanStops, lots, stories, budgets: { lotsPerInstruction, storiesPerInstruction } } = facts;
+  const deferred = (rule: string, reason: string, extra: Partial<GateDecision> = {}) => decision('approval', rule, 'deferred', reason, { target, ...extra });
+  if (humanStops.length) return deferred('human-stop', 'The project contract keeps ' + humanStops.join(', ') + ' for you.');
+  if (lots > lotsPerInstruction) {
+    return deferred('lots-per-instruction', 'This is lot ' + lots + ' of the same request; Neon goes up to ' + lotsPerInstruction + ' by itself.', { limit: lotsPerInstruction, counters: { lots } });
+  }
+  if (stories > storiesPerInstruction) {
+    return deferred('stories-per-instruction', 'The request reaches ' + stories + ' stories; Neon goes up to ' + storiesPerInstruction + ' by itself.', { limit: storiesPerInstruction, counters: { stories } });
+  }
+  return decision('approval', 'unattended', 'allowed', 'The project is autonomous and the lot stays within the limits of one request.', { target, counters: { lots, stories } });
 }
 
 export function decisionGate(found: Decision | undefined, decisionId: string, option: string, at: number): GateDecision {
@@ -196,6 +210,18 @@ export function publicationGate(run: Run, issueOpen: boolean): GateDecision {
     return decision('publication', 'verified-sha', 'refused', 'The candidate is not the verified SHA.', { target });
   }
   return decision('publication', 'verified-sha', 'allowed', 'The verified SHA is the candidate.', { target });
+}
+
+/** Blocks that say somebody else acted, or that trying again changes nothing: only the maintainer can tell what to do. */
+const maintainerBlocks = ['pr-closed', 'pr-head', 'pr-unknown', 'merge-proof', 'integration-missing', 'budget'];
+
+/** What an autonomous project does about a blocked run: try again once, then have the `user` role reduce or drop the story. */
+export function recoveryOf(run: Run, rule = ''): Recovery['by'] | undefined {
+  // A red integration branch belongs to the circuit breaker.
+  if (run.baseRed || maintainerBlocks.includes(rule)) return undefined;
+  const again = rule === 'merge-conflict' ? 'conflict' : 'retry';
+  if (!run.recovered?.includes(again)) return again;
+  return run.story && ['story', 'merge-conflict'].includes(rule) ? 'user' : undefined;
 }
 
 /** The checks fail on the integration branch itself and one story could not repair it. */

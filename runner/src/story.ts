@@ -51,8 +51,8 @@ export function storyMerge(run: Run, lot: Lot, story: LotStory): MergeRequest {
 /** What an answer to `D<n>` does; `rework` is the guidance that sends the story back to dev. */
 export const decisionOptions: Record<string, { effect: string; rework?: string }> = {
   keep: { effect: 'merge the change as it is.' },
-  simplify: { effect: 'send it back for the smaller option.', rework: 'The maintainer asks for the smaller option.' },
-  fix: { effect: 'send it back to have this corrected.', rework: 'The maintainer asks to correct what the quality review found.' },
+  simplify: { effect: 'send it back for the smaller option.', rework: 'Take the smaller option.' },
+  fix: { effect: 'send it back to have this corrected.', rework: 'Correct what the quality review found.' },
 };
 
 export function reviewDecision(story: LotStory, review: NonNullable<Extract<StoryOutcome, { kind: 'candidate' }>['review']>): string {
@@ -69,18 +69,21 @@ export function qualityDecision(story: LotStory, { verdict, notes }: QaVerdict, 
   ].join('\n');
 }
 
-export function decisionBody(decision: Decision): string {
+/** `standIn` names the agent that answers in an autonomous project. */
+export function decisionBody(decision: Decision, standIn?: string): string {
   return [
     decision.decisionId + ' · ' + decision.text, '',
+    ...(standIn ? [standIn + ' decides in a few minutes, or leaves it to you if it is critical. To decide yourself before that:', ''] : []),
     ...decision.options.map((option) => '- `/neon answer ' + decision.decisionId + ' ' + option + '`: ' + decisionOptions[option]!.effect),
     '- `/neon change <text>`: send it back with your own guidance.', '',
-    'The pull request stays open and is not merged until you answer.',
+    'The pull request stays open and is not merged ' + (standIn ? 'before that.' : 'until you answer.'),
   ].join('\n');
 }
 
 /** What the maintainer reads back after `/neon change`; `dev` names the agent who takes it. */
 export function changeReply(run: Run, dev: string): string {
   const { key } = run.story!;
+  if (run.recovery) return 'Noted. ' + key + ' is blocked: it starts again by itself in a minute, with this change.';
   if (run.status === 'blocked') return 'Noted. ' + key + ' is blocked: reply `/neon resume` on #' + run.issueNumber + ' and it goes on with this change.';
   return key + ' goes back to ' + dev + ' with this change' + (run.prNumber ? '.' : ' once its current pass is over.')
     + ' The checks and the quality review then run again, and Neon posts the result on #' + run.issueNumber + '.'
@@ -106,9 +109,9 @@ function sentBack(notes: string): string {
 /** The comment that says a story is ready: what was checked, what changed, what each agent says, what comes next. */
 export function resultBody(facts: {
   run: Run; story: LotStory; url: string; outcome: Extract<StoryOutcome, { kind: 'candidate' }>; report?: StoryReport;
-  changes: string[]; voices: string[]; next: string;
+  changes: string[]; voices: string[]; next: string; alone?: boolean;
 }): string {
-  const { run, story, url, outcome, report, changes, voices, next } = facts;
+  const { run, story, url, outcome, report, changes, voices, next, alone } = facts;
   const corrections = Math.max(0, outcome.cycles - 1);
   const changed = report?.changed ?? [];
   const more = changed.length - maxListedFiles;
@@ -121,7 +124,7 @@ export function resultBody(facts: {
       + changed.slice(0, maxListedFiles).map((item) => '`' + line(item.path, 200).replaceAll('`', "'") + '` (' + item.lines + (item.lines === 1 ? ' line)' : ' lines)')).join(', ')
       + (more > 0 ? ' and ' + more + ' more' : '') + '.'] : []),
     ...(outcome.qaRework ? ['- **Sent back once by the quality review**: ' + sentBack(outcome.qaRework)] : []),
-    ...(changes.length ? ['- **You asked for**: ' + changes.map((text) => line(text, 300)).join(' · ')] : []),
+    ...(changes.length ? ['- **' + (alone ? 'Asked for' : 'You asked for') + '**: ' + changes.map((text) => line(text, 300)).join(' · ')] : []),
     ...voices, '',
     '**Next**: ' + next,
   ].join('\n');
@@ -156,11 +159,13 @@ export interface StoryRecord {
   decisions: Decision[];
   changes: string[];
   hypotheses: NeonEvent[];
+  /** The project is autonomous: the `user` role may be the one who asked. */
+  alone?: boolean;
 }
 
 /** What a reader of the branch needs to understand the story later; the full trace stays on the Neon host. */
 export function journalEntry(record: StoryRecord): string {
-  const { run, lot, story, candidates, questions, decisions, changes, hypotheses } = record;
+  const { run, lot, story, candidates, questions, decisions, changes, hypotheses, alone } = record;
   const last = candidates.at(-1);
   const review = candidates.findLast((item) => item.review)?.review;
   const reviewed = candidates.findLast((item) => item.qa.length);
@@ -186,29 +191,53 @@ export function journalEntry(record: StoryRecord): string {
     ...section('Answers', questions.filter((item) => item.answer !== undefined)
       .map((item) => line(item.questionId + ' · ' + item.text, 1000) + ' → ' + line(item.answer!, 1000))),
     ...section('Decisions', decisions.filter((item) => item.option !== undefined).map((item) => line(item.decisionId + ' · ' + item.text, 1000) + ' → ' + item.option)),
-    ...section('Changes the maintainer asked for', [...changes.map((text) => line(text, 1000)),
+    ...section(alone ? 'Changes asked for' : 'Changes the maintainer asked for', [...changes.map((text) => line(text, 1000)),
       ...(run.mergedEarly ? ['The pull request was merged before the last change asked for was ready: it is not included.'] : [])]),
     '',
   ].join('\n');
 }
 
-export function lotDoneSummary(lot: Lot): string {
-  return 'Lot `' + lotLabel(lot) + '` is done: ' + lot.stories.length + (lot.stories.length > 1 ? ' stories are' : ' story is') + ' merged into `' + integrationBranch + '`.';
+/** A story of a lot, over all its versions, and the run that merged it; without one the story was dropped. */
+export interface Delivery {
+  story: LotStory;
+  run?: Run;
 }
 
-/** `head` is the integration commit that holds the whole lot. */
-export function lotDoneBody(lot: Lot, runs: Run[], url: string, baseRef: string, head: string): string {
-  const entry = (story: LotStory) => {
-    const run = runs.find((item) => item.story?.key === story.key && item.mergeSha);
-    return '- **' + story.key + ' · ' + line(story.title, 200) + '**' + (run
-      ? ' (#' + run.prNumber + '), merged by ' + (run.mergedBy === 'neon' ? 'Neon' : 'you') + ' as ' + commitLink(url, run.mergeSha!)
-        + '. [Journal](' + url + '/blob/' + head + '/' + journalPath(run) + '): checks, reviews, assumptions, your requests.' : '');
-  };
+function delivered({ story, run }: Delivery): string {
+  return '- **' + story.key + ' · ' + line(story.title, 200) + '**' + (run ? ' (#' + run.prNumber + ')' : ': dropped, #' + story.issue + ' is closed.');
+}
+
+export function lotDoneSummary(lot: Lot, deliveries: Delivery[]): string {
+  const merged = deliveries.filter(({ run }) => run).length;
+  return 'Lot `' + lotLabel(lot) + '` is done: ' + merged + (merged > 1 ? ' stories are' : ' story is') + ' merged into `' + integrationBranch + '`.';
+}
+
+/** `head` is the integration commit that holds the whole lot; `alone`: Neon promotes it by itself. */
+export function lotDoneBody(lot: Lot, deliveries: Delivery[], url: string, baseRef: string, head: string, alone = false): string {
+  const entry = (item: Delivery) => delivered(item) + (item.run
+    ? ', merged by ' + (item.run.mergedBy === 'neon' ? 'Neon' : 'you') + ' as ' + commitLink(url, item.run.mergeSha!)
+      + '. [Journal](' + url + '/blob/' + head + '/' + journalPath(item.run) + '): checks, reviews, assumptions, ' + (alone ? 'requests.' : 'your requests.') : '');
   return [
-    lotDoneSummary(lot), '', ...lot.stories.map(entry), '',
+    lotDoneSummary(lot, deliveries), '', ...deliveries.map(entry), '',
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),
     '`' + baseRef + '` does not have it yet: [see what it would receive](' + url + '/compare/' + baseRef + '...' + head + ').', '',
-    '**Next**: comment `/neon promote ' + lotLabel(lot) + '` here to move `' + baseRef + '` to exactly this version. `/neon start` prepares the next lot.',
+    '**Next**: ' + (alone ? 'nothing to do. Neon moves `' + baseRef + '` to exactly this version.'
+      : 'comment `/neon promote ' + lotLabel(lot) + '` here to move `' + baseRef + '` to exactly this version. `/neon start` prepares the next lot.'),
+  ].join('\n');
+}
+
+/**
+ * The last word on a request in an autonomous project, once its lot is on the base branch. `followUp` is the issue
+ * that goes on with `later`; `stopped` says why there is none.
+ */
+export function requestDoneBody(facts: { baseRef: string; lots: { name: string; deliveries: Delivery[] }[]; later?: string; followUp?: number; stopped?: string }): string {
+  const { baseRef, lots, later, followUp, stopped } = facts;
+  if (followUp) return 'This lot is on `' + baseRef + '`. #' + followUp + ' goes on with what is left of the request: ' + later;
+  return [
+    later ? 'Neon stops here. ' + stopped : 'The request is done: every story Neon planned for it is on `' + baseRef + '`, or listed as dropped.', '',
+    ...lots.flatMap(({ name, deliveries }) => ['Lot `' + name + '`:', ...deliveries.map(delivered), '']),
+    ...(later ? ['Still to do: ' + later, '', '**Next**: to go on, open an issue that asks for it and comment `/neon start` there.']
+      : ['**Next**: try it. To have something changed, open an issue and comment `/neon start` there.']),
   ].join('\n');
 }
 

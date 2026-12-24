@@ -3,23 +3,24 @@
 // on that branch. What GitHub says is read again at every step; nothing here trusts what an agent reports.
 import { randomUUID } from 'node:crypto';
 import { CandidateRejected, journalDir, storyPolicy, type ReadMaterial } from './candidate.js';
-import type { Project } from './config.js';
+import { isAutonomous, type Project } from './config.js';
 import { GraphFlow, lotBase, plainText, type FlowContext, type LotBase } from './graph-flow.js';
 import {
   buildStoryGraph, runStory, threadStatus, type CheckResult, type DevInput, type DevResult, type StoryBrief, type StoryOutcome, type StoryPorts,
 } from './graphs/story.js';
-import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError, integrationBranch, type Issue, type PullState } from './github.js';
+import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError, integrationBranch, type Issue, type IssueDraft, type PullState } from './github.js';
 import {
   approvalGate, changeGate, decisionGate, finishedLotGate, mergeGate, openHumanItems, promotionGate, steeringGate, type GateDecision,
 } from './guards.js';
-import { amendLot, driftedStories, type RemoteStories } from './lot.js';
+import { amendLot, driftedStories, followUpDraft, type RemoteStories } from './lot.js';
 import type { ProportionalityOutput, QaOutput } from './outputs.js';
-import { reviewRules, rightsFor, type Rights } from './policy.js';
+import { reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
-import type { Attempt, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
+import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
   changeReply, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, lotDoneBody, lotDoneSummary, lotLabel, mergedEarlyBody,
-  promotedBody, qualityDecision, repoUrl, resultBody, reviewDecision, storyBranch, storyMerge, storyPull, type PromotedStory, type StoryReport,
+  promotedBody, qualityDecision, repoUrl, requestDoneBody, resultBody, reviewDecision, storyBranch, storyMerge, storyPull,
+  type Delivery, type PromotedStory, type StoryReport,
 } from './story.js';
 
 export const storyProfile = 'story';
@@ -27,6 +28,7 @@ export const storyProfile = 'story';
 const maxMergeRefusals = 3;
 /** Branch names a story may go through (`checkWorkBranch` accepts no more). */
 const maxStoryBranches = 9;
+const day = 24 * 60 * 60_000;
 /** Final answers of GitHub to a promotion: missing right or protected branch, unknown commit, not a fast-forward. */
 const promotionRefusals = [403, 404, 409, 422];
 const outcomeSchema = 'story-outcome@1';
@@ -39,6 +41,12 @@ class TurnBlocked extends Error {}
 /** Sends the story back to the dev role once its pull request is open; requests that pile up are kept. */
 function withRework(run: Run, guidance: string): Run {
   return { ...run, rework: (run.rework ? run.rework + '\n\n' : '') + guidance };
+}
+
+/** A command Neon gives itself in an autonomous project: the comment that announced it stands for the maintainer's. */
+export function ownCommand(run: Run, by: NonNullable<InboxItem['by']>, commentId: number, createdAt: number,
+  command: Partial<InboxItem> & Required<Pick<InboxItem, 'command'>>): InboxItem {
+  return { repoId: run.repoId, commentId, issueNumber: run.issueNumber, authorId: 0, createdAt, decision: 'ignored', by, runId: run.runId, ...command };
 }
 
 /** Writes the inbox item with its decision, in the transaction that applies the command. */
@@ -72,20 +80,20 @@ export class StoryFlow extends GraphFlow {
    * Answers given while the lot was prepared and in its earlier stories count for this one, and so do its own changes.
    * What the maintainer decided to keep is there too, so that no review sends it back again.
    */
-  protected override answers(run: Run) {
+  override answers(run: Run) {
     const [first] = this.chain(this.requireRun(this.target(run).lot.runId));
     const answered = this.answered(this.ctx.state.listRunsForIssue(run.repoId, run.issueNumber).filter((item) => item.createdAt >= first!.createdAt));
     const kept = this.storyRuns(run).flatMap(({ runId }) => this.ctx.state.listDecisions(runId)).filter(({ option }) => option === 'keep')
       .map(({ decisionId, text }) => ({ questionId: decisionId, question: text, answer: 'Keep the change as it is.' }));
     return answered.concat(kept, this.changes(run).map((answer, index) => (
-      { questionId: 'C' + (index + 1), question: 'What must change in ' + run.story!.key + ', according to the maintainer who read it?', answer })));
+      { questionId: 'C' + (index + 1), question: 'What must change in ' + run.story!.key + '?', answer })));
   }
 
   private storyRuns(run: Run): Run[] {
     return this.runsOf(this.target(run).lot).filter((item) => item.story!.key === run.story!.key);
   }
 
-  /** What the maintainer asked to change in the story, oldest first, over all its runs. */
+  /** What the maintainer, or the `user` role, asked to change in the story, oldest first, over all its runs. */
   private changes(run: Run): string[] {
     const runs = new Set(this.storyRuns(run).map((item) => item.runId));
     return this.ctx.state.listInbox('accepted').flatMap((item) => item.change !== undefined && runs.has(item.runId!) ? [item.change] : []);
@@ -100,19 +108,31 @@ export class StoryFlow extends GraphFlow {
 
   private origin(item: InboxItem, name: string, verdict: string): Partial<EventInput> {
     return {
-      repoId: item.repoId, issueNumber: item.issueNumber, actor: 'github:' + item.authorId,
+      repoId: item.repoId, issueNumber: item.issueNumber, actor: item.by ?? 'github:' + item.authorId,
       sourceKey: ['comment', item.repoId, item.commentId, name, verdict].join(':'), data: { commentId: item.commentId, command: item.command },
     };
   }
 
-  /** Journals the verdict on a command; a refusal is also explained on the issue. */
+  /** Journals the verdict on a command; a refusal is also explained on the issue, and hands a command of Neon's own over to the maintainer. */
   private judge(item: InboxItem, name: string, decision: GateDecision, save: SaveItem, reply = true,
     run = this.ctx.state.findRun(item.repoId, item.issueNumber)): void {
     this.ctx.gate(decision, run?.status === 'closed' ? undefined : run, this.origin(item, name, decision.verdict));
+    if (item.by) {
+      save({ ...item, decision: decision.verdict === 'allowed' ? 'accepted' : 'ignored' });
+      if (item.by === 'controller' && decision.verdict === 'refused' && reply && run) this.handOver(run, name + '-' + item.commentId, decision.reason);
+      return;
+    }
     save({
       ...item, decision: decision.verdict === 'allowed' ? 'accepted' : decision.verdict === 'deferred' ? 'deferred_' + name : 'ignored', runId: run?.runId,
       ...(decision.verdict === 'refused' && reply ? { receipt: { reply: decision.reason } } : {}),
     });
+  }
+
+  /** From here on an autonomous project needs the maintainer. Called in a transaction. */
+  private handOver(run: Run, key: string, reason: string): void {
+    if (run.recovery) this.ctx.state.saveRun({ ...run, recovery: undefined });
+    this.ctx.effect(run, 'handover-' + key, 'comment', { body: 'Neon cannot go on by itself: this one is for you. ' + reason });
+    this.ctx.mail(run, 'handover-' + key, '#' + run.issueNumber + ' needs you', reason);
   }
 
   /** `/neon execute <lot>@v<N>`: the issues are read again, and an edited lot is proposed again instead. */
@@ -205,7 +225,9 @@ export class StoryFlow extends GraphFlow {
         state.answerDecision(open, item.commentId, item.createdAt, 'change');
         this.ctx.event('decision.answered', run, { ...this.origin(item, open.decisionId, 'recorded'), data: { decisionId: open.decisionId, option: 'change' } });
       }
-      state.saveRun(withRework(run, 'The maintainer read the change and asks for this: ' + text));
+      // A blocked story that the `user` role was about to reduce or drop starts again with the maintainer's own words.
+      const recovery = run.recovery && { ...run.recovery, by: run.recovery.by === 'user' ? 'retry' as const : run.recovery.by };
+      state.saveRun({ ...withRework(run, 'The maintainer read the change and asks for this: ' + text), recovery });
     });
   }
 
@@ -226,11 +248,23 @@ export class StoryFlow extends GraphFlow {
       const lot = this.ctx.state.getLot(project.id, item.lot, item.version!);
       const merged = lot ? this.mergedKeys(lot) : new Set<string>();
       decision = finishedLotGate(this.promoted(item), lot, (lot?.stories ?? []).map(({ key }) => key).filter((key) => !merged.has(key)));
-      // The commit announced when the lot ended: its last story with the journal entry.
-      commit = lot && this.runsOf(lot).filter((run) => run.journalSha).at(-1)?.journalSha;
+      commit = lot && this.lastMerged(lot)?.journalSha;
     }
     if (decision.verdict === 'allowed' && commit) save({ ...item, commit, decision: 'deferred_promote' });
     else this.ctx.state.tx(() => this.judge(item, 'promote', decision, save));
+  }
+
+  /** Every story the lot had over its versions, up to this one, and the run that merged it. */
+  private deliveries(lot: Lot): Delivery[] {
+    const versions = this.prepare.lotsOf(lot.repoId, this.prepare.instruction(this.requireRun(lot.runId))).get(lot.lot)!.filter(({ version }) => version <= lot.version);
+    const stories = new Map(versions.flatMap((version) => version.stories.map((story) => [story.key, story] as const)));
+    const merged = versions.flatMap((version) => this.runsOf(version)).filter((run) => run.journalSha);
+    return [...stories.values()].map((story) => ({ story, run: merged.find((run) => run.story!.key === story.key) }));
+  }
+
+  /** The run whose journal commit was announced when the lot ended: it holds the whole lot. */
+  private lastMerged(lot: Lot): Run | undefined {
+    return this.deliveries(lot).flatMap(({ run }) => run ?? []).sort((a, b) => a.createdAt - b.createdAt).at(-1);
   }
 
   /** What a promotion moves the base branch to, as the maintainer named it. */
@@ -271,7 +305,13 @@ export class StoryFlow extends GraphFlow {
           forward: await gh.contains(project, commit, base),
         });
         if (decision.verdict !== 'allowed') {
-          state.tx(() => this.judge(item, 'promote', decision, save));
+          // The maintainer moved the base branch first, by a command or on GitHub: what comes after is still Neon's.
+          const beaten = decision.rule === 'already-promoted';
+          const lot = beaten ? await this.lotWithin(project, item, commit) : undefined;
+          state.tx(() => {
+            this.judge(item, 'promote', decision, save, !beaten || !item.by);
+            if (lot) this.conclude(project, lot);
+          });
           continue;
         }
         item.promotedFrom = base;
@@ -292,14 +332,108 @@ export class StoryFlow extends GraphFlow {
         url: repoUrl(project), baseRef: project.baseRef, name: this.promoted(item), from: item.promotedFrom, to: commit,
         stories: await this.promotedStories(project, item.promotedFrom, commit),
       });
+      const lot = await this.lotWithin(project, item, commit);
       state.tx(() => {
         save({ ...item, decision: 'accepted', runId: state.findRun(project.id, item.issueNumber)?.runId, receipt: { reply } });
         this.ctx.event('decision.recorded', undefined, { ...this.origin(item, 'promote', 'recorded'), data: {
-          decision: 'promote', reason: 'asked by the maintainer', branch: project.baseRef, from: item.promotedFrom, to: commit, commentId: item.commentId,
+          decision: 'promote', reason: item.by ? 'the lot is done' : 'asked by the maintainer', branch: project.baseRef, from: item.promotedFrom, to: commit, commentId: item.commentId,
         } });
+        if (lot) this.conclude(project, lot);
       });
       this.ctx.log('promoted', { repoId: project.id, branch: project.baseRef, from: item.promotedFrom, to: commit });
     }
+  }
+
+  /** The finished lot of an autonomous project that a promotion delivers: the one it names, or the last one of its issue if the commit holds it. */
+  private async lotWithin(project: Project, item: InboxItem, commit: string): Promise<Lot | undefined> {
+    if (!isAutonomous(project)) return undefined;
+    const { state, gh } = this.ctx;
+    if (item.lot) return state.getLot(project.id, item.lot, item.version!);
+    const steering = this.steering(project, item.issueNumber);
+    const lot = steering && state.latestLot(project.id, steering.lot);
+    const last = lot?.status === 'done' ? this.lastMerged(lot)?.journalSha : undefined;
+    return last && await gh.contains(project, commit, last) ? lot : undefined;
+  }
+
+  /**
+   * After the promotion of a lot of an autonomous project: an issue for what is left of the request, or its last word.
+   * Everything hangs on the preparation run of the lot, so that two promotions of it conclude once. Called in a transaction.
+   */
+  private conclude(project: Project, lot: Lot): void {
+    const { state } = this.ctx;
+    if (['follow-up', 'request-done', 'mail-request-done'].some((key) => state.getEffect(lot.runId, key))) return;
+    const run = this.requireRun(lot.runId);
+    const { lotsPerInstruction, issuesPer24h } = project.budgets;
+    if (!lot.later) return this.finishRequest(project, run, lot);
+    if (this.prepare.lotsOf(project.id, this.prepare.instruction(run)).size >= lotsPerInstruction) {
+      return this.finishRequest(project, run, lot, { stopped: 'One request leads to at most ' + lotsPerInstruction + ' lots by itself.' });
+    }
+    const refusal = state.reserveBudgets([{ repoId: project.id, kind: 'issue', key: 'follow-up:' + lotLabel(lot), at: this.ctx.now(), runId: run.runId, window: { ms: day, max: issuesPer24h } }]);
+    if (refusal) return this.finishRequest(project, run, lot, { stopped: 'The project reached its ' + issuesPer24h + ' issue creations in 24 hours.' });
+    this.ctx.effect(run, 'follow-up', 'follow-up');
+  }
+
+  /** The issue that carries on with what the lot of this preparation left out. */
+  followUpIssue(run: Run): IssueDraft {
+    const lot = this.ctx.state.lotOfRun(run.runId)!;
+    return followUpDraft(lot, lot.later!, this.prepare.instructionText(run));
+  }
+
+  /** The follow-up issue exists: its preparation starts, and the issue of the finished lot closes. Called in a transaction. */
+  followedUp(project: Project, run: Run, issue: Issue, base: LotBase): void {
+    const { state } = this.ctx;
+    const lot = state.lotOfRun(run.runId)!;
+    state.settleBudget(project.id, 'issue', 'follow-up:' + lotLabel(lot), 'confirmed');
+    // The maintainer may have started it by hand already.
+    if (!state.findRun(project.id, issue.number)) {
+      const next = this.prepare.newRun(project, issue, base, undefined, this.prepare.instruction(run));
+      state.addRun(next);
+      this.ctx.event('run.admitted', next, { data: { profile: next.profile, baseSha: next.baseSha, contract: next.specificationsRef, follows: lotLabel(lot) } });
+    }
+    this.finishRequest(project, run, lot, { followUp: issue.number });
+  }
+
+  /** The last comment on a steering issue, which closes with it. The promotion already closed an issue that was its own story. */
+  private finishRequest(project: Project, run: Run, lot: Lot, end: { followUp?: number; stopped?: string } = {}): void {
+    const lots = [...this.prepare.lotsOf(project.id, this.prepare.instruction(run)).values()]
+      .map((versions) => ({ name: versions.at(-1)!.lot, deliveries: this.deliveries(versions.at(-1)!) }));
+    const body = requestDoneBody({ baseRef: project.baseRef, lots, later: lot.later, ...end });
+    if (!lot.stories.some((story) => story.action === 'steering')) this.ctx.effect(run, 'request-done', 'comment', { body, closes: run.issueNumber, closedAs: 'completed' });
+    if (!end.followUp) this.ctx.mail(run, 'request-done', '#' + run.issueNumber + (end.stopped ? ' stops before the end of the request' : ' is done'), body);
+  }
+
+  /** The end of a lot is announced: an autonomous project promotes it. Called in the transaction that confirms the comment. */
+  effectDone(project: Project, run: Run, effect: Effect, commentId: number): void {
+    const { lot, version } = effect.payload;
+    if (effect.actionKey !== 'lot-done' || lot === undefined) return;
+    this.promote(project, ownCommand(run, 'controller', commentId, this.ctx.now(), { command: 'promote', lot: String(lot), version: Number(version) }),
+      (item) => this.ctx.state.putInbox(item));
+  }
+
+  /** Blocked runs Neon tries again by itself, a whole pass after the comment that says so. */
+  async recover(project: Project, justSent: ReadonlySet<string>): Promise<void> {
+    const { state } = this.ctx;
+    for (const run of state.listRuns(['blocked'])) {
+      if (run.repoId !== project.id || !run.recovery || run.recovery.by === 'user' || justSent.has(run.runId)) continue;
+      const commentId = state.getEffect(run.runId, run.recovery.key)?.remoteId;
+      if (commentId === undefined) continue;
+      await this.resume(project, ownCommand(run, 'controller', commentId, this.ctx.now(), { command: 'resume' }), (item) => state.putInbox(item), false);
+    }
+  }
+
+  /** What the `user` role decided on a blocked story: less of it, or none. Called in the transaction that confirms its comment. */
+  settleBlock(runId: string, item: InboxItem, option: string, reason: string): void {
+    const { state } = this.ctx;
+    const run = this.requireRun(runId);
+    const open = run.status === 'blocked' && run.recovery?.by === 'user';
+    state.putInbox({ ...item, decision: open ? 'accepted' : 'ignored' });
+    if (!open) return;
+    this.ctx.event('decision.recorded', run, { ...this.origin(item, 'block', 'recorded'), data: {
+      decision: option, reason: plainText(reason, 500), story: run.story!.key, commentId: item.commentId,
+    } });
+    if (option === 'reduce') state.saveRun({ ...run, recovery: { ...run.recovery!, by: 'reduced' } });
+    // Its issue is closed: the run ends like any blocked run whose issue closes, and the lot goes on without the story.
+    else if (run.story!.issue === run.issueNumber) this.ctx.mail(run, 'dropped', '#' + run.issueNumber + ' is dropped', reason);
   }
 
   /**
@@ -324,7 +458,9 @@ export class StoryFlow extends GraphFlow {
     const allowed = (rule: string, reason: string): GateDecision => ({ gate: 'resume', rule, verdict: 'allowed', reason });
     const refused = (rule: string, reason: string): GateDecision => ({ gate: 'resume', rule, verdict: 'refused', reason });
     const cause = this.origin(item, 'resume', 'resumed');
-    const continued: Run = { ...run, feedback: undefined, blockedBy: undefined, blockedFrom: undefined, mergeRefusals: undefined, mergeVerdict: undefined, updatedAt: this.ctx.now() };
+    // The maintainer's own command opens a new round of recoveries.
+    const recovered = item.by && run.recovery ? [...(run.recovered ?? []), run.recovery.by] : undefined;
+    const continued: Run = { ...run, recovery: undefined, recovered, feedback: undefined, blockedBy: undefined, blockedFrom: undefined, mergeRefusals: undefined, mergeVerdict: undefined, updatedAt: this.ctx.now() };
     if (settled) {
       state.tx(() => {
         this.judge(item, 'resume', allowed('pull-request', 'Pull request #' + run.prNumber + (pull.merged ? ' is merged.' : ' is open on the verified SHA.')), save);
@@ -360,11 +496,12 @@ export class StoryFlow extends GraphFlow {
     const issue = await gh.issue(project, item.issueNumber);
     state.tx(() => {
       this.judge(item, 'resume', allowed('blocked-run', 'A new run replaces the blocked one.'), save);
-      state.saveRun({ ...run, status: 'closed', updatedAt: this.ctx.now(), ...(pull && !open ? { prNumber: undefined, publishedSha: undefined } : {}) });
+      const closed: Run = { ...run, status: 'closed', recovery: undefined, recovered, updatedAt: this.ctx.now(), ...(pull && !open ? { prNumber: undefined, publishedSha: undefined } : {}) };
+      state.saveRun(closed);
       this.ctx.event('run.finished', run, { ...cause, data: { status: 'closed', reason: 'resumed' } });
       // The next story of the lot is this one again: `start` opens its run.
       if (!base) return;
-      const next = this.prepare.newRun(project, issue, base, run);
+      const next = this.prepare.newRun(project, issue, base, closed);
       state.addRun(next);
       this.ctx.event('run.admitted', next, { data: { profile: next.profile, baseSha: next.baseSha, contract: next.specificationsRef, resumedFrom: run.runId } });
     });
@@ -385,6 +522,11 @@ export class StoryFlow extends GraphFlow {
     const version = state.latestLot(lot.repoId, lot.lot)!.version + 1;
     const amended = amendLot(lot, { version, runId: run.runId, createdAt: this.ctx.now() }, remote, merged);
     if ('refused' in amended) {
+      const last = isAutonomous(project) && lot.status === 'approved' ? this.lastMerged(lot) : undefined;
+      if (last && lot.stories.every((story) => merged.has(story.key) || remote.get(story.key)?.state !== 'open')) {
+        this.endLot(project, last, lot, last.journalSha!);
+        return;
+      }
       // A proposed lot can still be fixed and approved; an approved one has nothing left that anyone approved.
       if (lot.status === 'approved') state.saveLot({ ...lot, status: 'stale' });
       const body = 'The issues of `' + lotLabel(lot) + '` changed and no new version can be proposed. ' + amended.refused;
@@ -481,6 +623,7 @@ export class StoryFlow extends GraphFlow {
       story: { lot: lot.lot, version: lot.version, key: story.key, issue: issue.number },
       ...(previous ? {
         resumedFrom: previous.runId, feedback: previous.feedback, prNumber: previous.prNumber, publishedSha: previous.publishedSha, pulls: previous.pulls,
+        recovered: previous.recovered,
       } : {}),
     };
   }
@@ -601,7 +744,7 @@ export class StoryFlow extends GraphFlow {
   private async candidate(run: Run, story: LotStory, rights: Rights, attempt: Attempt): Promise<DevResult> {
     const { attemptId } = attempt;
     const exported = await this.ctx.worker({ op: 'candidate', runId: run.runId, attemptId });
-    const boundary = (decision: Pick<GateDecision, 'verdict' | 'reason'>, data: Record<string, unknown> = {}) => this.ctx.gate(
+    const boundary = (decision: Pick<GateDecision, 'verdict' | 'reason'> & Partial<GateDecision>, data: Record<string, unknown> = {}) => this.ctx.gate(
       { gate: 'publication', rule: 'write-paths', ...decision }, run, { stepId: 'dev', attemptId, sourceKey: 'boundary:' + attemptId, data });
     if (!exported.ok || !('files' in exported)) {
       const reason = 'The worker refused to export the change: ' + ('error' in exported ? plainText(exported.error, 300) : 'unexpected response') + '.';
@@ -619,9 +762,22 @@ export class StoryFlow extends GraphFlow {
       boundary({ verdict: 'refused', reason: plainText(error.message, 300) });
       return { kind: 'refused', reason: error.message };
     }
-    const rules = reviewRules(story, this.ctx.work.stats(run.runId, run.baseSha!, sha));
+    const changes = this.ctx.work.stats(run.runId, run.baseSha!, sha);
+    const rewritten = this.alone(run) ? rewrittenTests(changes, this.announced(run)) : [];
+    if (rewritten.length) {
+      const reason = 'Nobody announced a change of the existing tests in ' + rewritten.join(', ')
+        + '. Put back the lines that were there, and write the new tests in added lines or in new files.';
+      boundary({ rule: 'existing-tests', verdict: 'refused', reason }, { files: rewritten.length });
+      return { kind: 'refused', reason };
+    }
+    const rules = reviewRules(story, changes);
     boundary({ verdict: 'allowed', reason: 'Every changed path is one the story may write.' }, { candidateSha: sha, files: exported.files.length, ...(rules.length ? { review: rules } : {}) });
     return { kind: 'candidate', sha, review: rules.length > 0 };
+  }
+
+  /** What the story and the answers about it say it changes; a file cited as a reference is only read. */
+  private announced(run: Run): string {
+    return [run.brief.body.replace(/^References: .*$/gm, ''), ...this.answers(run).map(({ answer }) => answer)].join('\n');
   }
 
   /** Records the graph outcome once: publication, question or block. */
@@ -646,6 +802,7 @@ export class StoryFlow extends GraphFlow {
         return;
       }
       const { sha, review } = outcome;
+      const alone = this.alone(run);
       const quality = outcome.qa.at(-1);
       const next: Run = {
         ...run, stage: 'publish', status: 'publishing', candidateSha: sha, verifiedSha: sha, feedback: undefined, updatedAt: at,
@@ -657,8 +814,8 @@ export class StoryFlow extends GraphFlow {
       const decide = (role: string, verdict: string, text: string, options: string[]) => {
         const decision = state.openDecision(next, text, options, at);
         this.ctx.event('decision.requested', next, { data: { decisionId: decision.decisionId, role, verdict, options } });
-        this.ctx.effect(next, 'decision-' + decision.decisionId, 'comment', { body: decisionBody(decision) });
-        this.ctx.mail(next, decision.decisionId, decision.decisionId + ' needs your decision', decision.text);
+        this.ctx.effect(next, 'decision-' + decision.decisionId, 'comment', { body: decisionBody(decision, alone ? this.speaker('user') : undefined) });
+        if (!alone) this.ctx.mail(next, decision.decisionId, decision.decisionId + ' needs your decision', decision.text);
       };
       if (review && review.verdict !== 'pass') decide('proportionality', review.verdict, reviewDecision(story, review), ['keep', 'simplify']);
       if (quality && quality.verdict !== 'pass') {
@@ -676,24 +833,26 @@ export class StoryFlow extends GraphFlow {
     if (outcome?.kind !== 'candidate') throw new Error('No outcome for the verified commit of run ' + run.runId);
     const pull = 'pull request #' + run.prNumber;
     const open = state.listDecisions(run.runId).filter(({ option }) => option === undefined).map(({ decisionId }) => decisionId);
-    const calibration = this.calibration(run.repoId, outcome.report?.calibration ?? 0);
+    const calibration = this.calibration(run, outcome.report?.calibration ?? 0);
+    const alone = this.alone(run);
     const change = 'comment `/neon change <text>` on it to have something changed first';
-    const next = open.length ? 'answer ' + open.join(', ') + ' above. Nothing is merged before that.'
+    const next = open.length ? (alone ? 'nothing to do. ' + this.speaker('user') + ' answers ' + open.join(', ') + ' above in a few minutes, or leaves it to you.'
+      : 'answer ' + open.join(', ') + ' above.') + ' Nothing is merged before that.'
       : calibration ? 'your turn. Read ' + pull + ', then merge it with "Squash and merge", or ' + change + '. You merge '
         + (calibration.merged < calibration.limit ? 'the first ' + calibration.limit + ' stories yourself; this is number ' + (calibration.merged + 1) + '.' : 'every story while calibration is on.')
       : 'nothing to do. Neon merges ' + pull + ' in about a minute, once nothing is pending. Before that, ' + change + '; after that, ask in a new issue.';
-    return resultBody({ run, story, url: repoUrl(project), outcome, report: outcome.report, changes: this.changes(run), voices: this.voices(run), next });
+    return resultBody({ run, story, url: repoUrl(project), outcome, report: outcome.report, changes: this.changes(run), voices: this.voices(run), next, alone });
   }
 
   // From the open pull request to the proven merge.
 
   /**
    * Follows each open pull request of a story: merge it when every gate allows it, prove the merge, journal it.
-   * `unsent`: runs that still had a comment to send when this pass began.
+   * `justSent`: runs with a comment that went out during this pass.
    */
-  async advance(project: Project, unsent: Set<string>): Promise<void> {
+  async advance(project: Project, justSent: ReadonlySet<string>): Promise<void> {
     for (const run of this.ctx.state.listRuns(['pr_open'])) {
-      if (run.repoId === project.id && run.profile === storyProfile) await this.advanceRun(project, run, unsent.has(run.runId));
+      if (run.repoId === project.id && run.profile === storyProfile) await this.advanceRun(project, run, justSent.has(run.runId));
     }
   }
 
@@ -715,7 +874,7 @@ export class StoryFlow extends GraphFlow {
     if (run.rework && !pendingDecisions.length) {
       state.tx(() => {
         state.saveRun({ ...run, stage: 'story', status: 'queued', feedback: run.rework, rework: undefined, candidateSha: undefined, verifiedSha: undefined, updatedAt: this.ctx.now() });
-        this.ctx.event('decision.recorded', run, { data: { decision: 'rework', reason: 'asked by the maintainer' } });
+        this.ctx.event('decision.recorded', run, { data: { decision: 'rework', reason: 'asked in an answer or a change request' } });
       });
       return;
     }
@@ -729,7 +888,7 @@ export class StoryFlow extends GraphFlow {
       verifiedSha: run.verifiedSha, headSha: pull.headSha, checkedAgainst: run.checkedAgainst, integrationHead: head,
       issuesOpen: issues.every((issue) => issue.state === 'open'), humanItems: issues.reduce((total, issue) => total + openHumanItems(issue.body), 0),
       pendingDecisions,
-      calibration: this.calibration(project.id, contract.calibration),
+      calibration: this.calibration(run, contract.calibration),
     });
     const mergeVerdict = decision.rule + ':' + decision.verdict;
     const allowed = decision.verdict === 'allowed';
@@ -752,11 +911,11 @@ export class StoryFlow extends GraphFlow {
     if (allowed) await this.merge(project, judged, lot, story);
   }
 
-  /** Set while the maintainer merges: on request, or until enough stories of the project went through. */
-  private calibration(repoId: number, limit: number): { merged: number; limit: number } | undefined {
-    const setting = this.ctx.state.calibration(repoId);
-    const merged = this.ctx.state.listRuns(['closed']).filter((run) => run.repoId === repoId && run.journalSha).length;
-    return setting === 'on' || (setting === undefined && merged < limit) ? { merged, limit } : undefined;
+  /** Set while the maintainer merges: on request, or until enough stories of a supervised project went through. */
+  private calibration(run: Run, limit: number): { merged: number; limit: number } | undefined {
+    const setting = this.ctx.state.calibration(run.repoId);
+    const merged = this.ctx.state.listRuns(['closed']).filter((item) => item.repoId === run.repoId && item.journalSha).length;
+    return setting === 'on' || (setting === undefined && merged < limit && !this.alone(run)) ? { merged, limit } : undefined;
   }
 
   /** The integration branch moved: the change is merged with it, and the checks run again on the result. */
@@ -764,7 +923,8 @@ export class StoryFlow extends GraphFlow {
     const candidateSha = await this.ctx.work.update(project, run.runId, run.verifiedSha!, head, {
       message: 'Merge ' + integrationBranch + ' into ' + run.branch, at: this.ctx.now(),
     });
-    if (!candidateSha) return this.block(run, 'merge-conflict', 'The change conflicts with ' + integrationBranch + '. Reply `/neon resume` to write it again on the new base.');
+    if (!candidateSha) return this.block(run, 'merge-conflict', 'The change conflicts with ' + integrationBranch + '.'
+      + (this.alone(run) ? '' : ' Reply `/neon resume` to write it again on the new base.'));
     this.ctx.state.tx(() => {
       this.ctx.state.saveRun({ ...run, stage: 'story', status: 'queued', candidateSha, checkedAgainst: head, updatedAt: this.ctx.now() });
       this.ctx.event('decision.recorded', run, { data: { decision: 'recheck', reason: 'the integration branch moved', from: run.checkedAgainst, to: head, candidateSha } });
@@ -826,13 +986,22 @@ export class StoryFlow extends GraphFlow {
     });
   }
 
-  /** Closes the lot after its last story; `head` is the integration commit that holds it. Called in a transaction. */
+  /** Ends the lot after its last story; `head` is the integration commit that holds it. Called in a transaction. */
   private finishLot(project: Project, run: Run, lot: Lot, head: string): void {
     const merged = this.mergedKeys(lot);
-    if (!lot.stories.every((item) => merged.has(item.key))) return;
+    if (lot.stories.every((item) => merged.has(item.key))) this.endLot(project, run, lot, head);
+  }
+
+  private endLot(project: Project, run: Run, lot: Lot, head: string): void {
+    const deliveries = this.deliveries(lot);
     this.ctx.state.saveLot({ ...lot, status: 'done' });
-    this.ctx.effect(run, 'lot-done', 'comment', { body: lotDoneBody(lot, this.runsOf(lot), repoUrl(project), project.baseRef, head) });
-    this.ctx.mail(run, 'lot-done', lotLabel(lot) + ' is done', lotDoneSummary(lot) + '\nMove `' + project.baseRef + '` there with `/neon promote ' + lotLabel(lot) + '` on the issue.');
+    if (isAutonomous(project)) {
+      // `effectDone` promotes the lot named here once the comment is on GitHub.
+      this.ctx.effect(run, 'lot-done', 'comment', { body: lotDoneBody(lot, deliveries, repoUrl(project), project.baseRef, head, true), lot: lot.lot, version: lot.version });
+      return;
+    }
+    this.ctx.effect(run, 'lot-done', 'comment', { body: lotDoneBody(lot, deliveries, repoUrl(project), project.baseRef, head) });
+    this.ctx.mail(run, 'lot-done', lotLabel(lot) + ' is done', lotDoneSummary(lot, deliveries) + '\nMove `' + project.baseRef + '` there with `/neon promote ' + lotLabel(lot) + '` on the issue.');
   }
 
   private journal(run: Run, lot: Lot, story: LotStory): string {
@@ -843,7 +1012,7 @@ export class StoryFlow extends GraphFlow {
     return journalEntry({
       run, lot, story, candidates: (merged < 0 ? outcomes : outcomes.slice(0, merged + 1)).filter((item) => item.kind === 'candidate'),
       questions: chain.flatMap(({ runId }) => state.listQuestions(runId)), decisions: chain.flatMap(({ runId }) => state.listDecisions(runId)),
-      changes: this.changes(run),
+      changes: this.changes(run), alone: this.alone(run),
       hypotheses: chain.flatMap(({ runId }) => state.listEvents({ runId })).filter((event) => event.type === 'hypothesis.recorded'),
     });
   }

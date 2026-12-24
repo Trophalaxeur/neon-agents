@@ -33,7 +33,8 @@ export type PullDraft = { head: string; base: string; marker: string; title: str
 export type ListedIssue = Issue & { labels: string[]; authorId: number; authorType: string };
 /** The first label is the one reconciliation lists by: a lost acknowledgement finds the issue again there. */
 export type IssueDraft = { marker: string; title: string; body: string; labels: string[] };
-export type IssuePatch = { title?: string; body?: string; labels?: string[] };
+/** `closed` closes the issue, for that reason. */
+export type IssuePatch = { title?: string; body?: string; labels?: string[]; closed?: "completed" | "not_planned" };
 
 export interface GitHubPort {
   listComments(repo: Repo, since: string): Promise<Comment[]>;
@@ -495,6 +496,7 @@ export class Github implements GitHubPort {
         ...(patch.title === undefined ? {} : { title: patch.title }),
         ...(patch.body === undefined ? {} : { body: patch.body }),
         ...(patch.labels === undefined ? {} : { labels: patch.labels }),
+        ...(patch.closed === undefined ? {} : { state: "closed" as const, state_reason: patch.closed }),
       }),
     );
     return normalizeIssue(data as RawIssue);

@@ -46,17 +46,30 @@ export const qaOutput = z.strictObject({
   notes: text(4000),
 });
 
+/** Why a choice belongs to the maintainer; `none` lets the `user` role make it. */
+export const criticality = ['none', 'safety', 'spending', 'private-data', 'legal', 'irreversible', 'scope'] as const;
+
+export const userOutput = z.strictObject({
+  answer: text(2000).min(1),
+  /** What to leave out, for the option `reduce`. */
+  guidance: text(2000),
+  reason: text(1000).min(1),
+  critical: z.enum(criticality),
+});
+
 export type TriageOutput = z.infer<typeof triageOutput>;
 export type StoryDraft = z.infer<typeof storyDraft>;
 export type PlannerOutput = z.infer<typeof plannerOutput>;
 export type ProportionalityOutput = z.infer<typeof proportionalityOutput>;
 export type QaOutput = z.infer<typeof qaOutput>;
+export type UserOutput = z.infer<typeof userOutput>;
 
 export const readOutputs = {
   'triage@1': triageOutput,
   'planner@1': plannerOutput,
   'proportionality@1': proportionalityOutput,
   'qa@1': qaOutput,
+  'user@1': userOutput,
 } as const;
 
 export type ReadOutputId = keyof typeof readOutputs;
@@ -95,6 +108,7 @@ export const outputJsonSchemas: Record<ReadOutputId, JsonSchema> = {
     verdict: oneOf(['pass', 'simplify', 'needs_human']), criterion: str, alternative: str, reason: str,
   }),
   'qa@1': strict({ verdict: oneOf(['pass', 'concerns']), notes: str }),
+  'user@1': strict({ answer: str, guidance: str, reason: str, critical: oneOf(criticality) }),
 };
 
 export function parseOutput(id: ReadOutputId, value: unknown):

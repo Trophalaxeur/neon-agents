@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  approvalGate, decisionGate, lotStartGate, mergeGate, openHumanItems, promotionGate, redIntegrationBreaker, steeringGate, type MergeFacts,
+  approvalGate, decisionGate, lotStartGate, mergeGate, openHumanItems, promotionGate, recoveryOf, redIntegrationBreaker, steeringGate, unattendedGate, type MergeFacts,
 } from '../src/guards.js';
 import type { Decision, Lot, Run } from '../src/state.js';
 import { parseCommand } from '../src/workflow.js';
@@ -112,4 +112,30 @@ test('a promotion only moves the base forward, to a commit of the integration br
   assert.deepEqual(judged({ onIntegration: false }), ['on-integration', 'refused']);
   assert.deepEqual(judged({ onBase: true }), ['already-promoted', 'refused']);
   assert.deepEqual(judged({ forward: false }), ['fast-forward', 'refused']);
+});
+
+test('an autonomous project starts a lot by itself within the limits of one request, and never a story kept for the maintainer', () => {
+  const facts = { lot: 'lot-1@v1', humanStops: [], lots: 3, stories: 9, budgets: { lotsPerInstruction: 3, storiesPerInstruction: 9 } };
+  assert.equal(unattendedGate(facts).verdict, 'allowed');
+  for (const [change, rule] of [
+    [{ humanStops: ['US2'] }, 'human-stop'], [{ lots: 4 }, 'lots-per-instruction'], [{ stories: 10 }, 'stories-per-instruction'],
+    [{ lots: 4, stories: 10, humanStops: ['US2'] }, 'human-stop'],
+  ] as const) {
+    const decision = unattendedGate({ ...facts, ...change, humanStops: [...('humanStops' in change ? change.humanStops : [])] });
+    assert.deepEqual([decision.verdict, decision.rule], ['deferred', rule]);
+  }
+});
+
+test('a blocked run is tried once more, then its story goes to the user role, and what only the maintainer can fix goes to neither', () => {
+  const story = { key: 'US1', lot: 'lot-1', version: 1 } as unknown as NonNullable<Run['story']>;
+  const blocked = (recovered: Run['recovered'], fields: Partial<Run> = {}) => run({ status: 'blocked', story, recovered, ...fields });
+  assert.equal(recoveryOf(blocked([]), 'story'), 'retry');
+  assert.equal(recoveryOf(blocked(['retry']), 'story'), 'user');
+  assert.equal(recoveryOf(blocked(['retry']), 'merge-conflict'), 'conflict');
+  assert.equal(recoveryOf(blocked(['retry', 'conflict']), 'merge-conflict'), 'user');
+  // Nothing to reduce or drop: a failure of the machinery, or a preparation without a story.
+  assert.equal(recoveryOf(blocked(['retry']), 'push'), undefined);
+  assert.equal(recoveryOf(blocked(['retry'], { story: undefined }), 'story'), undefined);
+  assert.equal(recoveryOf(blocked([], { baseRed: true }), 'story'), undefined);
+  for (const rule of ['pr-closed', 'budget', 'merge-proof']) assert.equal(recoveryOf(blocked([]), rule), undefined, rule);
 });

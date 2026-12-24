@@ -3,7 +3,7 @@
 // restart adopts or retries them; quota, shutdown and repeated failures have one path each.
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import type { CandidateWork, ReadMaterial } from './candidate.js';
-import { sha, steeringLot, type ControlConfig, type Project } from './config.js';
+import { isAutonomous, sha, steeringLot, type ControlConfig, type Project } from './config.js';
 import { GitHubTransportError, integrationBranch, type GitHubPort } from './github.js';
 import type { GateDecision } from './guards.js';
 import { parseOutput, type ReadOutputId } from './outputs.js';
@@ -118,6 +118,8 @@ export interface RoleCall {
   facts?: Omit<RouteFacts, 'retries'>;
   /** Earlier rounds of the same work: they count as retries for the route. */
   rounds?: number;
+  /** Why a well-formed output cannot be used: the turn then runs again, like after a malformed one. */
+  refuse?(content: unknown): string | undefined;
   /** Attempt whose provider session continues, when the route keeps its provider; a review never does. */
   resume?: Attempt;
 }
@@ -143,6 +145,11 @@ export abstract class GraphFlow {
 
   /** Runs one thread to its outcome and records it. */
   protected abstract drive(project: Project, run: Run, thread: Attempt): Promise<void>;
+
+  /** Whether Neon decides by itself in the project of a run. */
+  protected alone(run: Run): boolean {
+    return isAutonomous(this.ctx.cfg.projects.find(({ id }) => id === run.repoId));
+  }
 
   steering(project: Project, issueNumber: number): Project['steeringIssues'][number] | undefined {
     return steeringLot(project, issueNumber);
@@ -174,7 +181,11 @@ export abstract class GraphFlow {
     return this.ctx.state.listAttempts(runId).filter((attempt) => attempt.stage === this.shape.stage && attempt.parentId === undefined);
   }
 
-  private openThread(runId: string): Attempt | undefined {
+  protected driving(runId: string): boolean {
+    return this.drives.has(runId);
+  }
+
+  protected openThread(runId: string): Attempt | undefined {
     return this.threads(runId).find((attempt) => attempt.endedAt === undefined);
   }
 
@@ -195,7 +206,7 @@ export abstract class GraphFlow {
     });
   }
 
-  private launch(project: Project, runId: string): void {
+  protected launch(project: Project, runId: string): void {
     const drive = this.driveOpen(project, runId)
       .catch((error: unknown) => this.failed(runId, error))
       .catch((error: unknown) => this.ctx.log(this.shape.stage + '_drive_unrecorded', { runId, error: error instanceof Error ? error.message : 'unknown' }))
@@ -222,10 +233,7 @@ export abstract class GraphFlow {
     if (!thread) return;
     const at = this.ctx.now();
     if (error instanceof ProviderHeld) {
-      this.ctx.state.tx(() => {
-        this.ctx.state.saveRun({ ...run, status: 'waiting_quota', nextAt: error.until, updatedAt: at });
-        this.ctx.event('run.waiting', run, { stepId: run.stage, data: { reason: 'quota', provider: error.provider, until: error.until } });
-      });
+      this.ctx.state.tx(() => this.held(run, thread, error));
       return;
     }
     const failures = (thread.failures ?? 0) + 1;
@@ -233,14 +241,28 @@ export abstract class GraphFlow {
     this.ctx.state.tx(() => {
       if (failures >= maxDriveFailures) {
         this.ctx.state.saveAttempt({ ...thread, endedAt: at, outcome: 'failed' });
-        this.ctx.block(run, 'The ' + label + ' failed ' + failures + ' times; see the controller journal.');
+        this.gaveUp(run, thread, 'The ' + label + ' failed ' + failures + ' times; see the controller journal.');
         return;
       }
-      const nextAt = at + minute * 2 ** (failures - 1);
-      this.ctx.state.saveAttempt({ ...thread, nextAt, failures });
-      this.ctx.state.saveRun({ ...run, nextAt, updatedAt: at });
-      this.ctx.event('run.waiting', run, { stepId: run.stage, data: { reason: 'retry', cause: 'drive-failed', retries: failures, until: nextAt } });
+      this.retryAt(run, { ...thread, failures }, at + minute * 2 ** (failures - 1));
     });
+  }
+
+  // What a thread that cannot go on does to its run. Called in a transaction.
+
+  protected held(run: Run, _thread: Attempt, { provider, until }: ProviderHeld): void {
+    this.ctx.state.saveRun({ ...run, status: 'waiting_quota', nextAt: until, updatedAt: this.ctx.now() });
+    this.ctx.event('run.waiting', run, { stepId: run.stage, data: { reason: 'quota', provider, until } });
+  }
+
+  protected retryAt(run: Run, thread: Attempt, nextAt: number): void {
+    this.ctx.state.saveAttempt({ ...thread, nextAt });
+    this.ctx.state.saveRun({ ...run, nextAt, updatedAt: this.ctx.now() });
+    this.ctx.event('run.waiting', run, { stepId: run.stage, data: { reason: 'retry', cause: 'drive-failed', retries: thread.failures, until: nextAt } });
+  }
+
+  protected gaveUp(run: Run, _thread: Attempt, reason: string): void {
+    this.ctx.block(run, reason);
   }
 
   /** How a comment names the agent that holds a role. */
@@ -271,7 +293,7 @@ export abstract class GraphFlow {
   }
 
   /** What the maintainer already answered, oldest first: every agent turn gets it, so that nothing is asked twice. */
-  protected answers(run: Run): { questionId: string; question: string; answer: string }[] {
+  answers(run: Run): { questionId: string; question: string; answer: string }[] {
     return this.answered(this.chain(run));
   }
 
@@ -300,10 +322,14 @@ export abstract class GraphFlow {
     }
     const opened = this.ctx.state.openQuestion(run.runId, question, this.ctx.now());
     this.ctx.event('run.waiting', run, { stepId: stage, data: { reason: 'question', questionId: opened.questionId, question } });
+    const alone = this.alone(run);
+    const answer = '`/neon answer ' + opened.questionId + ' <answer>`';
     this.ctx.effect(run, 'question-' + opened.questionId, 'question', {
-      id: opened.questionId, body: opened.questionId + ' · ' + question + '\n\nAsked by ' + this.speaker(stage) + '. Nothing goes on before your answer.\n\n**Next**: comment `/neon answer ' + opened.questionId + ' <answer>`.',
+      id: opened.questionId, body: opened.questionId + ' · ' + question + '\n\nAsked by ' + this.speaker(stage) + '. ' + (alone
+        ? this.speaker('user') + ' answers in a few minutes, or leaves it to you if it is critical.\n\n**Next**: nothing to do. To answer yourself, comment ' + answer + ' before that.'
+        : 'Nothing goes on before your answer.\n\n**Next**: comment ' + answer + '.'),
     });
-    this.ctx.mail(run, opened.questionId, opened.questionId + ' needs your answer', question);
+    if (!alone) this.ctx.mail(run, opened.questionId, opened.questionId + ' needs your answer', question);
   }
 
   /** One worker turn: adopts one started before a restart, retries the lost, transient or invalid ones. */
@@ -451,7 +477,8 @@ export abstract class GraphFlow {
         }
         if (result.outcome !== 'output') return { outcome: result.outcome, data: message };
         const parsed = parseOutput(output, result.output);
-        return parsed.ok ? { outcome: 'output', content: parsed.value } : { outcome: 'invalid_output', data: { error: parsed.error } };
+        const error = parsed.ok ? call.refuse?.(parsed.value) : parsed.error;
+        return parsed.ok && error === undefined ? { outcome: 'output', content: parsed.value } : { outcome: 'invalid_output', data: { error } };
       },
       ...(output ? {} : { recorded: (attempt: Attempt, content: unknown) =>
         this.ctx.hypotheses(run, attempt, (content as { hypotheses: Hypothesis[] }).hypotheses) }),

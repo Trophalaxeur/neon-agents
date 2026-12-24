@@ -259,6 +259,7 @@ export class SimulatedGithub implements GitHubPort {
       if (patch.title !== undefined) issue.title = patch.title;
       if (patch.body !== undefined) issue.body = patch.body;
       if (patch.labels !== undefined) issue.labels = [...new Set(patch.labels)];
+      if (patch.closed !== undefined) issue.state = 'closed';
       document.counters.issueUpdates = (document.counters.issueUpdates ?? 0) + 1;
       return issue;
     });
@@ -422,6 +423,11 @@ export class SimulatedGithub implements GitHubPort {
       issue.state = 'open';
       if (pull) pull.state = 'open';
     });
+  }
+
+  /** A human merges a branch into another one, without a pull request. */
+  mergeBranch(from: string, into: string): string {
+    return this.withClone(into, (work) => { git(work, ['merge', '--quiet', '--no-ff', '-m', 'Merge ' + from, 'origin/' + checkBranch(from)]); });
   }
 
   /** A human commits a file straight to a branch and returns the new head. */

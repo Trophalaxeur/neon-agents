@@ -65,6 +65,24 @@ export function mayWrite(rights: Rights, path: string): boolean {
   return rights.write.some((entry) => covers(entry, path)) && !rights.excluded.some((entry) => covers(entry, path));
 }
 
+/** Whether the contract keeps a story for the maintainer. A reference to a whole document covers its headings, both ways. */
+export function isHumanStop(stops: string[], story: Pick<LotStory, 'refs' | 'issue'>): boolean {
+  const cited = story.issue === undefined ? story.refs : ['#' + story.issue, ...story.refs];
+  return stops.some((stop) => cited.some((ref) => ref === stop || (!ref.startsWith('#')
+    && ref.split('#')[0] === stop.split('#')[0] && (!ref.includes('#') || !stop.includes('#')))));
+}
+
+const testFile = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]+\.py$|_test\.[A-Za-z]+$/;
+
+/**
+ * Existing test files a change rewrites without the story saying so: nobody reads the code of an autonomous project, so
+ * a story must not weaken the tests that judge it. New files and added lines are free; a line that goes or changes needs
+ * the path of its file in `announced`, the text of the story and the answers given about it.
+ */
+export function rewrittenTests(changes: ChangeStat[], announced: string): string[] {
+  return changes.filter((change) => change.removed > 0 && testFile.test(change.path) && !announced.includes(change.path)).map((change) => change.path);
+}
+
 const lockFile = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum)$/;
 const dependencyManifest = /(?:^|\/)(?:package\.json|pnpm-workspace\.yaml|requirements[\w.-]*\.txt|pyproject\.toml|Cargo\.toml|go\.mod)$/;
 const serviceManifest = /(?:^|\/)(?:(?:Docker|Container)file[\w.-]*|(?:docker-)?compose[\w.-]*\.ya?ml|[\w.@-]+\.service)$/;

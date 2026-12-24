@@ -41,7 +41,9 @@ export interface CommitOptions {
 /** What a candidate changes, for the proportionality rules and the review. */
 export interface ChangeStat {
   path: string;
+  /** Added and removed lines. */
   lines: number;
+  removed: number;
 }
 
 export interface JournalEntry extends CommitOptions {
@@ -340,7 +342,7 @@ export class GitCandidateWork implements CandidateWork {
     const { local } = this.paths(runId);
     return lines(git(local, ['diff', '--numstat', '--no-renames', '-z', sha.parse(from), sha.parse(to)]), '\0').map((row) => {
       const [added, removed, path = ''] = row.split('\t');
-      return { path, lines: (Number(added) || 0) + (Number(removed) || 0) };
+      return { path, lines: (Number(added) || 0) + (Number(removed) || 0), removed: Number(removed) || 0 };
     });
   }
 

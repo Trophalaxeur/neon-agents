@@ -8,7 +8,8 @@ export const traceSchemaVersion = 1;
 // Fallback for events written before step.started carried the persona (roles/personas.yml is the source).
 const personas: Record<string, string> = {
   dev: 'Gérard', verifier: 'Banc d’essai', controller: 'Marcel', maintainer: 'Patron',
-  triage: 'Monique', planner: 'Martine', proportionality: 'JeanMichel', qa: 'Bernard', 'prepare-graph': 'Marcel', 'story-graph': 'Marcel',
+  triage: 'Monique', planner: 'Martine', proportionality: 'JeanMichel', qa: 'Bernard', user: 'Ginette',
+  'prepare-graph': 'Marcel', 'story-graph': 'Marcel', 'user-graph': 'Marcel',
 };
 const plannedSteps: Record<string, string[]> = {
   'poc-docs': ['dev', 'verify', 'publish'], prepare: ['prepare', 'triage', 'planner'], story: ['dev', 'publish', 'merge'],

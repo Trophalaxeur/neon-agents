@@ -44,6 +44,8 @@ export interface InboxItem {
   commit?: string
   promotedFrom?: string
   runId?: string
+  /** Set when Neon gives the command itself in an autonomous project: the comment is then one of its own, `authorId` 0. */
+  by?: 'controller' | 'role:user'
   /** Owed on GitHub: a 👀 on the command, and `reply` when it is refused or has a result to tell. Removed once sent. */
   receipt?: { reply?: string }
 }
@@ -78,6 +80,12 @@ export interface Run {
   blockedBy?: string
   /** Blocked run this one replaces: its answered questions still hold. */
   resumedFrom?: string
+  /** First preparation of the request this run belongs to; absent on that one, and on runs older than the field. */
+  instruction?: string
+  /** What happens to a blocked run of an autonomous project; absent when the maintainer has to act. */
+  recovery?: Recovery
+  /** Recoveries Neon already went through for this story or preparation: each one happens once. */
+  recovered?: Recovery['by'][]
   /** The story of an approved lot this run implements; the run itself lives on the steering issue. */
   story?: { lot: string; version: number; key: string; issue: number }
   /** Integration head the verified SHA was checked against. */
@@ -101,6 +109,15 @@ export interface Run {
   integrationProven?: boolean
   /** The checks already failed on the base before the story started, and still do. */
   baseRed?: boolean
+}
+
+/**
+ * `retry` and `conflict`: Neon tries again by itself. `user`: the `user` role reduces the story or drops it, then
+ * `reduced`: Neon tries again with less. `key` is the comment that announced the block.
+ */
+export interface Recovery {
+  by: 'retry' | 'conflict' | 'user' | 'reduced'
+  key: string
 }
 
 export interface Attempt {
@@ -143,6 +160,8 @@ export interface LotStory {
   issue?: number
   /** Hash of the title and body the story's issue had when the lot was proposed: what the maintainer approves. */
   textHash?: string
+  /** The project contract keeps this story for the maintainer (`humanStops`). */
+  humanStop?: true
 }
 
 /** A lot manifest: `hash` covers the approved fields of the stories, never the issue numbers. */
@@ -728,6 +747,11 @@ export class State {
       item.decision, item.runId ?? null, JSON.stringify(item),
     )
     return result.changes === 1
+  }
+
+  /** Writes a command Neon gives itself: the poll may have read its comment first, as text that asks for nothing. */
+  putInbox(item: InboxItem): void {
+    if (!this.addInbox(item)) this.saveInbox(item)
   }
 
   saveInbox(item: InboxItem): void {

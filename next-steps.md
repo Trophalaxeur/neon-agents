@@ -38,12 +38,6 @@ blocked. Shelf needs neither. **Before the first project with dependencies.**
 The worker reports every file that differs from the base, ignored ones included. A dev turn that runs `npm install` would
 report `node_modules/` as its change and be refused by the write boundary or the file limit. Comes with the ticket above.
 
-## A merge conflict waits for `/neon resume`
-
-Two lots of one project can touch the same lines. The second story is then blocked until the maintainer replies
-`/neon resume`, which writes it again on the new base. Neon could do it alone, once, within the correction budget. Seen in
-the M3 acceptance. **When several lots run at the same time (M4).**
-
 ## Old worker images and releases stay on the VM
 
 Each deployed commit leaves about 1.3 GB: a release folder (0.1 GB), its image layers (0.1 GB) and, from the first container on,
@@ -67,16 +61,16 @@ them. Never seen on a real run yet. **When it happens.**
 ## The steering issue stays open after the promotion
 
 `Closes #<n>` names the story issue only: once `main` holds a lot of several stories, their issues close and the steering
-issue stays open (seen on `lot-5@v1`, 2026-12-23). Closing it takes an API call at the promotion, unless another lot of the
-same issue is in progress. **When closing it by hand gets tedious.**
+issue stays open (seen on `lot-5@v1`, 2026-12-23). An autonomous project closes it; a supervised one still leaves it to the
+maintainer. **When closing it by hand gets tedious.**
 
 ## A story may weaken the tests that judge it
 
 `checkFiles` protects the files a check names (`node scripts/lint.mjs`), not what a tool finds by itself: with
-`node --test`, a story that may write `test/` may also edit an existing test. QA and the maintainer see it in the diff,
-nothing refuses it. The same goes for the specification under `docs/`, which stories did update in the M3 acceptance (one
-line per new command, as wanted). Options: refuse changes to existing test files unless the story announces them, or run the base
-version of the tests as an extra check. **To decide during calibration (M4), from what the first stories really do.**
+`node --test`, a story that may write `test/` may also edit an existing test. An autonomous project refuses it unless the
+story names the file; in a supervised one, QA and the maintainer see it in the diff and nothing refuses it. The specification
+under `docs/` is protected in neither: stories did update it in the M3 acceptance (one line per new command, as wanted).
+**When a story does it unannounced on a supervised project.**
 
 ## `neon trace purge`
 
@@ -85,3 +79,4 @@ Nothing is purged while full transcripts are kept until the MVP verification; th
 ## Daily recap mail
 
 Stories merged, assumptions, open questions, blocked runs, quota. Useful once Neon merges by itself every day (M4).
+An autonomous project sends one mail per request instead.

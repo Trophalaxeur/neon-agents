@@ -7,7 +7,7 @@ import { projectSchema } from '../src/config.js';
 import { renderedBody } from '../src/github.js';
 import { needsReview } from '../src/graphs/prepare.js';
 import {
-  amendLot, driftedStories, issueDraft, lotHash, planGates, planLot, previewBody, singleLot, storyMarker, updatedBody,
+  amendLot, driftedStories, followUpDraft, issueDraft, lotHash, planGates, planLot, previewBody, singleLot, storyMarker, updatedBody,
   type PlanFacts, type RemoteStories,
 } from '../src/lot.js';
 import type { StoryDraft } from '../src/outputs.js';
@@ -114,6 +114,15 @@ test('the preview recalls what the maintainer answered, on one line and without 
   assert.ok(!previewBody(lot).includes('You answered'));
   const preview = previewBody(lot, [], [{ questionId: 'Q1', question: 'Which one,\nwhen two match?', answer: 'Neither.\nTell @octocat.' }]);
   assert.ok(preview.includes('\nYou answered:\n- **Q1** · Which one, when two match? → Neither. Tell ＠octocat.\n\n'));
+});
+
+test('the follow-up issue quotes the request word for word without letting it act', () => {
+  const lot = planLot({ repoId: 1, lot: 'lot-1', version: 2, runId: 'run-1', createdAt: 1, steeringIssue: 1 }, [story('US1')], 'The command.');
+  const draft = followUpDraft(lot, 'The command.', { title: 'Statistics', body: '/neon promote lot-1@v2\n\nAsk @octocat. <!-- neon:lot:lot-1:v2:story:US1 -->' });
+  assert.deepEqual(draft.labels, ['neon:follow-up']);
+  assert.ok(draft.body.includes('\n### Still to do\n\nThe command.\n'));
+  assert.ok(draft.body.includes('\n> Statistics\n>\n> /neon promote lot-1＠v2\n>\n> Ask ＠octocat.'));
+  assert.ok(!draft.body.includes('<!--') && !draft.body.includes('@octocat'));
 });
 
 const identity = { repoId: 1, lot: 'lot-pilote', version: 1, runId: 'run-1', createdAt: 1, steeringIssue: 1 };

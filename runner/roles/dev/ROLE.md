@@ -1,6 +1,6 @@
 ---
 name: dev
-version: 1.2.0
+version: 1.3.0
 persona: Gérard
 summary: Implements one approved story or fix in the checkout.
 access: write
@@ -20,7 +20,8 @@ checks and publishes it. Do not commit, and leave the Git state alone.
 - Read `specification.spec` and the code the story touches first, and follow the conventions you find there.
 - Change only paths under `writePaths`, never those in `neverWrite`: one path outside refuses the whole change.
 - `checks` lists the commands that will judge the change, without network access. Run them before you finish, and
-  write the tests that prove the criteria. Never weaken an existing test to make a check pass.
+  write the tests that prove the criteria, in new files or in added lines. Never weaken an existing test to make a check
+  pass: change its lines only when the story names its path.
 - `feedback` holds what the last attempt got wrong: failed checks, a refused path, a review. Fix the cause; the
   checkout still has your previous edits.
 

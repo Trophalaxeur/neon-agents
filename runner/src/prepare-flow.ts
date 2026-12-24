@@ -4,21 +4,22 @@
 // the preview is proposed again as its next version.
 import { randomUUID } from 'node:crypto';
 import type { ReadMaterial } from './candidate.js';
-import type { Project } from './config.js';
+import { isAutonomous, type Project } from './config.js';
 import { GraphFlow, plainText, type FlowContext, type LotBase } from './graph-flow.js';
 import {
   buildPrepareGraph, prepareThreadStarted, runPrepare,
   type PrepareBrief, type PrepareOutcome, type PreparePorts, type RoleResult,
 } from './graphs/prepare.js';
 import { GitHubTransportError, type Issue } from './github.js';
-import type { GateDecision } from './guards.js';
+import { unattendedGate, type GateDecision } from './guards.js';
 import { planLot, previewBody, singleLot, type IssueTexts } from './lot.js';
-import type { Attempt, Effect, Lot, LotStory, Run } from './state.js';
+import type { Attempt, Effect, Lot, LotStatus, LotStory, Run } from './state.js';
 
 type ReadRole = 'triage' | 'planner' | 'proportionality';
 
 export const prepareProfile = 'prepare';
 const day = 24 * 60 * 60_000;
+const lotStatuses: LotStatus[] = ['proposing', 'proposed', 'approved', 'stale', 'done'];
 
 export function storyEffectKey(story: LotStory): string | undefined {
   if (story.action === 'create') return 'issue-' + story.key;
@@ -31,8 +32,11 @@ export class PrepareFlow extends GraphFlow {
     super(ctx, { profile: prepareProfile, stage: 'prepare', letter: 'p', working: 'preparing', role: 'prepare-graph', label: 'preparation' });
   }
 
-  /** `previous` is the run this one replaces: a blocked one, or the one of a lot whose issues changed. */
-  newRun(project: Project, issue: Issue, base: LotBase, previous?: Run): Run {
+  /**
+   * `previous` is the run this one replaces: a blocked one, or the one of a lot whose issues changed. `instruction` is
+   * the request a follow-up issue belongs to.
+   */
+  newRun(project: Project, issue: Issue, base: LotBase, previous?: Run, instruction = previous && this.instruction(previous)): Run {
     const steering = this.steering(project, issue.number);
     if (!steering) throw new Error('Not a steering issue');
     const at = this.ctx.now();
@@ -40,8 +44,43 @@ export class PrepareFlow extends GraphFlow {
       runId: randomUUID(), repoId: project.id, issueNumber: issue.number, profile: prepareProfile, stage: 'triage', status: 'queued',
       baseRef: base.ref, baseSha: base.sha, specificationsRef: project.policySha, promptVersion: 'prepare-1',
       branch: 'neon/lot/' + steering.lot, brief: { title: issue.title.slice(0, 256), body: issue.body.slice(0, 12_000) },
-      createdAt: at, updatedAt: at, ...(previous ? { resumedFrom: previous.runId, feedback: previous.feedback } : {}),
+      createdAt: at, updatedAt: at, ...(instruction ? { instruction } : {}),
+      ...(previous ? { resumedFrom: previous.runId, feedback: previous.feedback, recovered: previous.recovered } : {}),
     };
+  }
+
+  /** The request a run works for, named by its first preparation. */
+  instruction(run: Run): string {
+    const prepared = run.story ? this.requireRun(this.ctx.state.getLot(run.repoId, run.story.lot, run.story.version)!.runId) : run;
+    return prepared.instruction ?? prepared.runId;
+  }
+
+  /** The request in the maintainer's words, as Neon last read them; a follow-up issue only quotes it. */
+  instructionText(run: Run): Run['brief'] {
+    const id = this.instruction(run);
+    const first = this.requireRun(id);
+    return this.ctx.state.listRunsForIssue(run.repoId, first.issueNumber).filter((item) => item.profile === prepareProfile && this.instruction(item) === id).at(-1)!.brief;
+  }
+
+  /** Every version of the lots of a request, by lot name, oldest first. */
+  lotsOf(repoId: number, instruction: string): Map<string, Lot[]> {
+    const lots = new Map<string, Lot[]>();
+    const all = lotStatuses.flatMap((status) => this.ctx.state.listLots(repoId, status)).sort((a, b) => a.createdAt - b.createdAt || a.version - b.version);
+    for (const lot of all) {
+      if (this.instruction(this.requireRun(lot.runId)) === instruction) lots.set(lot.lot, [...(lots.get(lot.lot) ?? []), lot]);
+    }
+    return lots;
+  }
+
+  /** Whether Neon approves a lot by itself; undefined in a supervised project. */
+  private unattended(run: Run, lot: Lot): GateDecision | undefined {
+    const project = this.ctx.cfg.projects.find(({ id }) => id === run.repoId);
+    if (!project || !isAutonomous(project)) return undefined;
+    const lots = [...this.lotsOf(run.repoId, this.instruction(run)).values()];
+    return unattendedGate({
+      lot: lot.lot + '@v' + lot.version, humanStops: lot.stories.filter((story) => story.humanStop).map(({ key }) => key), lots: lots.length,
+      stories: lots.reduce((total, versions) => total + new Set(versions.flatMap(({ stories }) => stories.map(({ key }) => key))).size, 0), budgets: project.budgets,
+    });
   }
 
   dispatch(project: Project): void {
@@ -60,7 +99,7 @@ export class PrepareFlow extends GraphFlow {
     const graph = buildPrepareGraph(this.ports(project, run, thread, material), this.ctx.checkpointer());
     const brief = await prepareThreadStarted(graph, thread.attemptId) ? undefined : await this.brief(project, run, material);
     const outcome = await runPrepare(graph, thread.attemptId, brief);
-    this.record(project, run.runId, thread, outcome, await this.issueTexts(project, run, outcome));
+    this.record(project, run.runId, thread, outcome, await this.issueTexts(project, run, outcome), material.contract.humanStops);
   }
 
   /** The existing issues the lot points at, as they read now: their text is part of what gets approved. */
@@ -105,7 +144,7 @@ export class PrepareFlow extends GraphFlow {
   }
 
   /** Records the graph outcome once: its gates, then the question, refusal, block or lot proposal. */
-  private record(project: Project, runId: string, thread: Attempt, outcome: PrepareOutcome, texts: IssueTexts = new Map()): void {
+  private record(project: Project, runId: string, thread: Attempt, outcome: PrepareOutcome, texts: IssueTexts = new Map(), humanStops: string[] = []): void {
     const at = this.ctx.now();
     this.ctx.state.tx(() => {
       const run = this.requireRun(runId);
@@ -127,13 +166,13 @@ export class PrepareFlow extends GraphFlow {
           break;
         }
         case 'single':
-          this.propose(run, singleLot(identity, outcome.triage.route as 'fix' | 'story', run.brief.title, outcome.triage.reason, outcome.triage.refs, texts));
+          this.propose(run, singleLot(identity, outcome.triage.route as 'fix' | 'story', run.brief.title, outcome.triage.reason, outcome.triage.refs, texts, humanStops));
           break;
         case 'plan': {
-          const lot = planLot(identity, outcome.plan.stories, outcome.plan.message, texts);
+          const lot = planLot(identity, outcome.plan.stories, outcome.plan.message, texts, humanStops);
           const budget = this.reserve(project, run, lot);
           this.ctx.gate(budget, run, { stepId: 'gates' });
-          if (budget.verdict === 'refused') this.ctx.block(run, budget.reason + ' No issue was written.');
+          if (budget.verdict === 'refused') this.ctx.block(run, budget.reason + ' No issue was written.', 'budget');
           else this.propose(run, lot);
         }
       }
@@ -176,7 +215,7 @@ export class PrepareFlow extends GraphFlow {
   }
 
   private preview(run: Run, lot: Lot): void {
-    this.ctx.effect(run, 'preview-v' + lot.version, 'preview', { body: previewBody(lot, lot.delta ? [] : this.voices(run), this.answers(run)) });
+    this.ctx.effect(run, 'preview-v' + lot.version, 'preview', { body: previewBody(lot, lot.delta ? [] : this.voices(run), this.answers(run), this.unattended(run, lot)) });
   }
 
   /** Proposes the next version of a lot whose issues changed; the issues stay as the maintainer left them. */
@@ -226,8 +265,17 @@ export class PrepareFlow extends GraphFlow {
         reason: 'approval', lot: current.lot, version: current.version, hash: current.hash, comment: remoteId,
       } });
       const name = current.lot + '@v' + current.version;
+      const gate = this.unattended(waiting, current);
+      if (gate) this.ctx.gate(gate, waiting, { stepId: 'approval' });
+      if (gate?.verdict === 'allowed') {
+        this.ctx.state.putInbox({
+          repoId: run.repoId, commentId: remoteId!, issueNumber: run.issueNumber, authorId: 0, by: 'controller', createdAt: this.ctx.now(),
+          command: 'execute', lot: current.lot, version: current.version, runId: run.runId, decision: 'deferred_execute',
+        });
+        return;
+      }
       this.ctx.mail(waiting, 'approval-v' + current.version, name + ' needs your approval',
-        current.stories.length + ' stories are proposed. Approve them with `/neon execute ' + name + '` on the issue.');
+        (gate ? gate.reason + '\n' : '') + current.stories.length + ' stories are proposed. Approve them with `/neon execute ' + name + '` on the issue.');
     }
   }
 }

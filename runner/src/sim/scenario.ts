@@ -1,7 +1,7 @@
 // Scenario runner for `neon sim run`: a real Controller, State and GitCandidateWork against the simulated
 // GitHub and the in-process worker, on a virtual clock. Steps are human actions and controller ticks;
 // expectations are checked on the final simulated GitHub and on the Neon state.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,6 +116,8 @@ const stepSchema = z.union([
   z.strictObject({ reopen: issueNumber }),
   /** A human commits a file to a branch. */
   z.strictObject({ commit: z.strictObject({ branch: z.string().min(1), path: z.string().min(1), content: z.string() }) }),
+  /** A human merges a branch into another one, without a pull request. */
+  z.strictObject({ mergeBranch: z.strictObject({ from: z.string().min(1), into: z.string().min(1) }) }),
   /** The state is copied while the controller runs, or a stopped controller starts again on the last copy. */
   z.strictObject({ state: z.enum(['backup', 'restore']) }),
   /** The controller is killed while it waits for the next check, restarts and goes on. */
@@ -136,6 +138,9 @@ const simProjectSchema = z.strictObject({
   steeringIssues: z.array(z.strictObject({ number: issueNumber, lot: z.string().min(1) })).max(5).default([]),
   /** Overrides of the project budgets, validated by the project schema. */
   budgets: z.record(z.string(), z.number()).optional(),
+  autonomy: z.enum(['supervised', 'autonomous']).default('supervised'),
+  /** Set in the contract of the seed repository before Neon starts. */
+  humanStops: z.array(z.string()).optional(),
   /** Operator bound on what the project's stories may write. */
   writePaths: z.array(z.string()).default(['src/', 'test/', 'docs/']),
 });
@@ -211,6 +216,14 @@ class RoutedGithub implements GitHubPort {
   fastForward(repo: Repo, branch: string, commit: string) { return this.of(repo).fastForward(repo, branch, commit); }
 }
 
+/** A copy of a seed repository whose contract keeps some stories for the maintainer. */
+function seedWith(from: string, to: string, humanStops: string[]): string {
+  cpSync(from, to, { recursive: true });
+  const contract = join(to, '.neon', 'config.json');
+  writeFileSync(contract, JSON.stringify({ ...JSON.parse(readFileSync(contract, 'utf8')) as object, humanStops }, null, 2) + '\n');
+  return to;
+}
+
 interface SimProject {
   key: string;
   repo: Repo;
@@ -222,11 +235,12 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   const root = mkdtempSync(join(tmpdir(), 'neon-scenario-'));
   let time = startTime;
   const now = () => time;
-  const declared = scenario.projects ?? [{ key: 'shelf', seed: scenario.seed, issueNumbers: scenario.issueNumbers, steeringIssues: [], writePaths: ['docs/'] }];
+  const declared = scenario.projects ?? [{ key: 'shelf', seed: scenario.seed, issueNumbers: scenario.issueNumbers, steeringIssues: [], writePaths: ['docs/'], autonomy: 'supervised' as const }];
   const projects: SimProject[] = declared.map((item, index) => {
     const repo = { owner: 'neon-sim', name: item.key, id: 4242 + index };
     const dir = join(root, 'github', item.key);
-    const baseSha = SimulatedGithub.init(dir, repo, join(fixtures, item.seed));
+    const seed = 'humanStops' in item && item.humanStops ? seedWith(join(fixtures, item.seed), join(root, 'seeds', item.key), item.humanStops) : join(fixtures, item.seed);
+    const baseSha = SimulatedGithub.init(dir, repo, seed);
     return { key: item.key, repo, gh: new SimulatedGithub(dir, now), baseSha };
   });
   const byKey = (key?: string) => {
@@ -241,7 +255,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     workspacePath: join(root, 'workspace'), workerSocket: join(root, 'worker.sock'), pollMs,
     projects: declared.map((item, index) => ({
       ...projects[index]!.repo, baseRef: 'main', policySha: projects[index]!.baseSha, issueNumbers: item.issueNumbers,
-      steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, writePaths: item.writePaths, ...(item.budgets ? { budgets: item.budgets } : {}),
+      steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, writePaths: item.writePaths, autonomy: item.autonomy, ...(item.budgets ? { budgets: item.budgets } : {}),
     })),
   });
   mkdirSync(config.spoolPath, { mode: 0o750 });
@@ -356,6 +370,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
       } else if ('close' in step) primary.gh.closeIssue(step.close);
       else if ('reopen' in step) primary.gh.reopenIssue(step.reopen);
       else if ('commit' in step) primary.gh.commitFile(step.commit.branch, step.commit.path, step.commit.content);
+      else if ('mergeBranch' in step) primary.gh.mergeBranch(step.mergeBranch.from, step.mergeBranch.into);
       else if ('crash' in step) {
         crashArmed = true;
         await tick();

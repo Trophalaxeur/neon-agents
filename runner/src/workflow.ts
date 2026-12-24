@@ -4,23 +4,25 @@ import { dirname, join } from 'node:path';
 import { silentAlerts, type Alerts } from './alerts.js';
 import type { CandidateWork } from './candidate.js';
 import type { ControlConfig, Project } from './config.js';
-import { followsIssue, sha, steeringLot, usesLots } from './config.js';
+import { followsIssue, isAutonomous, sha, steeringLot, usesLots } from './config.js';
 import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError } from './github.js';
 import type { Comment, GitHubPort, PullDraft } from './github.js';
 import type { ProviderResult } from './providers/index.js';
 import { lotBase, type FlowContext } from './graph-flow.js';
 import { NodeSqliteSaver } from './graphs/checkpointer.js';
 import {
-  answerGate, blockedRunsBreaker, commandGate, explainsRefusal, issueGate, lotStartGate, mentionsCommand, publicationGate, redIntegrationBreaker, type GateDecision,
+  answerGate, blockedRunsBreaker, commandGate, explainsRefusal, issueGate, lotStartGate, mentionsCommand, publicationGate, recoveryOf, redIntegrationBreaker,
+  type GateDecision,
 } from './guards.js';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import { issueDraft, updatedBody } from './lot.js';
 import { PrepareFlow, prepareProfile } from './prepare-flow.js';
 import { redact } from './redact.js';
 import { loadRoles, type Role } from './roles.js';
-import { frozenMarker, type Attempt, type Effect, type EventInput, type EventType, type InboxItem, type Provider, type Run, type State } from './state.js';
-import { StoryFlow, storyProfile } from './story-flow.js';
+import { frozenMarker, type Attempt, type Effect, type EventInput, type EventType, type InboxItem, type Provider, type Recovery, type Run, type State } from './state.js';
+import { ownCommand, StoryFlow, storyProfile } from './story-flow.js';
 import { storyPull } from './story.js';
+import { UserFlow } from './user-flow.js';
 import type { WorkerRequest, WorkerResponse } from './worker/index.js';
 
 type Worker = (request: WorkerRequest) => Promise<WorkerResponse>;
@@ -89,6 +91,7 @@ function effectTarget(run: Run, type: string, payload: Record<string, unknown>):
   if (type === 'label') return 'pull:#' + String(payload.pr);
   if (type === 'issue') return 'issue:new:' + String(payload.key);
   if (type === 'issue-update') return 'issue:story:' + String(payload.key);
+  if (type === 'follow-up') return 'issue:new:follow-up';
   if (type === 'mail') return 'mail:' + String(payload.subject);
   return 'issue:#' + run.issueNumber;
 }
@@ -152,6 +155,12 @@ export class Controller {
   private githubAvailableAt = 0;
   private readonly prepare: PrepareFlow;
   private readonly story: StoryFlow;
+  private readonly user: UserFlow;
+  /**
+   * Runs with a comment that went out during this pass. It may tell the maintainer what Neon does next: a whole pass,
+   * with its poll, goes by before Neon does it.
+   */
+  private readonly justSent = new Set<string>();
 
   constructor(
     private readonly cfg: ControlConfig,
@@ -184,11 +193,12 @@ export class Controller {
     };
     this.prepare = new PrepareFlow(context);
     this.story = new StoryFlow(context, this.prepare);
+    this.user = new UserFlow(context, this.prepare, this.story);
   }
 
   /** Resolves once the graph threads running in the background have recorded their outcome. */
   async settle(): Promise<void> {
-    await Promise.all([this.prepare.settle(), this.story.settle()]);
+    await Promise.all([this.prepare.settle(), this.story.settle(), this.user.settle()]);
   }
 
   private get frozenMarker(): string {
@@ -269,15 +279,16 @@ export class Controller {
       return;
     }
     let polled = true;
-    const unsent = this.state.runsWithUnsentComments();
+    this.justSent.clear();
     for (const project of projects) {
       polled = await this.githubGuard(() => this.poll(project)) && polled;
       await this.githubGuard(() => this.flush(project));
       await this.githubGuard(() => this.approveDeferred(project));
       await this.githubGuard(() => this.checkOpenPulls(project));
-      await this.githubGuard(() => this.story.advance(project, unsent));
+      await this.githubGuard(() => this.story.advance(project, this.justSent));
       await this.githubGuard(() => this.story.promotions(project));
       await this.githubGuard(() => this.dropClosed(project));
+      await this.githubGuard(() => this.story.recover(project, this.justSent));
       await this.githubGuard(() => this.sendReceipts(project));
     }
     if (polled) this.lastPollAt = this.now();
@@ -501,7 +512,7 @@ export class Controller {
     for (const { receipt, ...item } of this.state.listReceipts(project.id)) {
       let replyId: number | undefined;
       try {
-        await this.gh.acknowledge(project, item.commentId);
+        if (!item.by) await this.gh.acknowledge(project, item.commentId);
         if (receipt?.reply) {
           replyId = (await this.gh.getOrPostComment(project, item.issueNumber, '<!-- neon:reply:' + item.commentId + ' -->', receipt.reply, true))?.id;
         }
@@ -522,10 +533,26 @@ export class Controller {
     }
   }
 
-  /** Approvals read before the preview was confirmed on GitHub. */
+  /** Approvals read before the preview was confirmed on GitHub, and those Neon gives itself in an autonomous project. */
   private async approveDeferred(project: Project): Promise<void> {
     for (const item of this.state.listInbox('deferred_execute')) {
-      if (item.repoId !== project.id || this.state.getLot(project.id, item.lot!, item.version!)?.status === 'proposing') continue;
+      const status = this.state.getLot(project.id, item.lot!, item.version!)?.status;
+      if (item.repoId !== project.id || status === 'proposing') continue;
+      if (item.by) {
+        if (this.justSent.has(item.runId!)) continue;
+        const open = (await this.gh.issue(project, item.issueNumber)).state === 'open';
+        // The maintainer approved or edited the lot first, or stopped the request.
+        if (status !== 'proposed' || !open) {
+          this.state.tx(() => {
+            this.state.saveInbox({ ...item, decision: 'ignored' });
+            const run = this.state.getRun(item.runId!)!;
+            if (open || run.status === 'closed') return;
+            this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
+            this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed' } });
+          });
+          continue;
+        }
+      }
       await this.story.approve(project, item, (decided) => this.state.saveInbox(decided));
     }
   }
@@ -536,13 +563,13 @@ export class Controller {
     const question = run?.questionId === item.questionId ? this.state.getQuestion(run!.runId) : undefined;
     let decision = answerGate(run, item.questionId!, question?.publicationCommentId !== undefined);
     const origin = (verdict: string): Partial<EventInput> => ({
-      repoId: item.repoId, issueNumber: item.issueNumber, actor: 'github:' + item.authorId,
+      repoId: item.repoId, issueNumber: item.issueNumber, actor: item.by ?? 'github:' + item.authorId,
       sourceKey: 'comment:' + item.repoId + ':' + item.commentId + ':answer:' + verdict,
       data: { commentId: item.commentId, questionId: item.questionId },
     });
     if (decision.verdict === 'refused') {
       item.decision = 'ignored';
-      item.receipt = { reply: decision.reason };
+      if (!item.by) item.receipt = { reply: this.answeredFor(item) ?? decision.reason };
       this.gate(decision, run, origin(decision.verdict));
       return;
     }
@@ -557,13 +584,35 @@ export class Controller {
     item.decision = accepted ? 'accepted' : 'ignored';
     this.gate(decision, run, origin(decision.verdict));
     if (!accepted) {
-      item.receipt = { reply: decision.reason };
+      if (!item.by) item.receipt = { reply: decision.reason };
       return;
     }
     this.event('run.resumed', run, {
       ...origin('resumed'), data: { cause: 'answer', questionId: item.questionId, commentId: item.commentId, answer: item.answer!.slice(0, 500) },
     });
     this.log('answer_accepted', { runId: run!.runId, commentId: item.commentId, question: item.questionId });
+  }
+
+  /** The maintainer answers a question that the `user` role settled first. */
+  private answeredFor(item: InboxItem): string | undefined {
+    const question = this.state.listRunsForIssue(item.repoId, item.issueNumber).flatMap(({ runId }) => this.state.listQuestions(runId))
+      .find(({ questionId }) => questionId === item.questionId);
+    if (question?.answerCommentId === undefined || this.state.getInbox(item.repoId, question.answerCommentId)?.by !== 'role:user') return undefined;
+    return question.questionId + ' is already answered by ' + this.story.speaker('user')
+      + '. To have it otherwise, comment `/neon change <text>` once a story is in progress, or edit the issues of the lot before that.';
+  }
+
+  /** Carries out the answer of the `user` role, once its comment is on GitHub. Called in a transaction. */
+  private verdictDone(project: Project, run: Run, { payload }: Effect, comment: Comment): void {
+    const save = (item: InboxItem) => this.state.putInbox(item);
+    const own = (command: Pick<InboxItem, 'questionId' | 'answer' | 'change'> & Required<Pick<InboxItem, 'command'>>) => ownCommand(run, 'role:user', comment.id, timing(comment), command);
+    const [matter, answer] = [String(payload.matter), String(payload.answer)];
+    if (payload.kind === 'question') {
+      const item = own({ command: 'answer', questionId: matter, answer });
+      this.applyAnswer(item);
+      save(item);
+    } else if (payload.kind === 'decision') this.story.decide(project, own({ command: 'answer', questionId: matter, answer }), save);
+    else this.story.settleBlock(run.runId, own({ command: 'change', ...(answer === 'reduce' ? { change: String(payload.guidance) } : {}) }), answer, String(payload.reason));
   }
 
   private effect(run: Run, actionKey: string, type: string, payload: Record<string, unknown> = {}) {
@@ -580,18 +629,27 @@ export class Controller {
 
   private block(run: Run, reason: string, rule?: string, details: string[] = []): void {
     const blockedFrom = run.status === 'blocked' ? run.blockedFrom : { status: run.status, stage: run.stage };
-    this.state.saveRun({ ...run, status: 'blocked', feedback: reason, blockedFrom, blockedBy: rule, updatedAt: this.now() });
-    this.event('run.blocked', run, { stepId: run.stage, data: { reason, ...(rule ? { rule } : {}) } });
     // A resumed run can block again: each block has its own comment.
     let key = 'blocked';
     for (let count = 2; this.state.getEffect(run.runId, key); count++) key = 'blocked-' + count;
-    this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + (details.length ? '\n\n' + details.join('\n') : '') + this.unblock(run, reason) });
-    if (lotProfiles.has(run.profile)) this.mailEffect(run, key, (run.story ? run.story.key + ' of ' + run.story.lot : 'The preparation') + ' is blocked', reason);
+    const inLot = lotProfiles.has(run.profile);
+    const by = inLot && isAutonomous(this.cfg.projects.find(({ id }) => id === run.repoId)) ? recoveryOf(run, rule) : undefined;
+    this.state.saveRun({ ...run, status: 'blocked', feedback: reason, blockedFrom, blockedBy: rule, recovery: by && { by, key }, updatedAt: this.now() });
+    this.event('run.blocked', run, { stepId: run.stage, data: { reason, ...(rule ? { rule } : {}), ...(by ? { recovery: by } : {}) } });
+    this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + (details.length ? '\n\n' + details.join('\n') : '') + this.unblock(run, reason, by) });
+    if (inLot && !by) this.mailEffect(run, key, (run.story ? run.story.key + ' of ' + run.story.lot : 'The preparation') + ' is blocked', reason);
     this.log('run_blocked', { runId: run.runId, reason });
   }
 
   /** How to go on after a block, unless its reason says so. */
-  private unblock(run: Run, reason: string): string {
+  private unblock(run: Run, reason: string, recovery: Recovery['by'] | undefined): string {
+    if (recovery === 'user') {
+      return '\n\n**Next**: nothing to do. ' + this.story.speaker('user') + ' decides in a few minutes what to do with the story, or leaves it to you. To decide yourself before that, comment `/neon change <text>`.';
+    }
+    if (recovery) {
+      return '\n\n**Next**: nothing to do. Neon tries again by itself in about a minute, once'
+        + (run.story ? '. To say what to do differently, comment `/neon change <text>` before that.' : ', from the issue as it reads then.');
+    }
     if (!lotProfiles.has(run.profile) || reason.includes('/neon resume')) return '';
     return '\n\n**Next**: ' + (run.story ? 'comment `/neon resume` to try again, from the current code. To say what to do differently, comment `/neon change <text>` first. To drop the story, close #' + run.story.issue + '.'
       : 'edit the issue if the request was not clear, then comment `/neon resume`. To drop it, close this issue.');
@@ -768,6 +826,7 @@ export class Controller {
   private async dispatch(project: Project): Promise<void> {
     this.prepare.dispatch(project);
     await this.story.dispatch(project);
+    this.user.dispatch(project);
     if (this.openPocAttempt()) return;
     const run = this.state.listRuns(['queued', 'waiting_quota']).find((entry) =>
       (!entry.nextAt || entry.nextAt <= this.now()) && !lotProfiles.has(entry.profile) && owns(project, entry),
@@ -902,6 +961,14 @@ export class Controller {
           });
           continue;
         }
+        if (effect.type === 'verdict' && pending && !this.user.awaits(run, effect)) {
+          this.state.tx(() => {
+            this.state.saveEffect({ ...effectInFlight, status: 'done' });
+            this.gate({ gate: 'effect', rule: 'open-matter', verdict: 'refused', reason: String(effect.payload.matter) + ' was settled before the answer was sent.' }, run,
+              { data: { actionKey: effect.actionKey } });
+          });
+          continue;
+        }
         if (effect.type === 'push') {
           const decision = publicationGate(run, permit);
           this.gate(decision, run, { sourceKey: 'publication:' + run.runId + ':' + run.verifiedSha + ':' + decision.verdict });
@@ -985,6 +1052,17 @@ export class Controller {
             done(story.issue);
             this.prepare.effectDone(run, effectInFlight, story.issue);
           });
+        } else if (effect.type === 'follow-up') {
+          const created = await this.gh.getOrCreateIssue(project, this.story.followUpIssue(run), pending && permit, beforeWrite);
+          if (!created) {
+            this.defer(effectInFlight, run);
+            continue;
+          }
+          const base = await lotBase(this.gh, project);
+          this.state.tx(() => {
+            done(created.number);
+            this.story.followedUp(project, run, created, base);
+          });
         } else {
           const result = await this.gh.getOrPostComment(project, run.issueNumber, marker(run, effect.actionKey),
             String(effect.payload.body), pending && permit, beforeWrite);
@@ -992,9 +1070,15 @@ export class Controller {
             this.defer(effectInFlight, run);
             continue;
           }
+          if (effect.payload.closes !== undefined) {
+            await this.gh.updateIssue(project, Number(effect.payload.closes), { closed: effect.payload.closedAs === 'completed' ? 'completed' : 'not_planned' });
+          }
+          this.justSent.add(run.runId);
           this.state.tx(() => {
             done(result.id);
             this.prepare.effectDone(run, effectInFlight, result.id);
+            this.story.effectDone(project, run, effectInFlight, result.id);
+            if (effect.type === 'verdict') this.verdictDone(project, run, effectInFlight, result);
             if (effect.type === 'question') {
               this.state.recordQuestionPublication(run.runId, String(effect.payload.id), result.id, timing(result));
               for (const item of this.state.listInbox('deferred_answer')) {
@@ -1053,6 +1137,10 @@ export class Controller {
       });
       if (failed && ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(effect.type)) {
         this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.', 'effect');
+      } else if (failed && isAutonomous(this.cfg.projects.find(({ id }) => id === run.repoId))) {
+        // What this comment announced or carried out may never happen, and nobody watches the issue.
+        this.mailEffect(run, 'failed-' + effect.actionKey, '#' + run.issueNumber + ' needs you',
+          'GitHub did not take `' + effect.actionKey + '` of run ' + run.runId + '. Neon does not try it again.');
       }
     });
     this.log('effect_reconciliation', { runId: run.runId, action: effect.actionKey, blocked: failed, attempts: effect.attempts });

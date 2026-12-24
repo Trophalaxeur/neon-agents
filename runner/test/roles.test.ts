@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { followsIssue, parseControlConfig, projectSchema, repoContractV2Schema, steeringLot } from '../src/config.js'
 import { parseOutput } from '../src/outputs.js'
-import { checkFiles, intersectPaths, mayWrite, reviewRules, rightsFor } from '../src/policy.js'
+import { checkFiles, intersectPaths, isHumanStop, mayWrite, reviewRules, rewrittenTests, rightsFor } from '../src/policy.js'
 import { buildPrompt, loadRoles, parseRole, resolveRole } from '../src/roles.js'
 import { selectRoute } from '../src/routing.js'
 
@@ -40,14 +40,14 @@ test('effective rights are profile, contract and operator together, minus what N
 
 test('a change is reviewed when it brings what the approved story never announced', () => {
   const small = { size: 'S', introduces: [] as string[] } as const
-  const changed = (...paths: string[]) => paths.map((path) => ({ path, lines: 10 }))
+  const changed = (...paths: string[]) => paths.map((path) => ({ path, lines: 10, removed: 0 }))
   assert.deepEqual(reviewRules(small, changed('src/stats.ts', 'test/stats.test.ts')), [])
   assert.deepEqual(reviewRules(small, changed('package.json', 'package-lock.json')), ['unannounced-dependency'])
   assert.deepEqual(reviewRules({ ...small, introduces: ['dependency'] }, changed('package.json')), [])
   assert.deepEqual(reviewRules(small, changed('deploy/docker-compose.yml')), ['unannounced-service'])
-  assert.deepEqual(reviewRules(small, [{ path: 'src/stats.ts', lines: 401 }]), ['wide-change'])
-  assert.deepEqual(reviewRules({ ...small, size: 'M' }, [{ path: 'src/stats.ts', lines: 401 }]), [])
-  assert.deepEqual(reviewRules(small, [{ path: 'package-lock.json', lines: 9000 }]), [], 'a lock file has no size of its own')
+  assert.deepEqual(reviewRules(small, [{ path: 'src/stats.ts', lines: 401, removed: 0 }]), ['wide-change'])
+  assert.deepEqual(reviewRules({ ...small, size: 'M' }, [{ path: 'src/stats.ts', lines: 401, removed: 0 }]), [])
+  assert.deepEqual(reviewRules(small, [{ path: 'package-lock.json', lines: 9000, removed: 0 }]), [], 'a lock file has no size of its own')
 })
 
 test('the repository contract v2 refuses unsafe paths and duplicate checks', () => {
@@ -66,7 +66,7 @@ test('operator projects take lot defaults and keep steering issues apart from PO
     owner: 'o', name: 'n', id: 1, baseRef: 'main', policySha: 'a'.repeat(40), issueNumbers: [1], actorIds: [17],
     steeringIssues: [{ number: 40, lot: 'lot-pilote' }],
   })
-  assert.deepEqual(project.budgets, { issuesPerLot: 3, issuesPer24h: 10, targetsPerLot: 3, prPerStory: 1, fixCycles: 2 })
+  assert.deepEqual(project.budgets, { issuesPerLot: 3, issuesPer24h: 10, targetsPerLot: 3, prPerStory: 1, fixCycles: 2, lotsPerInstruction: 3, storiesPerInstruction: 9 })
   assert.deepEqual(project.writePaths, ['docs/'])
   const clash = { ...project, steeringIssues: [{ number: 1, lot: 'lot-pilote' }] }
   assert.ok(!projectSchema.safeParse(clash).success)
@@ -74,6 +74,32 @@ test('operator projects take lot defaults and keep steering issues apart from PO
   assert.ok(!projectSchema.safeParse(sameLot).success)
   const borrowed = { ...project, steeringIssues: [{ number: 40, lot: 'lot-41' }] }
   assert.ok(!projectSchema.safeParse(borrowed).success)
+})
+
+test('an autonomous project is driven by lots only, and projects stay supervised unless they say so', () => {
+  const fields = { owner: 'o', name: 'n', id: 1, baseRef: 'main', policySha: 'a'.repeat(40), actorIds: [17] }
+  assert.equal(projectSchema.parse(fields).autonomy, 'supervised')
+  assert.equal(projectSchema.parse({ ...fields, autonomy: 'autonomous' }).autonomy, 'autonomous')
+  assert.ok(!projectSchema.safeParse({ ...fields, autonomy: 'autonomous', issueNumbers: [1] }).success)
+})
+
+test('a story kept for the maintainer is found by its issue, its file or its section', () => {
+  const cites = (stops: string[], ...refs: string[]) => isHumanStop(stops, { refs, issue: 14 })
+  assert.ok(cites(['#14']))
+  assert.ok(cites(['docs/spec.md#payments'], 'docs/spec.md#payments'))
+  assert.ok(cites(['docs/spec.md'], 'docs/spec.md#payments'))
+  // The whole file is cited: the section is in it.
+  assert.ok(cites(['docs/spec.md#payments'], 'docs/spec.md'))
+  assert.ok(!cites(['docs/spec.md#payments'], 'docs/spec.md#statistics', 'src/shelf.ts'))
+  assert.ok(!cites(['#1'], '#2'))
+  assert.ok(!isHumanStop(['#14'], { refs: [], issue: undefined }))
+})
+
+test('an existing test that loses lines must be announced; new tests and added lines are free', () => {
+  const change = (path: string, removed: number) => ({ path, lines: removed + 3, removed })
+  const changes = [change('test/shelf.test.mjs', 2), change('test/new.test.mjs', 0), change('src/shelf.ts', 9), change('tests/test_import.py', 1)]
+  assert.deepEqual(rewrittenTests(changes, 'Import books.'), ['test/shelf.test.mjs', 'tests/test_import.py'])
+  assert.deepEqual(rewrittenTests(changes, 'Change `test/shelf.test.mjs`, the order is new.'), ['tests/test_import.py'])
 })
 
 test('any issue steers its own lot, except beside POC issues where only the named ones do', () => {
@@ -87,16 +113,16 @@ test('any issue steers its own lot, except beside POC issues where only the name
 
 test('built-in roles load with their persona and a project role only adds guidance', () => {
   const roles = loadRoles()
-  assert.deepEqual([...roles.keys()], ['dev', 'planner', 'proportionality', 'qa', 'triage'])
+  assert.deepEqual([...roles.keys()], ['dev', 'planner', 'proportionality', 'qa', 'triage', 'user'])
   assert.equal(roles.get('triage')!.header.persona, 'Monique')
   assert.equal(roles.get('planner')!.header.access, 'read')
 
   const plain = resolveRole(roles, 'planner')
-  assert.equal(plain.version, 'planner@1.1.0')
+  assert.equal(plain.version, 'planner@1.2.0')
   const extended = resolveRole(roles, 'planner', {
     text: '---\nname: planner\nversion: 1.1.0\n---\nKeep every story under one CLI command.\n', policySha: 'b'.repeat(40),
   })
-  assert.equal(extended.version, 'planner@1.1.0+project@1.1.0')
+  assert.equal(extended.version, 'planner@1.2.0+project@1.1.0')
   assert.equal(extended.header.access, 'read')
   assert.throws(() => resolveRole(roles, 'planner', {
     text: '---\nname: planner\nversion: 1.1.0\naccess: write\n---\nWrite.\n', policySha: 'b'.repeat(40),
@@ -108,7 +134,7 @@ test('built-in roles load with their persona and a project role only adds guidan
   assert.match(prompt, /read-only/)
   assert.match(prompt, /Project guidance \(planner 1\.1\.0\)/)
   const brief = JSON.parse(prompt.split('\n').at(-1)!)
-  assert.deepEqual(brief, { role: 'planner', roleVersion: 'planner@1.1.0+project@1.1.0', request: { title: 'Stats' } })
+  assert.deepEqual(brief, { role: 'planner', roleVersion: 'planner@1.2.0+project@1.1.0', request: { title: 'Stats' } })
   assert.throws(() => parseRole('no header', 'x'), /YAML header/)
 })
 

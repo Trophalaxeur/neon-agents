@@ -1,0 +1,20 @@
+id: auto-preparation-blocked
+title: A preparation that fails is tried once more, then goes to the maintainer
+covers: [P12]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Something vague, body: "Do better.\n\nneon-sim: planner-blocked" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: blocked } }
+  mailed: [The preparation is blocked]
+  mainUnchanged: true
+  commented:
+    "1":
+      - "**Next**: nothing to do. Neon tries again by itself in about a minute, once, from the issue as it reads then."
+      - "**Next**: edit the issue if the request was not clear, then comment `/neon resume`."

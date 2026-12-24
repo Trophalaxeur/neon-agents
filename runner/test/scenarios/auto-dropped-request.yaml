@@ -1,0 +1,18 @@
+id: auto-dropped-request
+title: The only story of a request is dropped after its failures; the maintainer gets the reason by mail and nothing reaches the base branch
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Fix the shelf, body: "It crashes.\n\nneon-sim: blocked\nneon-sim: fix" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: closed } }
+  closed: [1]
+  mailed: ["#1 is dropped"]
+  mainUnchanged: true
+  commented: { "1": ["**Ginette** (user) drops US1: #1 is closed."] }

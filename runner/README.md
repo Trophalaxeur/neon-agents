@@ -105,14 +105,16 @@ on attempts and the `lots` table (one manifest per lot version). A version 2 sta
 | `issueNumbers` | `[]` | POC issues (one issue, one documentation PR). A project that lists some only follows these and its `steeringIssues`. |
 | `profiles` | all | Allowed profiles: `prepare-backlog`, `fix`, `story`. |
 | `writePaths` | `["docs/"]` | Operator bound on writes, intersected with the repository contract. |
-| `budgets` | `3 / 10 / 3 / 1 / 2` | `issuesPerLot`, `issuesPer24h`, `targetsPerLot` (created plus updated), `prPerStory`, `fixCycles`. |
+| `autonomy` | `supervised` | `autonomous`: Neon approves, answers, merges and promotes by itself (see "Autonomous projects"). |
+| `budgets` | `3 / 10 / 3 / 1 / 2 / 3 / 9` | `issuesPerLot`, `issuesPer24h`, `targetsPerLot` (created plus updated), `prPerStory`, `fixCycles`; autonomous projects only: `lotsPerInstruction`, `storiesPerInstruction`. |
 
 At the top level, `workerSlots {write, read, check}` (default 1 / 1 / 2) caps concurrent attempts per kind, and
 `allowedModels {codex, claude}` bounds what roles and projects may select. `worker.json` takes the same caps as `slots`.
 
 **Repository contract.** `.neon/config.json` with `schemaVersion: 2`, read at `policySha`: `refs {spec, code}`,
 `stories` (`markdown`, `issues` with a label, or `bmad` with a path), `checks [{name, run, blocking}]`, `writePaths`,
-`fixtures`, `roles` (project roles under `.neon/roles/<name>/ROLE.md`), `calibration` and `models` (route per role).
+`fixtures`, `roles` (project roles under `.neon/roles/<name>/ROLE.md`), `calibration`, `models` (route per role) and
+`humanStops` (stories an autonomous project leaves to the maintainer: `#14`, `docs/spec.md` or `docs/spec.md#payments`).
 An agent never writes `.neon/`, `.github/` or a file a check names (`src/policy.ts`).
 
 **Roles.** Built-in roles live in `roles/<name>/ROLE.md` (YAML header: version, persona, access, output, model default
@@ -195,7 +197,7 @@ on `neon/integration` and the journal commit (`.neon/journal/<lot>/v<N>-us<n>.md
 Neon merges one full pass after GitHub confirmed its comments on the story (result, assumptions): a `/neon change` posted
 in between is still taken. Later, the change needs a new issue.
 
-**Promotion.** `main` only moves by `/neon promote`. The command is recorded, then carried out: when GitHub's answer is
+**Promotion.** `main` only moves by `/neon promote`, or by itself at the end of a lot in an autonomous project. The command is recorded, then carried out: when GitHub's answer is
 lost, the next pass finds the commit on `main` and confirms instead of writing again. The story issues close when their
 commits (`Closes #<n>`) reach `main`.
 
@@ -213,3 +215,40 @@ In simulation, `neon-sim: us2 <directive>` in the steering issue scripts the dev
 `red-once`, `outside`, `leak`, `assume`, `wide`, `oversized`, `shared`, `blocked`; and the quality review: `untested`
 (one concern, corrected), `unconvinced` (never satisfied), `contested` (also too large), `unreviewed` (no usable answer).
 `neon sim merge|close|edit|commit|fault` play the maintainer, other writers and lost answers.
+
+## Autonomous projects
+
+With `"autonomy": "autonomous"`, `/neon start` is the only comment a request needs. The gates, budgets, checks, reviews and
+circuit breakers are the same; what changes is who acts where a supervised project waits. Neon's own decisions are journaled
+under its name (`controller` or `role:user`) and never posted as the maintainer. No state migration.
+
+| Where a supervised project waits | What an autonomous one does |
+|---|---|
+| Lot proposed | Reads its issues again and starts it a minute later; an edited issue makes the next version, which starts too. |
+| `Q<n>`, `D<n>` | The `user` role (Ginette) answers for the person who asked, from the request word for word. A story goes back twice at most, then its open decisions only offer `keep`. |
+| Verified story | Merges it. No calibration, unless `/neon calibration on` asks for one. |
+| Merge conflict | Writes the story again on the new base, once. |
+| Blocked run | Starts it again, once. Then Ginette makes the story smaller, once, or drops it; the rest of the lot goes on. |
+| Lot done | Promotes it and closes the steering issue. |
+| Part of the request left out by the planner | Opens an issue labelled `neon:follow-up` with the request word for word, and starts the next lot there. |
+
+**The maintainer comes first.** Each comment says what Neon does next, and it waits one pass after posting it: a command, an
+edited issue or a closed one in between wins, and Neon's own decision is dropped (rule `open-matter`).
+
+**What still waits for the maintainer**, with a mail:
+- a critical matter, which Ginette leaves with her reason: safety, spending, private data, legal duties, anything irreversible
+  or outside the request;
+- a lot with a story that matches `humanStops`, or beyond `lotsPerInstruction` or `storiesPerInstruction` for one request;
+- a preparation that failed twice, a pull request closed or changed by somebody else, a promotion that is not a fast-forward,
+  a GitHub write refused for good, a spent budget, a tripped circuit breaker;
+- a `- [ ] 👤` item to tick.
+
+Otherwise there is one mail, at the end: the request is done, dropped, or stopped at its limit. After a promotion the maintainer
+had to do, by lot or by commit, Neon goes on with the request.
+
+**Tests nobody reads.** A change that rewrites or deletes lines of an existing test goes back to dev, unless the story or an answer
+about it names that file (rule `existing-tests`). New tests and added lines are free.
+
+An autonomous project is driven by lots only: `issueNumbers` must be empty. In simulation, scenarios set `autonomy` and
+`humanStops` per project, and the steering issue scripts the `user` role (`critical`, `reduce`, `insist`) and the planner
+(`later`: one story now and the rest in a follow-up; `endless`: always something left).

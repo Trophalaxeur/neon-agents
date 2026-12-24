@@ -95,12 +95,14 @@ function storyDirective(value: StoryBrief): string {
 function storyFiles(value: StoryBrief, result?: string): Record<string, string> {
   const name = String(value.story?.key ?? 'US1').toLowerCase();
   const title = String(value.story?.title ?? '');
+  // An earlier lot already has a story of that name, and its tests are not to be touched: these files get their own.
+  const file = (value.feedback ?? []).some((item) => /existing tests/.test(String(item))) ? name + '-' + String(value.story?.issue) : name;
   // The issue number makes the files of two lots differ: a file equal to the base is no change.
   return {
-    ['src/' + name + '.ts']: '// Story #' + String(value.story?.issue) + '\nexport function ' + name + '(): string {\n  return ' + JSON.stringify(result ?? title) + ';\n}\n',
-    ['test/' + name + '.test.mjs']: [
+    ['src/' + file + '.ts']: '// Story #' + String(value.story?.issue) + '\nexport function ' + name + '(): string {\n  return ' + JSON.stringify(result ?? title) + ';\n}\n',
+    ['test/' + file + '.test.mjs']: [
       '// Story #' + String(value.story?.issue),
-      "import assert from 'node:assert/strict';", "import { test } from 'node:test';", 'import { ' + name + " } from '../src/" + name + ".ts';", '',
+      "import assert from 'node:assert/strict';", "import { test } from 'node:test';", 'import { ' + name + " } from '../src/" + file + ".ts';", '',
       "test('" + name + " answers with its title', () => {", '  assert.equal(' + name + '(), ' + JSON.stringify(title) + ');', '});', '',
     ].join('\n'),
   };
@@ -163,6 +165,9 @@ interface RoleBrief {
   answers?: { answer?: unknown }[];
   issues?: { number?: unknown; title?: unknown }[];
   feedback?: unknown;
+  /** What the `user` role is asked, and the request in the maintainer's words. */
+  matter?: { kind?: unknown; options?: { option?: unknown }[] };
+  request?: { body?: unknown };
   /** Set for the review of a change, absent for the review of a plan. */
   candidate?: unknown;
   changes?: unknown[];
@@ -193,6 +198,15 @@ function directives(brief: RoleBrief): Set<string> {
   return new Set([...body.matchAll(/^neon-sim: *([a-z-]+) *$/gm)].map((match) => match[1]!));
 }
 
+/**
+ * One story per lot, and something left for later: once for `later`, always for `endless`. A follow-up issue quotes the
+ * request, and its directive with it.
+ */
+function partOf(brief: RoleBrief): { quoted: boolean; endless: boolean } | undefined {
+  const match = /^(> )?neon-sim: *(later|endless) *$/m.exec(String(brief.steering?.body ?? ''));
+  return match ? { quoted: match[1] !== undefined, endless: match[2] === 'endless' } : undefined;
+}
+
 function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
   if (script.has('flood')) {
     return Array.from({ length: 1000 }, (_, index) => story(index + 1, 'Statistic ' + (index + 1), [], ['docs/spec.md']));
@@ -220,7 +234,19 @@ function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
     const target = stories[Number(key) - 1];
     if (target) target.summary += '\n\nneon-sim: ' + directive;
   }
-  return stories;
+  return partOf(brief) ? stories.slice(0, 1) : stories;
+}
+
+/** The scripted customer: it lets everything through, unless the request says otherwise. */
+function userTurn(brief: RoleBrief): Record<string, unknown> {
+  const script = new Set([...String(brief.request?.body ?? '').matchAll(/^neon-sim: *([a-z-]+) *$/gm)].map((match) => match[1]!));
+  const options = (brief.matter?.options ?? []).map((item) => String(item.option));
+  const says = (answer: string, guidance = '') => ({ answer, guidance, reason: 'The request does not say, and this is the simplest.', critical: 'none' });
+  if (script.has('critical')) return { answer: 'It depends.', guidance: '', reason: 'The statistics would need a paid service.', critical: 'spending' };
+  if (brief.matter?.kind === 'question') return says('No, every year.');
+  if (brief.matter?.kind === 'block') return script.has('reduce') && options.includes('reduce') ? says('reduce', 'Leave out the average.') : says('drop');
+  // `insist` sends the change back as long as it may.
+  return says((script.has('insist') ? options.find((option) => option !== 'keep') : undefined) ?? 'keep');
 }
 
 /** Structured output of a scripted read-only role, or undefined when the brief names no such role. */
@@ -238,7 +264,7 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
     }
     case 'planner':
       if (script.has('planner-blocked')) return { outcome: 'blocked', message: 'The scripted planner cannot plan.', stories: [], justification: '' };
-      return { outcome: 'plan', message: '', stories: plan(value, script), justification: 'One story per statistic, then the command.' };
+      return { outcome: 'plan', message: partOf(value) && (!partOf(value)!.quoted || partOf(value)!.endless) ? 'Show the statistics with shelf stats.' : '', stories: plan(value, script), justification: 'One story per statistic, then the command.' };
     case 'qa': {
       const directive = storyDirective(value as StoryBrief);
       // Not an output of this role: every attempt is refused and the review counts as not run.
@@ -248,6 +274,8 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
       return ['red-once', 'untested', 'unconvinced', 'contested'].includes(directive) && !heard
         ? { verdict: 'concerns', notes: 'No test covers an empty shelf.' } : { verdict: 'pass', notes: '' };
     }
+    case 'user':
+      return userTurn(value);
     case 'proportionality':
       if (value.candidate) {
         const directive = storyDirective(value as StoryBrief);

@@ -1,0 +1,26 @@
+id: auto-critical-question
+title: A critical question waits for the maintainer, with one mail; the answer is enough for Neon to finish alone
+covers: [P4]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: question\nneon-sim: critical\nneon-sim: story" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - check:
+      runs: { "1": { status: waiting_input, question: Q1 } }
+      mailed: [Q1 needs your answer]
+      commented: { "1": ["**Ginette** (user) leaves Q1 to you. It is critical: it spends real money. The statistics would need a paid service.\n\n**Next**: comment `/neon answer Q1 <answer>`."] }
+      mainUnchanged: true
+  - comment: { issue: 1, author: maintainer, body: /neon answer Q1 Only what is free. }
+  - settle: true
+expect:
+  runs: { "1": { status: closed } }
+  lots: { lot-1: { status: done, merged: [US1] } }
+  closed: [1]
+  mainAt: neon/integration
+  mailed: [Q1 needs your answer, "#1 is done"]
+  counters: { issueCreates: 0, pullCreates: 1, promotions: 1, acknowledgements: 2 }
