@@ -71,6 +71,16 @@ export const projectSchema = z.strictObject({
     'A lot named after an issue number belongs to that issue')
   .refine((project) => project.autonomy === 'supervised' || project.issueNumbers.length === 0, 'An autonomous project is driven by lots only: any of its issues may steer one');
 
+/** The private repository where each issue is one instruction: Neon finds or creates the project it is about, and reports there. */
+const frontDeskSchema = z.strictObject({
+  owner: projectSchema.shape.owner,
+  name: projectSchema.shape.name,
+  id: positiveId,
+  actorIds: projectSchema.shape.actorIds,
+  /** Repositories Neon may create in a rolling 24 hours, under the same owner. */
+  projectsPer24h: z.number().int().min(1).max(20).default(3),
+});
+
 // sim and hybrid both talk to the simulated GitHub; they differ by the worker image (scripted or real providers).
 const configSchema = z.strictObject({
   mode: z.enum(['sim', 'hybrid', 'live']).default('live'),
@@ -83,8 +93,9 @@ const configSchema = z.strictObject({
   installationId: positiveId.optional(),
   privateKeyPath: path.optional(),
   pollMs: z.number().int().min(5000).max(300000).default(45000),
-  projects: z.array(projectSchema).min(1).max(5)
-    .refine((projects) => new Set(projects.map((project) => project.id)).size === projects.length, 'Project ids must be unique'),
+  /** Repositories the operator opens to Neon by hand. Those it creates for a request are in its state. */
+  projects: z.array(projectSchema).max(5).default([]),
+  frontDesk: frontDeskSchema.optional(),
   // Model and reasoning effort per provider; used where a role's route leaves them unset; unset here too keeps the provider's default.
   models: z.strictObject({
     codex: z.strictObject({ model: modelLabel.optional(), effort: modelLabel.optional() }).optional(),
@@ -115,6 +126,9 @@ const configSchema = z.strictObject({
   if (config.mode !== 'live' && config.simPath === undefined) {
     context.addIssue({ code: 'custom', message: 'sim and hybrid modes require simPath' });
   }
+  const ids = [...config.projects, ...(config.frontDesk ? [config.frontDesk] : [])].map(({ id }) => id);
+  if (!ids.length) context.addIssue({ code: 'custom', message: 'Neon needs a project or a front desk' });
+  if (new Set(ids).size !== ids.length) context.addIssue({ code: 'custom', message: 'Project ids must be unique' });
   if (config.apps && new Set(config.projects.map(appNameOf)).size !== config.projects.length) {
     context.addIssue({ code: 'custom', message: 'Two projects would have the same address in the test environment' });
   }
@@ -173,6 +187,7 @@ export const repoContractV2Schema = z.strictObject({
   'Check names must be unique');
 
 export type Project = z.infer<typeof projectSchema>;
+export type FrontDesk = z.infer<typeof frontDeskSchema>;
 export type RepoContractV2 = z.infer<typeof repoContractV2Schema>;
 export type Check = z.infer<typeof checkSchema>;
 export type RouteOverride = z.infer<typeof routeOverride>;

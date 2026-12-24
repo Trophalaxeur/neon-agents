@@ -17,6 +17,7 @@ import {
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import { issueDraft, updatedBody } from './lot.js';
 import { PrepareFlow, prepareProfile } from './prepare-flow.js';
+import { projectsOf, repositoriesOf } from './projects.js';
 import { redact } from './redact.js';
 import { loadRoles, type Role } from './roles.js';
 import { frozenMarker, type Attempt, type Effect, type EventInput, type EventType, type InboxItem, type Provider, type Recovery, type Run, type State } from './state.js';
@@ -177,9 +178,11 @@ export class Controller {
     options: ControllerOptions = {},
   ) {
     let saver = options.saver;
+    const lots = cfg.frontDesk !== undefined || projectsOf(cfg, state).some(usesLots);
     const context: FlowContext = {
       cfg, state, gh, worker, work, now, log,
-      roles: options.roles ?? (cfg.projects.some(usesLots) ? loadRoles() : new Map()),
+      project: (repoId) => this.project(repoId),
+      roles: options.roles ?? (lots ? loadRoles() : new Map()),
       apps: options.apps,
       pause: options.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
       checkpointer: () => saver ??= new NodeSqliteSaver(join(dirname(cfg.statePath), 'graphs.sqlite3')),
@@ -198,6 +201,10 @@ export class Controller {
     this.prepare = new PrepareFlow(context);
     this.story = new StoryFlow(context, this.prepare);
     this.user = new UserFlow(context, this.prepare, this.story);
+  }
+
+  private project(repoId: number): Project | undefined {
+    return repositoriesOf(this.cfg, this.state).find(({ id }) => id === repoId);
   }
 
   /** Resolves once the graph threads running in the background have recorded their outcome. */
@@ -241,7 +248,7 @@ export class Controller {
   }
 
   private async step(): Promise<void> {
-    const projects = this.cfg.projects.filter((project) => project.publish);
+    const projects = repositoriesOf(this.cfg, this.state).filter((project) => project.publish);
     this.lastPollAt ??= this.now();
     let readable = true;
     for (const project of this.cfg.projects.filter((item) => !item.publish)) {
@@ -267,7 +274,7 @@ export class Controller {
       if (!control.paused) {
         if (this.now() < this.githubAvailableAt) return;
         for (const project of projects) {
-          if (!await this.githubGuard(() => this.backfill(project))) return;
+          if (!await this.githubGuard(() => this.reach(project, () => this.backfill(project)))) return;
         }
         this.booted = true;
       }
@@ -285,7 +292,8 @@ export class Controller {
     let polled = true;
     this.justSent.clear();
     for (const project of projects) {
-      polled = await this.githubGuard(() => this.poll(project)) && polled;
+      polled = await this.githubGuard(() => this.reach(project, () => this.poll(project))) && polled;
+      if (this.outOfReach(project)) continue;
       await this.githubGuard(() => this.flush(project));
       await this.githubGuard(() => this.approveDeferred(project));
       await this.githubGuard(() => this.checkOpenPulls(project));
@@ -298,7 +306,7 @@ export class Controller {
     if (polled) this.lastPollAt = this.now();
     if (await this.breaker(projects[0]!, control.changedAt)) return;
     for (const project of projects) {
-      if (this.now() >= this.githubAvailableAt) await this.githubGuard(() => this.dispatch(project));
+      if (this.now() >= this.githubAvailableAt && !this.outOfReach(project)) await this.githubGuard(() => this.dispatch(project));
     }
     await this.pollHeartbeat(this.lastPollAt);
   }
@@ -363,6 +371,31 @@ export class Controller {
         : this.now() + minute;
       this.log('github_unavailable', { status: error.status, nextAt: this.githubAvailableAt });
       return false;
+    }
+  }
+
+  /** Projects Neon created that GitHub no longer shows it, with the time of the next try. */
+  private readonly unreachable = new Map<number, number>();
+
+  private outOfReach(project: Project): boolean {
+    return (this.unreachable.get(project.id) ?? 0) > this.now();
+  }
+
+  /** The maintainer may delete a project Neon created, or close it to Neon: it is left aside, and holds none of the others. */
+  private async reach(project: Project, operation: () => Promise<void>): Promise<void> {
+    if (this.outOfReach(project)) return;
+    try {
+      await operation();
+      this.unreachable.delete(project.id);
+    } catch (error) {
+      const gone = error instanceof GitHubTransportError && !(error instanceof GitHubRateLimitError) && [403, 404, 410, 451].includes(error.status ?? 0);
+      if (!gone || project.id === this.cfg.frontDesk?.id || this.cfg.projects.some(({ id }) => id === project.id)) throw error;
+      const known = this.unreachable.has(project.id);
+      this.unreachable.set(project.id, this.now() + 60 * minute);
+      this.log('project_out_of_reach', { repoId: project.id, status: error.status });
+      if (known) return;
+      await this.alert(project.name + ' is out of reach', 'GitHub no longer shows ' + project.owner + '/' + project.name + ' to Neon (HTTP ' + error.status + '). It was deleted, or the Neon App lost its access.\n'
+        + 'Neon goes on with the other projects, and tries this one again every hour.\n', { repoId: project.id });
     }
   }
 
@@ -626,7 +659,7 @@ export class Controller {
 
   /** A mail is a heads-up with a link; decisions stay on GitHub. */
   private mailEffect(run: Run, key: string, subject: string, body: string): void {
-    const project = this.cfg.projects.find((item) => item.id === run.repoId)!;
+    const project = this.project(run.repoId)!;
     const link = 'https://github.com/' + project.owner + '/' + project.name + '/issues/' + run.issueNumber;
     this.effect(run, 'mail-' + key, 'mail', { subject: redact(subject).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 150), body: redact(body).slice(0, 4000) + '\n\n' + link + '\n' });
   }
@@ -637,7 +670,7 @@ export class Controller {
     let key = 'blocked';
     for (let count = 2; this.state.getEffect(run.runId, key); count++) key = 'blocked-' + count;
     const inLot = lotProfiles.has(run.profile);
-    const by = inLot && isAutonomous(this.cfg.projects.find(({ id }) => id === run.repoId)) ? recoveryOf(run, rule) : undefined;
+    const by = inLot && isAutonomous(this.project(run.repoId)) ? recoveryOf(run, rule) : undefined;
     this.state.saveRun({ ...run, status: 'blocked', feedback: reason, blockedFrom, blockedBy: rule, recovery: by && { by, key }, updatedAt: this.now() });
     this.event('run.blocked', run, { stepId: run.stage, data: { reason, ...(rule ? { rule } : {}), ...(by ? { recovery: by } : {}) } });
     this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + (details.length ? '\n\n' + details.join('\n') : '') + this.unblock(run, reason, by) });
@@ -668,8 +701,8 @@ export class Controller {
     const attempt = this.openPocAttempt();
     if (!attempt) return;
     const run = this.state.getRun(attempt.runId)!;
-    const project = this.cfg.projects.find((item) => owns(item, run));
-    if (!project) throw new Error('Active attempt is outside the configured projects');
+    const project = this.project(run.repoId);
+    if (!project || !owns(project, run)) throw new Error('Active attempt is outside the configured projects');
     const response = await this.worker({ op: 'status', runId: run.runId, attemptId: attempt.attemptId });
     if (!response.ok || !('state' in response)) throw new Error('Worker status unavailable');
     if (response.state === 'running') return;
@@ -1145,7 +1178,7 @@ export class Controller {
       });
       if (failed && ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(effect.type)) {
         this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.', 'effect');
-      } else if (failed && isAutonomous(this.cfg.projects.find(({ id }) => id === run.repoId))) {
+      } else if (failed && isAutonomous(this.project(run.repoId))) {
         // What this comment announced or carried out may never happen, and nobody watches the issue.
         this.mailEffect(run, 'failed-' + effect.actionKey, '#' + run.issueNumber + ' needs you',
           'GitHub did not take `' + effect.actionKey + '` of run ' + run.runId + '. Neon does not try it again.');

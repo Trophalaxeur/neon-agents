@@ -101,9 +101,10 @@ test('neon trace and neon admin work from the controller configuration', (t) => 
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
-  const listed = JSON.parse(neon('trace', 'list', '--issue', '42')) as { repo: string; runs: { runId: string }[] };
-  assert.equal(listed.repo, 'neon-sim/shelf');
-  assert.equal(listed.runs[0]?.runId, run.runId);
+  const listed = JSON.parse(neon('trace', 'list', '--issue', '42')) as { repo: string; runs: { runId: string }[] }[];
+  assert.deepEqual(listed.map(({ repo, runs }) => [repo, runs[0]?.runId]), [['neon-sim/shelf', run.runId]]);
+  const unknown = spawnSync(process.execPath, [cli, 'trace', 'list', '--repo', 'pantry', '--config', config], { encoding: 'utf8' });
+  assert.match(unknown.stderr, /Unknown repository pantry\. Neon works in: neon-sim\/shelf/);
   assert.equal((JSON.parse(neon('trace', 'show', run.runId, '--format', 'json')) as { run: { issueNumber: number } }).run.issueNumber, 42);
   const out = join(path, '..', 'run.html');
   neon('trace', 'show', run.runId, '--out', out);
@@ -112,7 +113,7 @@ test('neon trace and neon admin work from the controller configuration', (t) => 
   assert.deepEqual(JSON.parse(neon('trace', 'site', '--out', site)), { runs: 1 });
   const index = readFileSync(join(site, 'index.html'), 'utf8');
   assert.match(index, new RegExp('href="runs/' + run.runId + '.html"'));
-  assert.match(index, /maintainer-id/);
+  assert.match(index, /<td>shelf #42<\/td>.*maintainer-id/);
   assert.match(readFileSync(join(site, 'runs', run.runId + '.html'), 'utf8'), /href="..\/index.html"/);
 
   assert.deepEqual(JSON.parse(neon('admin', 'pause', '--reason', 'maintenance')), { changed: true });

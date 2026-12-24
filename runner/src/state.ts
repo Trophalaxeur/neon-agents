@@ -307,7 +307,7 @@ export function frozenMarker(statePath: string): string {
 }
 
 const eventSchemaVersion = 1
-const schemaVersion = 4
+const schemaVersion = 5
 
 const migration1 = `
   CREATE TABLE repo_cursors (
@@ -549,8 +549,18 @@ const migration4 = `
   ) STRICT;
 `
 
+// Projects Neon created for a request of the front desk, beside those the operator declares.
+const migration5 = `
+  CREATE TABLE projects (
+    repo_id INTEGER PRIMARY KEY REFERENCES repo_cursors,
+    run_id TEXT NOT NULL REFERENCES runs,
+    created_at INTEGER NOT NULL,
+    data TEXT NOT NULL CHECK (json_valid(data) AND json_type(data) = 'object')
+  ) STRICT;
+`
+
 /** Schema migrations in order: entry n brings `user_version` n to n + 1. */
-export const stateMigrations: readonly string[] = [migration1, migration2, migration3, migration4]
+export const stateMigrations: readonly string[] = [migration1, migration2, migration3, migration4, migration5]
 
 export function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -718,6 +728,20 @@ export class State {
     this.db.prepare(`
       UPDATE repo_cursors SET high_watermark = max(high_watermark, ?) WHERE repo_id = ?
     `).run(watermark, repoId)
+  }
+
+  /** Registers a project Neon created, and reads its comments from now on. */
+  addProject(project: { id: number }, runId: string, createdAt: number): void {
+    this.tx(() => {
+      this.initRepo(project.id, createdAt)
+      this.db.prepare('INSERT INTO projects VALUES (?, ?, ?, ?)').run(project.id, runId, createdAt, JSON.stringify(project))
+    })
+  }
+
+  /** The settings of the projects Neon created, oldest first; `projects.ts` validates them. */
+  listProjects(): { runId: string; project: unknown }[] {
+    return this.db.prepare('SELECT run_id, data FROM projects ORDER BY created_at, repo_id').all()
+      .map(row => ({ runId: row.run_id as string, project: JSON.parse(row.data as string) as unknown }))
   }
 
   getInbox(repoId: number, commentId: number): InboxItem | undefined {

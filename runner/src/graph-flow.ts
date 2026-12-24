@@ -30,6 +30,8 @@ const maxPrompt = 120_000;
 
 export interface FlowContext {
   cfg: ControlConfig;
+  /** The project of a run, or the front desk. */
+  project(repoId: number): Project | undefined;
   state: State;
   gh: GitHubPort;
   worker: (request: WorkerRequest) => Promise<WorkerResponse>;
@@ -153,7 +155,7 @@ export abstract class GraphFlow {
 
   /** Whether Neon decides by itself in the project of a run. */
   protected alone(run: Run): boolean {
-    return isAutonomous(this.ctx.cfg.projects.find(({ id }) => id === run.repoId));
+    return isAutonomous(this.ctx.project(run.repoId));
   }
 
   steering(project: Project, issueNumber: number): Project['steeringIssues'][number] | undefined {

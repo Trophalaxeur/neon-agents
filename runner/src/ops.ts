@@ -3,7 +3,8 @@
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { backupState } from './backup.js';
-import { loadControlConfig } from './config.js';
+import { loadControlConfig, type ControlConfig, type Project } from './config.js';
+import { repositoriesOf } from './projects.js';
 import { frozenMarker, State } from './state.js';
 import { alertsFrom } from './alerts.js';
 import { renderRunHtml } from './trace/html.js';
@@ -12,7 +13,7 @@ import { writeSite } from './trace/site.js';
 import { usageDay, usageReport } from './usage.js';
 
 const usage = [
-  'neon trace list --config <file> [--issue <n>]',
+  'neon trace list --config <file> [--repo <name>] [--issue <n>]',
   'neon trace show <run id> --config <file> [--format html|json] [--out <file>]',
   'neon trace site --config <file> --out <dir>',
   'neon admin status --config <file>',
@@ -26,7 +27,7 @@ const usage = [
 function options(argv: string[]) {
   return parseArgs({
     args: argv, allowPositionals: true,
-    options: { config: { type: 'string' }, issue: { type: 'string' }, format: { type: 'string' }, out: { type: 'string' }, reason: { type: 'string' },
+    options: { config: { type: 'string' }, repo: { type: 'string' }, issue: { type: 'string' }, format: { type: 'string' }, out: { type: 'string' }, reason: { type: 'string' },
       keep: { type: 'string' }, day: { type: 'string' }, mail: { type: 'boolean' } },
   });
 }
@@ -35,22 +36,33 @@ function print(value: unknown): void {
   process.stdout.write(JSON.stringify(value, null, 2) + '\n');
 }
 
-function configured(config: string | undefined) {
+function configured(config: string | undefined): ControlConfig {
   if (!config) throw new Error('Missing --config\n' + usage);
-  const cfg = loadControlConfig(config);
-  return { cfg, project: cfg.projects[0]! };
+  return loadControlConfig(config);
+}
+
+const fullName = ({ owner, name }: Project) => owner + '/' + name;
+
+/** The repository named by `--repo`, with or without its owner. */
+function named(repositories: Project[], name: string): Project {
+  const found = repositories.find((project) => project.name === name || fullName(project) === name);
+  if (!found) throw new Error('Unknown repository ' + name + '. Neon works in: ' + repositories.map(fullName).join(', '));
+  return found;
 }
 
 export async function traceCommand(argv: string[]): Promise<void> {
   const [command, ...rest] = argv;
   const { values, positionals } = options(rest);
-  const { cfg, project } = configured(values.config);
+  const cfg = configured(values.config);
   const state = new State(cfg.statePath, { readOnly: true });
   try {
     if (command === 'list') {
       const issue = values.issue === undefined ? undefined : Number(values.issue);
       if (issue !== undefined && (!Number.isSafeInteger(issue) || issue < 1)) throw new Error('--issue must be a positive integer');
-      print({ repo: project.owner + '/' + project.name, ...listTraces(state, project.id, issue) });
+      const repositories = repositoriesOf(cfg, state);
+      if (issue !== undefined && values.repo === undefined && repositories.length > 1) throw new Error('--issue needs --repo: Neon works in several repositories');
+      const wanted = values.repo === undefined ? repositories : [named(repositories, values.repo)];
+      print(wanted.map((project) => ({ repo: fullName(project), ...listTraces(state, project.id, issue) })));
     } else if (command === 'show') {
       const runId = positionals[0];
       if (!runId) throw new Error('Missing run id\n' + usage);
@@ -64,7 +76,7 @@ export async function traceCommand(argv: string[]): Promise<void> {
       if (!values.out) throw new Error('Missing --out\n' + usage);
       const marker = frozenMarker(cfg.statePath);
       const frozen = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : undefined;
-      print(writeSite(state, values.out, { id: project.id, label: project.owner + '/' + project.name }, frozen));
+      print(writeSite(state, values.out, new Map(repositoriesOf(cfg, state).map((project) => [project.id, fullName(project)])), frozen));
     } else {
       throw new Error('Unknown trace command\n' + usage);
     }
@@ -76,7 +88,7 @@ export async function traceCommand(argv: string[]): Promise<void> {
 export async function adminCommand(argv: string[], now: () => number = Date.now): Promise<void> {
   const [command, ...rest] = argv;
   const { values } = options(rest);
-  const { cfg, project } = configured(values.config);
+  const cfg = configured(values.config);
   if (command === 'status') {
     const marker = frozenMarker(cfg.statePath);
     const state = new State(cfg.statePath, { readOnly: true });
@@ -96,7 +108,7 @@ export async function adminCommand(argv: string[], now: () => number = Date.now)
   if (command === 'usage') {
     const state = new State(cfg.statePath, { readOnly: true });
     try {
-      const { subject, body } = usageReport(state, usageDay(now(), values.day), new Map(cfg.projects.map(({ id, name }) => [id, name])));
+      const { subject, body } = usageReport(state, usageDay(now(), values.day), new Map(repositoriesOf(cfg, state).map(({ id, name }) => [id, name])));
       process.stdout.write(subject + '\n\n' + body + '\n');
       if (values.mail) await alertsFrom(cfg.alerts, (event) => process.stderr.write(event + '\n')).mail(subject, body);
     } finally {
@@ -116,12 +128,14 @@ export async function adminCommand(argv: string[], now: () => number = Date.now)
     return;
   }
   const state = new State(cfg.statePath);
+  // The pause holds every project; the journal keeps it in the stream of the first one.
+  const { id } = repositoriesOf(cfg, state)[0]!;
   try {
     if (command === 'pause') {
-      print({ changed: state.setPaused(true, now(), 'operator', reason, project.id) });
+      print({ changed: state.setPaused(true, now(), 'operator', reason, id) });
       return;
     }
-    print(resume(state, cfg.statePath, project.id, reason, now()));
+    print(resume(state, cfg.statePath, id, reason, now()));
   } finally {
     state.close();
   }

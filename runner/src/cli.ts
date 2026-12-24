@@ -13,6 +13,7 @@ import { maxShots, maxVisits } from './look.js';
 import { runProvider } from './providers/index.js';
 import { alertsFrom } from './alerts.js';
 import { adminCommand, traceCommand } from './ops.js';
+import { repositoriesOf } from './projects.js';
 import { simCommand } from './sim/cli.js';
 import { State } from './state.js';
 import { requestWorker, startWorker } from './worker/index.js';
@@ -109,7 +110,7 @@ async function main(): Promise<void> {
       pause: (ms) => pause(ms, undefined, { signal: stop.signal }),
       ...(apps ? { apps: (request) => requestApps(apps.socket, request) } : {}),
     });
-  log('controller_started', { mode: cfg.mode, repos: cfg.projects.map((project) => ({ id: project.id, publish: project.publish })) });
+  log('controller_started', { mode: cfg.mode, repos: repositoriesOf(cfg, state).map((project) => ({ id: project.id, publish: project.publish })) });
   try {
     do {
       try {

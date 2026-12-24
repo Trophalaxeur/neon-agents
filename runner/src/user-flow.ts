@@ -266,7 +266,7 @@ export class UserFlow extends GraphFlow {
   /** The maintainer decides after all. Called in a transaction. */
   private leave(run: Run, matter: Matter, found: Pick<LeftFacts, 'output' | 'failure'>): void {
     const target = run.story && this.story.target(run);
-    const project = this.ctx.cfg.projects.find(({ id }) => id === run.repoId)!;
+    const project = this.ctx.project(run.repoId)!;
     const body = leftBody({
       ...found, speaker: this.speaker('user'), matter, issue: run.story?.issue ?? run.issueNumber,
       ...(target ? { story: { key: target.story.key, title: target.story.title, lot: lotLabel(target.lot), others: target.lot.stories.length - 1 } } : {}),

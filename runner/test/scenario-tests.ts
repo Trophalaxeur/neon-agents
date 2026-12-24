@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { loadScenarios, runScenario } from '../src/sim/scenario.js';
 
-const parts = 8;
+const parts = 14;
 
 export function scenarioTests(part: number): void {
   const directory = join(fileURLToPath(new URL('../../', import.meta.url)), 'test', 'scenarios');

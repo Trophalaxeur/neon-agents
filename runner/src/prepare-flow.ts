@@ -74,7 +74,7 @@ export class PrepareFlow extends GraphFlow {
 
   /** Whether Neon approves a lot by itself; undefined in a supervised project. */
   private unattended(run: Run, lot: Lot): GateDecision | undefined {
-    const project = this.ctx.cfg.projects.find(({ id }) => id === run.repoId);
+    const project = this.ctx.project(run.repoId);
     if (!project || !isAutonomous(project)) return undefined;
     const lots = [...this.lotsOf(run.repoId, this.instruction(run)).values()];
     return unattendedGate({
