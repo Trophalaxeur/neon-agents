@@ -26,6 +26,8 @@ export type ProviderUsage = {
   outputTokens?: number;
   reasoningOutputTokens?: number;
   totalTokens?: number;
+  /** The longest quota window of the subscription after the turn, shared with every other use of the account. */
+  quota?: { usedPercent: number; windowMinutes?: number; resetsAt?: number };
 };
 
 /** An assumption the agent made where the task did not settle the choice. */

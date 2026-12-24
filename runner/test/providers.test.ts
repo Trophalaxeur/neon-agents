@@ -65,7 +65,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       complete('completed', null);
     }
   }
-  if (method === 'account/rateLimits/read') reply({ rateLimits: { primary: { usedPercent: 100, resetsAt: 1900000000 } } });
+  if (method === 'account/rateLimits/read') reply({ rateLimits: {
+    primary: { usedPercent: 100, resetsAt: 1900000000, windowDurationMins: 300 }, secondary: { usedPercent: 12, resetsAt: 1900500000, windowDurationMins: 10080 } } });
 });
 `;
 
@@ -152,6 +153,7 @@ test('Codex applies the routed model and effort and reports the thread usage', a
   assert.deepEqual(routed.usage, {
     model: 'gpt-routed', effort: 'high', scope: 'thread', inputTokens: 1200, cachedInputTokens: 800,
     outputTokens: 90, reasoningOutputTokens: 40, totalTokens: 1290,
+    quota: { usedPercent: 12, windowMinutes: 10080, resetsAt: 1900500000000 },
   });
   const defaults = await runProvider({ provider: 'codex', cwd, prompt: 'Update the status.' });
   assert.deepEqual(JSON.parse(await readFile(join(cwd, 'turn-route'), 'utf8')), {});

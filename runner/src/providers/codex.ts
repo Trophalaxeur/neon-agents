@@ -42,15 +42,17 @@ function failedCodexTurn(info: unknown): ProviderResult {
   return { outcome: 'blocked', message: 'Codex turn failed. Check native login, sandbox and provider configuration.' };
 }
 
-function codexResetAt(result: JsonObject): number | undefined {
+type QuotaWindow = NonNullable<ProviderUsage['quota']>;
+
+function codexWindows(result: JsonObject): QuotaWindow[] {
   const snapshot = object(object(result.rateLimitsByLimitId)?.codex) ?? object(result.rateLimits);
-  const resets: number[] = [];
-  for (const key of ['primary', 'secondary']) {
+  return ['primary', 'secondary'].flatMap((key) => {
     const window = object(snapshot?.[key]);
-    const reset = timestampMs(window?.resetsAt);
-    if (typeof window?.usedPercent === 'number' && window.usedPercent >= 100 && reset !== undefined) resets.push(reset);
-  }
-  return resets.length ? Math.max(...resets) : undefined;
+    const usedPercent = count(window?.usedPercent);
+    if (usedPercent === undefined) return [];
+    const [windowMinutes, resetsAt] = [count(window?.windowDurationMins), timestampMs(window?.resetsAt)];
+    return [{ usedPercent, ...(windowMinutes === undefined ? {} : { windowMinutes }), ...(resetsAt === undefined ? {} : { resetsAt }) }];
+  });
 }
 
 // App Server uses newline-delimited JSON-RPC messages without a jsonrpc field.
@@ -160,15 +162,16 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
   }
 }
 
-async function quotaResetAt(client: AppServer): Promise<number | undefined> {
+/** Told after the turn, for the record only: an account that does not answer changes nothing to the result. */
+async function quotaWindows(client: AppServer): Promise<QuotaWindow[]> {
   const deadline = new AbortController();
   try {
     return await Promise.race([
-      client.request('account/rateLimits/read', {}).then(codexResetAt),
-      delay(3000, undefined, { signal: deadline.signal, ref: false }),
+      client.request('account/rateLimits/read', {}).then(codexWindows),
+      delay(3000, [], { signal: deadline.signal, ref: false }),
     ]);
   } catch {
-    return undefined;
+    return [];
   } finally {
     deadline.abort();
   }
@@ -208,10 +211,12 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
     usage.model = label(request.model ?? reply.model);
     usage.effort = label(request.effort ?? reply.reasoningEffort);
     result = await codexTurn(client, sessionId, request, policy, usage);
+    const windows = await quotaWindows(client);
+    usage.quota = windows.sort((a, b) => (b.windowMinutes ?? 0) - (a.windowMinutes ?? 0))[0];
     if (result.outcome === 'quota') {
       // The confirmed terminal event establishes quota. The snapshot only supplies an optional expiry.
-      const resetAt = await quotaResetAt(client);
-      if (resetAt !== undefined) result.resetAt = resetAt;
+      const resets = windows.flatMap(({ usedPercent, resetsAt }) => usedPercent >= 100 && resetsAt !== undefined ? [resetsAt] : []);
+      if (resets.length) result.resetAt = Math.max(...resets);
     }
   } catch (error) {
     result = failureResult(error);

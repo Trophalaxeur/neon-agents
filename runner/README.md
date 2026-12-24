@@ -83,12 +83,14 @@ All operator commands take `--config /etc/neon/config.json` and run as `neon-con
 | `neon admin resume --reason <text>` | Lifts the pause and a freeze, after journaling the resume. |
 | `neon admin alert --reason <text>` | Kuma `down` and a mail; used by the `OnFailure=` unit. |
 | `neon admin backup --out <dir> [--keep <n>]` | Checked copy of the state beside the running controller, one file each; keeps the latest `n` (48). |
+| `neon admin usage [--day <YYYY-MM-DD>] [--mail]` | What the agents used that day (yesterday by default, in the time zone of `TZ`): tokens by request and by agent, share of the Codex quota, the last seven days. `--mail` sends it too. |
 
 A failed state write freezes the controller: it writes `<statePath>.frozen`, pushes Kuma `down`, mails
 once, and starts nothing until `neon admin resume`. More than three runs blocked since the last resume
 trip the circuit breaker, which pauses Neon. `alerts.kumaPushUrl` and `alerts.mail {from, to}` in
 `config.json` enable the alerts; `models.codex {model, effort}` and `models.claude {model}` set the
-provider defaults (Codex 0.179.0 accepts both on `turn/start` and reports `thread/tokenUsage/updated`).
+provider defaults (Codex 0.179.0 accepts both on `turn/start` and reports `thread/tokenUsage/updated`). After each turn the
+adapter also reads the quota windows of the subscription and records the longest one with the usage.
 
 ## Lot preparation (M2)
 

@@ -9,6 +9,7 @@ import { alertsFrom } from './alerts.js';
 import { renderRunHtml } from './trace/html.js';
 import { listTraces, traceRun } from './trace/projection.js';
 import { writeSite } from './trace/site.js';
+import { usageDay, usageReport } from './usage.js';
 
 const usage = [
   'neon trace list --config <file> [--issue <n>]',
@@ -19,13 +20,14 @@ const usage = [
   'neon admin resume --config <file> --reason <text>',
   'neon admin alert --config <file> --reason <text>',
   'neon admin backup --config <file> --out <dir> [--keep <n>]',
+  'neon admin usage --config <file> [--day <YYYY-MM-DD>] [--mail]',
 ].join('\n');
 
 function options(argv: string[]) {
   return parseArgs({
     args: argv, allowPositionals: true,
     options: { config: { type: 'string' }, issue: { type: 'string' }, format: { type: 'string' }, out: { type: 'string' }, reason: { type: 'string' },
-      keep: { type: 'string' } },
+      keep: { type: 'string' }, day: { type: 'string' }, mail: { type: 'boolean' } },
   });
 }
 
@@ -89,6 +91,17 @@ export async function adminCommand(argv: string[], now: () => number = Date.now)
     const keep = Number(values.keep ?? 48);
     if (!values.out || !Number.isSafeInteger(keep) || keep < 1) throw new Error('backup needs --out, and --keep must be a positive integer\n' + usage);
     print(await backupState(cfg.statePath, values.out, keep, now()));
+    return;
+  }
+  if (command === 'usage') {
+    const state = new State(cfg.statePath, { readOnly: true });
+    try {
+      const { subject, body } = usageReport(state, usageDay(now(), values.day), new Map(cfg.projects.map(({ id, name }) => [id, name])));
+      process.stdout.write(subject + '\n\n' + body + '\n');
+      if (values.mail) await alertsFrom(cfg.alerts, (event) => process.stderr.write(event + '\n')).mail(subject, body);
+    } finally {
+      state.close();
+    }
     return;
   }
   if (command !== 'pause' && command !== 'resume' && command !== 'alert') throw new Error('Unknown admin command\n' + usage);

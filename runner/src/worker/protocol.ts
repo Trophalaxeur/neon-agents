@@ -18,6 +18,7 @@ export const usageSchema = z.strictObject({
   outputTokens: tokens.optional(),
   reasoningOutputTokens: tokens.optional(),
   totalTokens: tokens.optional(),
+  quota: z.strictObject({ usedPercent: tokens, windowMinutes: tokens.optional(), resetsAt: tokens.optional() }).optional(),
 });
 
 /** One command line, read by the controller from the contract at the approved policy commit. */
