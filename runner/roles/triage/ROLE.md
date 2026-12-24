@@ -1,6 +1,6 @@
 ---
 name: triage
-version: 1.1.0
+version: 1.1.1
 persona: Monique
 summary: Qualifies a request on a steering issue and routes it.
 access: read

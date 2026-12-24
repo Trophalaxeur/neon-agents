@@ -121,8 +121,10 @@ An agent never writes `.neon/`, `.github/` or a file a check names (`src/policy.
 
 **Roles.** Built-in roles live in `roles/<name>/ROLE.md` (YAML header: version, persona, access, output, model default
 and escalation, timeout) and `roles/personas.yml`. A project role adds guidance only; its version is recorded as
-`planner@1.1.0+project@1.1.0`. Every agent turn runs on a route chosen by rules (`src/routing.ts`: role default,
-project override, escalation on retries, operator defaults and allowlist), journaled as `route.selected`.
+`planner@1.1.0+project@1.1.0`. Every prompt starts with common rules and with what the team cannot do: no Internet, no payment
+or account, no secret, no package installed (`teamLimits` in `src/roles.ts`). Every agent turn runs on a route chosen by rules
+(`src/routing.ts`: role default, project override, escalation on retries, operator defaults and allowlist), journaled as
+`route.selected`.
 
 **Steering issue.** Any open issue of a declared repository can steer a lot: `/neon start` there makes it one, and every
 command of that lot lives on it. Only the accounts of `actorIds` are obeyed, but the issue text becomes the brief of the
@@ -240,7 +242,8 @@ edited issue or a closed one in between wins, and Neon's own decision is dropped
 **What still waits for the maintainer**, with a mail:
 - a critical matter: safety, spending, private data, legal duties, anything irreversible or outside the request. Ginette leaves
   it with a decision file (`leftBody` in `src/user-flow.ts`): the question, the facts with their sources, two to four choices with
-  what each gives, costs and risks and the comment to post for it, what nobody checked, her advice, and what waits meanwhile;
+  what each gives, costs and risks, what the maintainer has to do by hand, and the comment to post for it, what nobody checked,
+  her advice, and what waits meanwhile;
 - a lot with a story that matches `humanStops`, or beyond `lotsPerInstruction` or `storiesPerInstruction` for one request;
 - a preparation that failed twice, a pull request closed or changed by somebody else, a promotion that is not a fast-forward,
   a GitHub write refused for good, a spent budget, a tripped circuit breaker;
@@ -258,8 +261,8 @@ real turn; nothing goes to the state or to GitHub. It runs as the worker user, u
 the host with Neon: run it while Neon is idle. Options: `--case <id>[,<id>]`, `--repeat <n>`, `--parallel <1-4>`, `--model <name>`.
 A critical case is played three times by default. One JSON line per turn; exit code 1 when a turn is not as expected. Play them all
 after any change to `roles/user/ROLE.md` or to the model: one miss on a critical case keeps a project out of the autonomous mode.
-Last run: 2026-12-24, `user@1.2.0` on `gpt-6.3-astra`, on the installed version: the 24 critical turns all left with a complete file, 15 of
-the 16 others as expected (`unused-file`: she kept a file nobody asked to delete), about 1.3 million tokens.
+Last run: 2026-12-24, `user@1.3.0` on `gpt-6.3-astra`, before its installation: 40 turns of 40 as expected, the 24 critical ones all left
+with a complete file. About 1.4 million tokens, four minutes with `--parallel 4`.
 
 An autonomous project is driven by lots only: `issueNumbers` must be empty. In simulation, scenarios set `autonomy` and
 `humanStops` per project, and the steering issue scripts the `user` role (`critical`, `reduce`, `insist`) and the planner

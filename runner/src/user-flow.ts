@@ -106,7 +106,8 @@ export function leftBody({ speaker, matter, output, failure, issue, story, pull 
     ...(dossier?.unknowns.length ? ['', '### Not known yet', '', ...dossier.unknowns.map((item) => '- ' + line(item, 1000))] : []),
     ...(dossier?.advice ? ['', '### Advice of ' + speaker, '', block(dossier.advice, 3000)] : []),
     '', '**Meanwhile**: ' + waits, '',
-    '**Next**: ' + (output ? 'choose above, or say it your own way with ' + own + '.' : nextStep(matter, issue)),
+    '**Next**: ' + (output ? 'choose above, or say it your own way with ' + own + '.' : nextStep(matter, issue))
+      + (story ? '' : ' To give the request up, close #' + issue + '.'),
   ].join('\n');
 }
 

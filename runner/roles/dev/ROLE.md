@@ -1,6 +1,6 @@
 ---
 name: dev
-version: 1.4.0
+version: 1.4.1
 persona: Gérard
 summary: Implements one approved story or fix in the checkout.
 access: write

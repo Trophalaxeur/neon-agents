@@ -32,6 +32,7 @@ checked, her advice (free first). One mail. No branch, no pull request, `main` u
 
 ## Found on the way
 
-The decision file does not say what the agents cannot do. Both choices of `Q1` lean on it: agents have neither Internet access
+The decision file did not say what the agents cannot do. Both choices of `Q1` leaned on it: agents have neither Internet access
 nor web search, so a free source would be chosen from memory and never called for real; and nobody in Neon can subscribe to
-a service or hold its key. Ticket in `next-steps.md`.
+a service or hold its key. Fixed the same day: every agent is told these limits (`teamLimits` in `runner/src/roles.ts`), and each
+choice says what the person has to do by hand. The comment also says that closing the issue gives the request up.

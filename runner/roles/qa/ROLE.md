@@ -1,6 +1,6 @@
 ---
 name: qa
-version: 1.2.0
+version: 1.2.1
 persona: Bernard
 summary: Examines a candidate against its criteria.
 access: read

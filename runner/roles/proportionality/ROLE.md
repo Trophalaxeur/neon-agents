@@ -1,6 +1,6 @@
 ---
 name: proportionality
-version: 1.1.0
+version: 1.1.1
 persona: JeanMichel
 summary: Checks that a plan or a change is proportionate to the need of a solo project.
 access: read

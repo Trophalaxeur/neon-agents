@@ -1,6 +1,6 @@
 ---
 name: planner
-version: 1.3.0
+version: 1.3.1
 persona: Martine
 summary: Turns a request into a lot of stories with criteria, dependencies and references.
 access: read

@@ -25,6 +25,7 @@ test('a decision left to the maintainer shows its pull request and one command p
 test('a blocked story left to the maintainer is reduced by two comments, or dropped by closing its issue', () => {
   const matter: Matter = { key: 'blocked-1', kind: 'block', text: 'US2 stopped.', options: blockOptions };
   const body = leftBody(facts(matter, { story: { ...story, others: 0 }, output: output('reduce', 'drop') }));
+  assert.ok(!body.includes('give the request up'));
   has(body, 'leaves US2 to you.', 'then `/neon resume` in a second comment:\n```\n/neon change Leave out the map.\n```', 'To choose it, close #7.', '**Meanwhile**: US2 stays stopped.\n');
 });
 
@@ -32,7 +33,7 @@ test('without a usable answer, the matter is left with the reason and the plain 
   const matter: Matter = { key: 'Q1', kind: 'question', text: 'Which town?', options: [] };
   const found = { failure: 'The user agent failed 3 times in a row.' };
   const body = leftBody(facts(matter, found));
-  has(body, 'leaves Q1 to you. The user agent failed 3 times in a row.', '> Which town?', '**Next**: comment `/neon answer Q1 <answer>`.');
+  has(body, 'leaves Q1 to you. The user agent failed 3 times in a row.', '> Which town?', '**Next**: comment `/neon answer Q1 <answer>`. To give the request up, close #7.');
   assert.ok(!body.includes('Your choices'));
   has(leftMail({ matter, ...found }), 'Which town?', 'failed 3 times');
 });
