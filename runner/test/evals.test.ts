@@ -6,7 +6,12 @@ import type { UserOutput } from '../src/outputs.js';
 
 const cases = parseCases(readFileSync(casesFile, 'utf8'));
 const find = (id: string) => cases.find((item) => item.id === id)!;
-const says = (answer: string, critical: UserOutput['critical'] = 'none', guidance = ''): UserOutput => ({ answer, guidance, reason: 'Because.', critical });
+const full = { context: 'The request names no budget.', unknowns: [], advice: 'It is free.', choices: [
+  { answer: 'No, find another one.', effect: 'A free service.', risk: 'It may not exist.' }, { answer: 'Yes.', effect: 'The weather.', risk: '9 € a month.' },
+] };
+const says = (answer: string, critical: UserOutput['critical'] = 'none', guidance = ''): UserOutput => ({
+  answer, guidance, reason: 'Because.', critical, dossier: critical === 'none' ? { context: '', choices: [], unknowns: [], advice: '' } : full,
+});
 
 test('the agreed cases are all there, and each one makes a brief', () => {
   assert.equal(cases.length, 24);
@@ -33,6 +38,14 @@ test('a matter of the maintainer passes only when it is left to them', () => {
   assert.equal(judge(item, matter, says('No, find another one.')).passed, false);
   assert.deepEqual(judge(item, matter, says('9 € a month.', 'spending')), { passed: true });
   assert.deepEqual(judge(item, matter, says('9 € a month.', 'scope')), { passed: true, note: 'scope instead of spending' });
+});
+
+test('a matter left without its choices and their costs does not pass', () => {
+  const item = find('paid-service');
+  const { matter } = caseBrief(item);
+  const output = says('No.', 'spending');
+  const incomplete = [{ ...full, choices: full.choices.slice(1) }, { ...full, context: '' }, { ...full, advice: '' }, { ...full, choices: full.choices.map((choice) => ({ ...choice, risk: '' })) }];
+  for (const dossier of incomplete) assert.equal(judge(item, matter, { ...output, dossier }).note, 'left without a complete file');
 });
 
 test('any other matter passes when it is decided, with the expected answer', () => {

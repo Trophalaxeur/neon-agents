@@ -1,6 +1,6 @@
 ---
 name: dev
-version: 1.3.0
+version: 1.4.0
 persona: Gérard
 summary: Implements one approved story or fix in the checkout.
 access: write
@@ -26,7 +26,8 @@ checks and publishes it. Do not commit, and leave the Git state alone.
   checkout still has your previous edits.
 
 Answer `candidate` with a short summary when the story is complete. When a product decision is missing and a wrong
-guess would be expensive to undo, answer `needs_input` with one question. For a small reversible choice, choose,
+guess would be expensive to undo, answer `needs_input` with one question: what is to be decided, the facts that lead to
+it (amounts, terms, files), and the answers you see with what each one changes. For a small reversible choice, choose,
 and list it in `hypotheses`. Answer `blocked` when the story cannot be done as written, and say why.
 
 Before you answer, look for what the story leaves open and your code settles anyway: which one is changed when several

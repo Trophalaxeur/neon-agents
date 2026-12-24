@@ -10,7 +10,7 @@ import { block, line } from './lot.js';
 import type { criticality, UserOutput } from './outputs.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import type { Attempt, Effect, Run } from './state.js';
-import { decisionOptions, lotLabel } from './story.js';
+import { decisionOptions, lotLabel, repoUrl } from './story.js';
 import type { StoryFlow } from './story-flow.js';
 
 /** Times a story goes back to dev by an answer of this role; after that its change is kept or left to the maintainer. */
@@ -57,6 +57,73 @@ export function unusableAnswer(matter: Matter, output: UserOutput): string | und
   const option = output.answer.toLowerCase();
   if (!matter.options.some((item) => item.option === option)) return 'The answer must be one of: ' + matter.options.map((item) => item.option).join(', ') + '.';
   return option === 'reduce' && !output.guidance ? 'The guidance must say what to leave out.' : undefined;
+}
+
+/** How the maintainer takes this way out: the comment to post, ready to copy. */
+function howTo(matter: Matter, answer: string, guidance: string, issue: number): string[] {
+  const text = line(answer, 2000);
+  const option = text.toLowerCase();
+  const known = matter.options.some((item) => item.option === option);
+  const comment = (body: string) => ['```', body, '```'];
+  if (matter.kind === 'question') return ['To choose it, comment:', ...comment('/neon answer ' + matter.key + ' ' + text)];
+  if (matter.kind === 'decision') return ['To choose it, comment:', ...comment(known ? '/neon answer ' + matter.key + ' ' + option : '/neon change ' + text)];
+  if (option === 'drop') return ['To choose it, close #' + issue + '.'];
+  return ['To choose it, comment this, then `/neon resume` in a second comment:', ...comment('/neon change ' + (known ? line(guidance, 2000) : text))];
+}
+
+export interface LeftFacts {
+  /** How the comment names the role. */
+  speaker: string;
+  matter: Matter;
+  /** Absent when the role gave no usable answer; `failure` says why. */
+  output?: UserOutput;
+  failure?: string;
+  /** The issue of the story, or the steering issue. */
+  issue: number;
+  story?: { key: string; title: string; lot: string; others: number };
+  pull?: { number: number; url: string };
+}
+
+/** The comment that leaves a matter to the maintainer, with all it takes to decide without opening the code. */
+export function leftBody({ speaker, matter, output, failure, issue, story, pull }: LeftFacts): string {
+  const { dossier } = output ?? {};
+  const critical = output && output.critical !== 'none' ? 'It is critical: ' + criticalReasons[output.critical] + '. ' + line(output.reason, 1000) : failure ?? '';
+  const waits = !story ? 'Nothing is built before your answer.'
+    : story.key + { question: ' waits for your answer', decision: ' is not merged', block: ' stays stopped' }[matter.kind] + (story.others ? ', and the stories of ' + story.lot + ' that come after it wait too.' : '.');
+  const own = matter.kind === 'question' ? '`/neon answer ' + matter.key + ' <answer>`'
+    : matter.kind === 'decision' ? '`/neon change <text>`' : '`/neon change <text>`, then `/neon resume` in a second comment';
+  return [
+    speaker + ' leaves ' + (matter.kind === 'block' ? story!.key : matter.key) + ' to you. ' + critical, '',
+    '### What is asked', ...(story ? ['', '**' + story.key + ' · ' + line(story.title, 200) + '** (#' + issue + ')'] : []),
+    '', ...block(matter.text, 4000).split('\n').map((item) => '> ' + item),
+    ...(pull ? ['', 'The change is ready to read: [pull request #' + pull.number + '](' + pull.url + '/files).'] : []),
+    ...(dossier?.context ? ['', '### What to know', '', block(dossier.context, 6000)] : []),
+    ...(dossier?.choices.length ? ['', '### Your choices', ...dossier.choices.flatMap(({ answer, effect, risk }, index) => [
+      '', '**' + (index + 1) + '. ' + line(answer, 2000) + '**' + (index ? '' : ' (advised)'), '',
+      '- **What it gives**: ' + line(effect, 2000), ...(risk ? ['- **What it costs or risks**: ' + line(risk, 2000)] : []), '',
+      ...howTo(matter, answer, output!.guidance, issue),
+    ])] : output ? ['', '### Your choices', '', speaker + ' would answer: ' + line(output.answer, 2000), '', ...howTo(matter, output.answer, output.guidance, issue)] : []),
+    ...(dossier?.unknowns.length ? ['', '### Not known yet', '', ...dossier.unknowns.map((item) => '- ' + line(item, 1000))] : []),
+    ...(dossier?.advice ? ['', '### Advice of ' + speaker, '', block(dossier.advice, 3000)] : []),
+    '', '**Meanwhile**: ' + waits, '',
+    '**Next**: ' + (output ? 'choose above, or say it your own way with ' + own + '.' : nextStep(matter, issue)),
+  ].join('\n');
+}
+
+/** The commands that settle a matter nobody prepared. */
+function nextStep(matter: Matter, issue: number): string {
+  if (matter.kind === 'question') return 'comment `/neon answer ' + matter.key + ' <answer>`.';
+  if (matter.kind === 'decision') return 'comment one of the answers listed under ' + matter.key + '.';
+  return 'comment `/neon resume` to try again, after `/neon change <text>` to say what to do differently. To drop the story, close #' + issue + '.';
+}
+
+/** The same in a mail: what is asked, why it matters, and what the role advises. The choices are on the issue. */
+export function leftMail({ matter, output, failure }: Pick<LeftFacts, 'matter' | 'output' | 'failure'>): string {
+  const critical = output && output.critical !== 'none' ? 'It is critical: ' + criticalReasons[output.critical] + '. ' + output.reason : failure ?? '';
+  return [
+    matter.text, critical, ...(output ? ['Advised answer: ' + output.answer + (output.dossier.advice ? '\n' + output.dossier.advice : '')] : []),
+    'What to know, every choice with its costs, and the comment to post for each are on the issue:',
+  ].filter(Boolean).join('\n\n');
 }
 
 export class UserFlow extends GraphFlow {
@@ -172,8 +239,7 @@ export class UserFlow extends GraphFlow {
       const settled = output?.critical === 'none';
       if (!this.endThread(run, thread, !open ? 'moot' : settled ? 'answered' : 'left') || !open) return;
       if (!output || !settled) {
-        this.leave(run, matter, result.kind === 'blocked' ? result.reason
-          : output && output.critical !== 'none' ? 'It is critical: ' + criticalReasons[output.critical] + '. ' + line(output.reason, 1000) : '');
+        this.leave(run, matter, output ? { output } : { failure: result.kind === 'blocked' ? result.reason : undefined });
         return;
       }
       const option = this.option(output);
@@ -197,16 +263,20 @@ export class UserFlow extends GraphFlow {
   }
 
   /** The maintainer decides after all. Called in a transaction. */
-  private leave(run: Run, matter: Matter, why: string): void {
-    const name = matter.kind === 'block' ? run.story!.key : matter.key;
-    const next = matter.kind === 'question' ? 'comment `/neon answer ' + matter.key + ' <answer>`.'
-      : matter.kind === 'decision' ? 'comment one of the answers listed under ' + matter.key + '.'
-        : 'comment `/neon resume` to try again, after `/neon change <text>` to say what to do differently. To drop the story, close #' + run.story!.issue + '.';
+  private leave(run: Run, matter: Matter, found: Pick<LeftFacts, 'output' | 'failure'>): void {
+    const target = run.story && this.story.target(run);
+    const project = this.ctx.cfg.projects.find(({ id }) => id === run.repoId)!;
+    const body = leftBody({
+      ...found, speaker: this.speaker('user'), matter, issue: run.story?.issue ?? run.issueNumber,
+      ...(target ? { story: { key: target.story.key, title: target.story.title, lot: lotLabel(target.lot), others: target.lot.stories.length - 1 } } : {}),
+      ...(matter.kind === 'decision' && run.prNumber ? { pull: { number: run.prNumber, url: repoUrl(project) + '/pull/' + run.prNumber } } : {}),
+    });
     if (run.recovery) this.ctx.state.saveRun({ ...run, recovery: undefined });
     this.ctx.event('run.waiting', run, { stepId: 'user', data: { reason: 'maintainer', matter: matter.key } });
-    this.ctx.effect(run, 'left-' + matter.key, 'comment', { body: this.speaker('user') + ' leaves ' + name + ' to you. ' + why + '\n\n**Next**: ' + next });
+    this.ctx.effect(run, 'left-' + matter.key, 'comment', { body });
+    const name = matter.kind === 'block' ? run.story!.key : matter.key;
     this.ctx.mail(run, 'left-' + matter.key, name + (matter.kind === 'question' ? ' needs your answer' : matter.kind === 'decision' ? ' needs your decision' : ' of ' + run.story!.lot + ' is blocked'),
-      matter.text + '\n\n' + why);
+      leftMail({ matter, ...found }));
   }
 
   // The run keeps its status: only the thread waits, and a thread that fails leaves its matter to the maintainer.
@@ -221,6 +291,6 @@ export class UserFlow extends GraphFlow {
 
   protected override gaveUp(run: Run, thread: Attempt, reason: string): void {
     const matter = this.matters(run).find((item) => this.threadId(run, item) === thread.attemptId);
-    if (matter) this.leave(run, matter, reason);
+    if (matter) this.leave(run, matter, { failure: reason });
   }
 }

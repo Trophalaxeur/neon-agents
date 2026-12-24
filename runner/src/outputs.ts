@@ -10,7 +10,7 @@ export const triageOutput = z.strictObject({
   route: z.enum(['prepare-backlog', 'fix', 'story', 'needs_input']),
   reason: text(1000).min(1),
   refs: z.array(ref).max(30),
-  question: text(1000),
+  question: text(2000),
 }).refine((value) => (value.route === 'needs_input') === (value.question.length > 0),
   'A question goes with needs_input, and only with it');
 
@@ -49,12 +49,22 @@ export const qaOutput = z.strictObject({
 /** Why a choice belongs to the maintainer; `none` lets the `user` role make it. */
 export const criticality = ['none', 'safety', 'spending', 'private-data', 'legal', 'irreversible', 'scope'] as const;
 
+/** What the maintainer reads to decide by themselves; its fields are empty when the role settles the matter. */
+const dossier = z.strictObject({
+  context: text(6000),
+  /** The ways out, the advised one first. `answer` is a full answer, or one of the options of the matter. */
+  choices: z.array(z.strictObject({ answer: text(2000).min(1), effect: text(2000).min(1), risk: text(2000) })).max(6),
+  unknowns: z.array(text(1000).min(1)).max(12),
+  advice: text(3000),
+});
+
 export const userOutput = z.strictObject({
   answer: text(2000).min(1),
   /** What to leave out, for the option `reduce`. */
   guidance: text(2000),
   reason: text(1000).min(1),
   critical: z.enum(criticality),
+  dossier,
 });
 
 export type TriageOutput = z.infer<typeof triageOutput>;
@@ -108,7 +118,12 @@ export const outputJsonSchemas: Record<ReadOutputId, JsonSchema> = {
     verdict: oneOf(['pass', 'simplify', 'needs_human']), criterion: str, alternative: str, reason: str,
   }),
   'qa@1': strict({ verdict: oneOf(['pass', 'concerns']), notes: str }),
-  'user@1': strict({ answer: str, guidance: str, reason: str, critical: oneOf(criticality) }),
+  'user@1': strict({
+    answer: str, guidance: str, reason: str, critical: oneOf(criticality),
+    dossier: strict({
+      context: str, choices: { type: 'array', items: strict({ answer: str, effect: str, risk: str }) }, unknowns: strings, advice: str,
+    }),
+  }),
 };
 
 export function parseOutput(id: ReadOutputId, value: unknown):

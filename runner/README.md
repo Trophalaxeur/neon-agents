@@ -238,8 +238,9 @@ under its name (`controller` or `role:user`) and never posted as the maintainer.
 edited issue or a closed one in between wins, and Neon's own decision is dropped (rule `open-matter`).
 
 **What still waits for the maintainer**, with a mail:
-- a critical matter, which Ginette leaves with her reason: safety, spending, private data, legal duties, anything irreversible
-  or outside the request;
+- a critical matter: safety, spending, private data, legal duties, anything irreversible or outside the request. Ginette leaves
+  it with a decision file (`leftBody` in `src/user-flow.ts`): the question, the facts with their sources, two to four choices with
+  what each gives, costs and risks and the comment to post for it, what nobody checked, her advice, and what waits meanwhile;
 - a lot with a story that matches `humanStops`, or beyond `lotsPerInstruction` or `storiesPerInstruction` for one request;
 - a preparation that failed twice, a pull request closed or changed by somebody else, a promotion that is not a fast-forward,
   a GitHub write refused for good, a spent budget, a tripped circuit breaker;

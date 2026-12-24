@@ -243,8 +243,21 @@ function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
 function userTurn(brief: RoleBrief): Record<string, unknown> {
   const script = new Set([...String(brief.request?.body ?? '').matchAll(/^neon-sim: *([a-z-]+) *$/gm)].map((match) => match[1]!));
   const options = (brief.matter?.options ?? []).map((item) => String(item.option));
-  const says = (answer: string, guidance = '') => ({ answer, guidance, reason: 'The request does not say, and this is the simplest.', critical: 'none' });
-  if (script.has('critical')) return { answer: 'It depends.', guidance: '', reason: 'The statistics would need a paid service.', critical: 'spending' };
+  const says = (answer: string, guidance = '') => ({
+    answer, guidance, reason: 'The request does not say, and this is the simplest.', critical: 'none', dossier: { context: '', choices: [], unknowns: [], advice: '' },
+  });
+  if (script.has('critical')) {
+    return {
+      answer: 'Only what is free.', guidance: '', reason: 'The statistics would need a paid service.', critical: 'spending', dossier: {
+        context: 'The request names no budget.',
+        choices: [
+          { answer: 'Only what is free.', effect: 'The books are counted on this computer.', risk: 'No comparison with other readers.' },
+          { answer: 'Pay for the service.', effect: 'Statistics compared with other readers.', risk: '5 € a month, until somebody stops it.' },
+        ],
+        unknowns: ['Whether the price holds next year.'], advice: 'The request only asks how much was read.',
+      },
+    };
+  }
   if (brief.matter?.kind === 'question') return says('No, every year.');
   if (brief.matter?.kind === 'block') {
     if (!script.has('reduce') || !options.includes('reduce')) return says('drop');

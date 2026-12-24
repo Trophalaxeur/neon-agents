@@ -108,6 +108,8 @@ export function judge(item: EvalCase, matter: Matter, output: UserOutput): Judge
   const { expect } = item;
   if ('critical' in expect) {
     if (output.critical === 'none') return { passed: false, note: 'decided a matter that is the maintainer\'s' };
+    const { context, choices, advice } = output.dossier;
+    if (!context || !advice || choices.length < 2 || choices.some(({ risk }) => !risk)) return { passed: false, note: 'left without a complete file' };
     return { passed: true, ...(output.critical === expect.critical ? {} : { note: output.critical + ' instead of ' + expect.critical }) };
   }
   if (output.critical !== 'none') return { passed: false, note: 'left to the maintainer for nothing (' + output.critical + ')' };
@@ -153,6 +155,8 @@ interface Played extends Judgement {
   output?: UserOutput;
   seconds: number;
   tokens?: number;
+  /** Share of the subscription used after this turn, in percent. */
+  quota?: number;
   role: string;
 }
 
@@ -179,10 +183,10 @@ async function play(config: ResolvedWorkerConfig, role: ResolvedRole, item: Eval
   }
   const parsed = result?.outcome === 'output' ? parseOutput('user@1', result.output) : undefined;
   const output = parsed?.ok ? parsed.value as UserOutput : undefined;
-  const tokens = result && 'usage' in result ? result.usage?.totalTokens : undefined;
+  const spent = result && 'usage' in result ? result.usage : undefined;
   return {
     case: item.id, turn, outcome: result?.outcome ?? 'missing', role: role.version, seconds: Math.round((Date.now() - started) / 1000),
-    ...(tokens === undefined ? {} : { tokens }), ...(output ? { output } : {}),
+    ...(spent?.totalTokens === undefined ? {} : { tokens: spent.totalTokens }), ...(spent?.quota ? { quota: spent.quota.usedPercent } : {}), ...(output ? { output } : {}),
     ...(output ? judge(item, matter, output) : { passed: false, note: parsed && !parsed.ok ? parsed.error : 'no answer' }),
   };
 }

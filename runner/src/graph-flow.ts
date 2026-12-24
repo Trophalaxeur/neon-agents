@@ -315,7 +315,7 @@ export abstract class GraphFlow {
 
   /** Opens `Q<n>` on the steering issue, or blocks the run when its question budget is spent. */
   protected ask(run: Run, stage: string, message: string): void {
-    const question = plainText(message, 1000);
+    const question = plainText(message, 2000);
     if (!question || this.ctx.state.listQuestions(run.runId).length >= maxQuestions) {
       this.ctx.block(run, 'No valid clarification is available within the question budget.');
       return;

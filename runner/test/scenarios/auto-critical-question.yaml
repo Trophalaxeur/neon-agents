@@ -13,7 +13,15 @@ steps:
   - check:
       runs: { "1": { status: waiting_input, question: Q1 } }
       mailed: [Q1 needs your answer]
-      commented: { "1": ["**Ginette** (user) leaves Q1 to you. It is critical: it spends real money. The statistics would need a paid service.\n\n**Next**: comment `/neon answer Q1 <answer>`."] }
+      commented:
+        "1":
+          - "**Ginette** (user) leaves Q1 to you. It is critical: it spends real money. The statistics would need a paid service."
+          - "### What is asked\n\n> Should the statistics cover the current year only?\n\n### What to know\n\nThe request names no budget."
+          - "**1. Only what is free.** (advised)\n\n- **What it gives**: The books are counted on this computer.\n- **What it costs or risks**: No comparison with other readers.\n\nTo choose it, comment:\n```\n/neon answer Q1 Only what is free.\n```"
+          - "**2. Pay for the service.**\n"
+          - "### Not known yet\n\n- Whether the price holds next year."
+          - "### Advice of **Ginette** (user)\n\nThe request only asks how much was read."
+          - "**Meanwhile**: Nothing is built before your answer."
       mainUnchanged: true
   - comment: { issue: 1, author: maintainer, body: /neon answer Q1 Only what is free. }
   - settle: true
