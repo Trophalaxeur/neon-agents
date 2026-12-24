@@ -1,5 +1,5 @@
 id: m2-triage-question
-title: Triage asks a question on the steering issue; the answer resumes the same run, which then proposes the lot
+title: Triage asks a question on the steering issue; the answer resumes the same run, which then proposes the lot and recalls the answer, in its next version too
 covers: [P4]
 projects:
   - key: shelf
@@ -15,10 +15,18 @@ steps:
       commented: { "1": ["Asked by **Josiane** (triage). Nothing goes on before your answer.\n\n**Next**: comment `/neon answer Q1 <answer>`."] }
   - comment: { issue: 1, author: maintainer, body: "/neon answer Q1 Every year, not only the current one." }
   - settle: true
+  - check:
+      runs: { "1": { status: waiting_approval } }
+      lots:
+        lot-pilote: { version: 1, status: proposed, stories: 3 }
+      counters: { issueCreates: 3, commentPosts: 2 }
+      commented: { "1": ["→ Every year, not only the current one.\n\n- **"] }
+      events:
+        "1": [run.admitted, step.finished, run.waiting, effect.confirmed, run.resumed, step.started, step.finished, decision.recorded, run.waiting]
+  - editIssue: { issue: 3, title: Average page count rounded }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
 expect:
-  runs: { "1": { status: waiting_approval } }
   lots:
-    lot-pilote: { version: 1, status: proposed, stories: 3 }
-  counters: { issueCreates: 3, commentPosts: 2 }
-  events:
-    "1": [run.admitted, step.finished, run.waiting, effect.confirmed, run.resumed, step.started, step.finished, decision.recorded, run.waiting]
+    lot-pilote: { version: 2, status: proposed, stories: 3 }
+  commented: { "1": ["→ Every year, not only the current one.\n\nChanges since `v1`:"] }

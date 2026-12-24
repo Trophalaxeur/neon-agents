@@ -176,7 +176,7 @@ export class PrepareFlow extends GraphFlow {
   }
 
   private preview(run: Run, lot: Lot): void {
-    this.ctx.effect(run, 'preview-v' + lot.version, 'preview', { body: previewBody(lot, lot.delta ? [] : this.voices(run)) });
+    this.ctx.effect(run, 'preview-v' + lot.version, 'preview', { body: previewBody(lot, lot.delta ? [] : this.voices(run), this.answers(run)) });
   }
 
   /** Proposes the next version of a lot whose issues changed; the issues stay as the maintainer left them. */

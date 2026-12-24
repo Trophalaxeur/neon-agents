@@ -303,8 +303,11 @@ function storyReason(story: LotStory, told: boolean): string[] {
   return parts.length || criteria.length ? ['- **' + story.key + '** · ' + (parts.join(' ') || 'Accepted when:'), ...criteria] : [];
 }
 
-/** `voices`: what the agents that prepared the lot say. The reason of a single story is the one of the triage. */
-export function previewBody(lot: Lot, voices: string[] = []): string {
+/**
+ * `voices`: what the agents that prepared the lot say. The reason of a single story is the one of the triage.
+ * `answers`: what the maintainer settled meanwhile; dev gets them with the stories, so they are part of what is approved.
+ */
+export function previewBody(lot: Lot, voices: string[] = [], answers: { questionId: string; question: string; answer: string }[] = []): string {
   const count = (action: LotStory['action']) => lot.stories.filter((story) => story.action === action).length;
   const rows = lot.stories.map((story) => '| ' + story.key + ' | ' + (story.issue ? '#' + story.issue : '—') + ' | ' + story.title.replaceAll('|', '/')
     + ' | ' + story.size + ' | ' + (story.deps.join(', ') || '—') + ' |');
@@ -316,6 +319,7 @@ export function previewBody(lot: Lot, voices: string[] = []): string {
     'Neon proposes lot `' + lot.lot + '@v' + lot.version + '`. ' + summary, '',
     '| Story | Issue | Title | Size | Depends on |', '|---|---|---|---|---|', ...rows, '',
     ...lot.stories.flatMap((story) => storyReason(story, lot.route !== 'prepare-backlog' && voices.length > 0)), '',
+    ...(answers.length ? ['You answered:', ...answers.map((item) => '- **' + item.questionId + '** · ' + line(item.question, 500) + ' → ' + line(item.answer, 1000)), ''] : []),
     ...(voices.length ? [...voices, ''] : []),
     ...(lot.delta?.length ? ['Changes since `v' + (lot.version - 1) + '`:', ...lot.delta.map((item) => '- ' + item), ''] : []),
     ...(lot.later ? ['Not in this lot: ' + lot.later, ''] : []),

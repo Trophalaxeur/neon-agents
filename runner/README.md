@@ -151,7 +151,8 @@ when the controller starts.
 a 👀 on each command it read (within a minute, `pollMs`) and replies when it refuses one or when `main` moved. Anybody else
 gets neither: the refusal is only in the journal.
 
-**What a comment holds.** What happened, its details, then **Next**: what the maintainer can do. A story that is ready
+**What a comment holds.** What happened, its details, then **Next**: what the maintainer can do. A lot proposal recalls the
+maintainer's answers, which are approved with it. A story that is ready
 lists its checks, corrections, changed files and the changes asked for; a blocked one shows the end of the log of each
 failed check; the end of a lot links each merge, each journal entry and what `main` would receive. A commit is shown by
 seven digits, as a link. The run id is in the hidden marker at the end of the comment.

@@ -109,6 +109,13 @@ test('the preview says what the request still needs after a bounded lot, outside
   assert.equal(partial.hash, whole.hash);
 });
 
+test('the preview recalls what the maintainer answered, on one line and without a mention', () => {
+  const lot = singleLot({ repoId: 1, lot: 'lot-pilote', version: 1, runId: 'run-1', createdAt: 1, steeringIssue: 1 }, 'story', 'Remove a book', 'One command.', []);
+  assert.ok(!previewBody(lot).includes('You answered'));
+  const preview = previewBody(lot, [], [{ questionId: 'Q1', question: 'Which one,\nwhen two match?', answer: 'Neither.\nTell @octocat.' }]);
+  assert.ok(preview.includes('\nYou answered:\n- **Q1** · Which one, when two match? → Neither. Tell ＠octocat.\n\n'));
+});
+
 const identity = { repoId: 1, lot: 'lot-pilote', version: 1, runId: 'run-1', createdAt: 1, steeringIssue: 1 };
 const next = { version: 2, runId: 'run-1', createdAt: 9 };
 
