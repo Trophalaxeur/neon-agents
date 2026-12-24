@@ -4,8 +4,7 @@ Dates: 2026-12-22 to 2026-12-24. Private test repository `neon-test-apps`, GitHu
 Runner built on the VM from neon-agents `feat/neon-live-calibration` (PR #31); deployment from gallium-homelab
 `feat/neon-m4-live` (PR #64). Mode: live, poll interval 45 s.
 
-Status: **accepted, except for the unauthorised author**, which is proven in simulation only: it needs a second GitHub
-account.
+Status: **accepted**.
 
 ## Lots
 
@@ -20,6 +19,7 @@ account.
 | `lot-17@v1` | a command whose test cannot pass | red check (below), then PR #19 merged by Neon |
 | `lot-20@v2` | two commands | lost answers and a stale approval (below), PR #23 and #24 merged by Neon |
 | `lot-25@v1` | a command whose test cannot pass | red check, dropped by closing the issue |
+| `lot-27@v1` | one more statistic | refused to another account (below), then approved by the maintainer, PR #28 merged by Neon |
 
 `main` moves only by `/neon promote`: by SHA once, then by lot name. The story issues close at the promotion.
 
@@ -46,6 +46,17 @@ must fail without it: green in the dev checkout, red in the check.
 | `lot-25@v1`, with the fix below | blocked again, this time with the end of the failed log in the comment |
 
 Dev gives up before the correction budget is spent, so "still fails after 2 corrections" is proven in simulation only.
+
+### Unauthorised author
+
+A second GitHub account, invited to the repository with write access, posted three commands. All were refused
+(`maintainer-id`), without a 👀 or a reply: only the journal tells.
+
+| Played by the other account | Observed |
+|---|---|
+| `/neon start` on issue #26, which had no run | no run |
+| `/neon execute lot-27@v1`, a lot waiting for its approval | still waiting; the same comment by the maintainer started the story |
+| `/neon calibration on` | setting unchanged, Neon still merges alone |
 
 ### Lost answers
 
@@ -88,5 +99,5 @@ Hourly checked copy, 48 kept. A restore drill on a copy passed on 2026-12-23.
 ## Evidence kinds
 
 - On the real GitHub: everything above unless it says otherwise.
-- In the local suite only (168 tests): the unauthorised author, a `D<n>`, the breakers, a merge conflict, a pull request
+- In the local suite only (168 tests): a `D<n>`, the breakers, a merge conflict, a pull request
   changed or closed by someone else, an unchecked 👤 item, a provider out of quota.
