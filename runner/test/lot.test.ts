@@ -146,7 +146,7 @@ test('an untouched lot has no drift, whatever the line endings; an edited criter
   assert.deepEqual(amended.lot.stories[1]?.deps, ['US1']);
   assert.deepEqual(amended.lot.delta, ['US2 (#41): new criterion "Dates are DD/MM.".', 'US2 (#41): criterion removed "Dates are ISO.".']);
   assert.deepEqual(driftedStories(amended.lot, edited), [], 'the new version matches the edited issues');
-  assert.match(previewBody(amended.lot), /It replaces `v1`[\s\S]*Changes since `v1`:\n- US2 \(#41\)/);
+  assert.match(previewBody(amended.lot), /^The issues of `lot-pilote@v1` changed since it was proposed: Neon starts nothing more from it\.\n\nNeon proposes lot `lot-pilote@v2`\. 2 stories, as their issues read now\.[\s\S]*Changes since `v1`:\n- US2 \(#41\)/);
 });
 
 test('a closed story leaves the lot, a merged one is done, and broken dependencies are refused', () => {

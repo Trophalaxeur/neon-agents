@@ -184,7 +184,12 @@ export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointS
       if (result.kind === 'candidate') return { cycle, candidateSha: result.sha, needsReview: result.review === true, feedback: [] };
       if (result.kind === 'needs_input') return { cycle, outcome: { kind: 'needs_input', question: result.question, cycles: cycle } };
       if (result.kind === 'refused' && cycle <= state.brief.fixCycles) return { cycle, candidateSha: undefined, feedback: ['boundary: ' + result.reason] };
-      return { cycle, outcome: { kind: 'blocked', reason: result.reason, cycles: cycle } };
+      // Dev gave up: what the checks said about its last candidate is what the maintainer needs to judge that.
+      const failed = state.checkResults.filter((item) => item.sha === state.candidateSha && item.blocking && !item.passed);
+      return { cycle, outcome: {
+        kind: 'blocked', reason: result.reason, cycles: cycle, ...(state.redBase ? { baseRed: true } : {}),
+        ...(failed.length ? { failed: failed.map(({ name, log }) => ({ name, log })) } : {}),
+      } };
     })
     .addNode('check', async (task: CheckTask): Promise<Partial<Story>> => {
       const { passed, log } = await ports.check(task.check, task.sha, task.cycle);

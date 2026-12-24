@@ -294,6 +294,17 @@ test('a red baseline is told to dev, who may repair it; if not, the outcome says
   assert.ok(failed.kind === 'blocked' && failed.baseRed === true);
 });
 
+test('when dev gives up after a red check, the outcome holds the failed check and says whether the base was red', async (t) => {
+  const { saver } = workspace(t);
+  const giveUp: DevResult = { kind: 'blocked', reason: 'The check cannot pass here.' };
+  const red = recorded([{ kind: 'candidate', sha: sha1 }, giveUp], { red: [sha1] });
+  assert.deepEqual(await runStory(buildStoryGraph(red.ports, saver, fast), 'gave-up', briefFixture('run-gave-up')),
+    { kind: 'blocked', reason: giveUp.reason, cycles: 2, failed: [{ name: 'tests', log: 'expected 3, got 2' }] });
+  const base = recorded([giveUp], { red: [briefFixture('run-red-base').baseSha] });
+  assert.deepEqual(await runStory(buildStoryGraph(base.ports, saver, fast), 'red-base', { ...briefFixture('run-red-base'), baseline: true }),
+    { kind: 'blocked', reason: giveUp.reason, cycles: 1, baseRed: true });
+});
+
 test('a change outside its boundary goes back to dev without a check, within the correction budget', async (t) => {
   const { saver } = workspace(t);
   const refused: DevResult = { kind: 'refused', reason: '.github/ci.yml is outside the paths this story may write.' };

@@ -311,11 +311,12 @@ export function previewBody(lot: Lot, voices: string[] = [], answers: { question
   const count = (action: LotStory['action']) => lot.stories.filter((story) => story.action === action).length;
   const rows = lot.stories.map((story) => '| ' + story.key + ' | ' + (story.issue ? '#' + story.issue : '—') + ' | ' + story.title.replaceAll('|', '/')
     + ' | ' + story.size + ' | ' + (story.deps.join(', ') || '—') + ' |');
-  const summary = lot.delta ? lot.stories.length + ' stories, as their issues read now. It replaces `v' + (lot.version - 1) + '`.'
+  const summary = lot.delta ? (lot.stories.length > 1 ? lot.stories.length + ' stories, as their issues read now.' : '1 story, as its issue reads now.')
     : lot.route === 'prepare-backlog'
     ? lot.stories.length + ' stories: ' + count('create') + ' created, ' + count('update') + ' updated, ' + count('reuse') + ' reused.'
     : 'A single ' + lot.route + ' on this issue; no issue is created.';
   return [
+    ...(lot.delta ? ['The issues of `' + lot.lot + '@v' + (lot.version - 1) + '` changed since it was proposed: Neon starts nothing more from it.', ''] : []),
     'Neon proposes lot `' + lot.lot + '@v' + lot.version + '`. ' + summary, '',
     '| Story | Issue | Title | Size | Depends on |', '|---|---|---|---|---|', ...rows, '',
     ...lot.stories.flatMap((story) => storyReason(story, lot.route !== 'prepare-backlog' && voices.length > 0)), '',
