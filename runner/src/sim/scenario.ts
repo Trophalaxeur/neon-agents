@@ -20,6 +20,7 @@ import { renderRunHtml } from '../trace/html.js';
 import { traceRun } from '../trace/projection.js';
 import type { WorkerRequest } from '../worker/index.js';
 import { Controller } from '../workflow.js';
+import { appOutcomes, InProcessApps } from './apps.js';
 import { InProcessWorker } from './worker.js';
 
 export const maintainerId = 17;
@@ -73,6 +74,8 @@ const expectationSchema = z.strictObject({
   commented: z.record(issueKey, z.array(z.string().min(1))).default({}),
   /** Subjects of the mails, in order; each must contain its text. */
   mailed: z.array(z.string().min(1)).optional(),
+  /** Visits replayed at each deployment the test environment was asked for, the last one being the head of `main`. */
+  deployed: z.array(z.number().int().nonnegative()).optional(),
   mainUnchanged: z.literal(true).optional(),
   /** Branch whose head `main` must be at. */
   mainAt: z.string().min(1).optional(),
@@ -141,7 +144,7 @@ const simProjectSchema = z.strictObject({
   budgets: z.record(z.string(), z.number()).optional(),
   autonomy: z.enum(['supervised', 'autonomous']).default('supervised'),
   /** Set in the contract of the seed repository before Neon starts. */
-  contract: z.strictObject({ humanStops: z.array(z.string()).optional(), app: appSchema.optional() }).optional(),
+  contract: z.strictObject({ humanStops: z.array(z.string()).optional(), calibration: z.number().optional(), app: appSchema.optional() }).optional(),
   /** Operator bound on what the project's stories may write. */
   writePaths: z.array(z.string()).default(['src/', 'test/', 'docs/']),
 });
@@ -154,6 +157,8 @@ export const scenarioSchema = z.strictObject({
   issueNumbers: z.array(issueNumber).min(1).max(10).default([1, 2, 3]),
   /** Several projects driven by one controller; without it, one project from `seed` and `issueNumbers`. */
   projects: z.array(simProjectSchema).min(1).max(3).optional(),
+  /** Gives Neon a test environment, and says what comes of each deployment; the last one stands for those after it. */
+  testEnvironment: z.array(z.enum(appOutcomes)).min(1).optional(),
   steps: z.array(stepSchema).min(1),
   expect: z.union([expectationSchema, z.array(expectationSchema).min(1)]),
 });
@@ -254,6 +259,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   const config: ControlConfig = parseControlConfig({
     mode: 'sim', simPath: join(root, 'github', primary.key), statePath: join(root, 'state.sqlite3'), spoolPath: join(root, 'spool'),
     workspacePath: join(root, 'workspace'), workerSocket: join(root, 'worker.sock'), pollMs,
+    ...(scenario.testEnvironment ? { apps: { socket: join(root, 'apps.sock'), spoolPath: join(root, 'apps'), domain: 'apps.example.test' } } : {}),
     projects: declared.map((item, index) => ({
       ...projects[index]!.repo, baseRef: 'main', policySha: projects[index]!.baseSha, issueNumbers: item.issueNumbers,
       steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, writePaths: item.writePaths, autonomy: item.autonomy, ...(item.budgets ? { budgets: item.budgets } : {}),
@@ -262,7 +268,8 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   mkdirSync(config.spoolPath, { mode: 0o750 });
   mkdirSync(config.workspacePath, { mode: 0o700 });
   const worker = new InProcessWorker(config.spoolPath);
-  const work = new GitCandidateWork(gh, config.workspacePath, config.spoolPath);
+  const apps = scenario.testEnvironment && new InProcessApps(config.apps!.spoolPath, scenario.testEnvironment);
+  const work = new GitCandidateWork(gh, config.workspacePath, config.spoolPath, config.apps?.spoolPath);
   const events: Record<string, unknown>[] = [];
   const alertLog: ScenarioReport['alerts'] = { heartbeats: [], mails: [] };
   const alerts: Alerts = {
@@ -278,7 +285,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   };
   const controller = () => new Controller(config, state, gh, call, work,
     (event, fields) => { events.push({ at: new Date(time).toISOString(), event, ...fields }); }, now, alerts,
-    { pause: () => new Promise((resolve) => setImmediate(resolve)) });
+    { pause: () => new Promise((resolve) => setImmediate(resolve)), ...(apps ? { apps: (request) => apps.handle(request) } : {}) });
   let control = controller();
   let ticks = 0;
   const reopen = async (readOnly: boolean) => {
@@ -326,7 +333,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   const verify = (expect: Expectation) => {
     const project = byKey(expect.project);
     return check(expect, {
-      gh: project.gh, repoId: project.repo.id, state, baseSha: project.baseSha, alerts: alertLog,
+      gh: project.gh, repoId: project.repo.id, state, baseSha: project.baseSha, alerts: alertLog, deployed: apps?.asked ?? [],
       frozen: existsSync(frozenMarker(config.statePath)), now: time,
     }).map((failure) => (scenario.projects ? project.key + ': ' : '') + failure);
   };
@@ -409,6 +416,7 @@ interface CheckContext {
   state: State;
   baseSha: string;
   alerts: ScenarioReport['alerts'];
+  deployed: InProcessApps['asked'];
   frozen: boolean;
   now: number;
 }
@@ -464,6 +472,11 @@ function check(expect: Expectation, context: CheckContext): string[] {
     if (mails.length !== expect.mailed.length || expect.mailed.some((text, index) => !mails[index]?.includes(text))) {
       failures.push('mails [' + mails.join(' | ') + '], expected [' + expect.mailed.join(' | ') + ']');
     }
+  }
+  if (expect.deployed) {
+    const visits = context.deployed.map((item) => item.visits);
+    if (visits.join() !== expect.deployed.join()) failures.push('deployments with [' + visits.join(', ') + '] visits, expected [' + expect.deployed.join(', ') + ']');
+    if (visits.length && context.deployed.at(-1)!.sha !== snapshot.branches.main) failures.push('the last deployment is not the head of main');
   }
   if (expect.mainUnchanged && snapshot.branches.main !== baseSha) failures.push('main moved from the seed SHA');
   if (expect.mainAt && snapshot.branches.main !== snapshot.branches[expect.mainAt]) failures.push('main is not at the head of ' + expect.mainAt);

@@ -2,6 +2,7 @@
 // opens a graph thread, driven in the background; its worker turns are attempts with deterministic ids, so a
 // restart adopts or retries them; quota, shutdown and repeated failures have one path each.
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
+import type { AppsRequest, AppsResponse } from './apps/protocol.js';
 import type { CandidateWork, ReadMaterial } from './candidate.js';
 import { isAutonomous, sha, steeringLot, type ControlConfig, type Project } from './config.js';
 import { GitHubTransportError, integrationBranch, type GitHubPort } from './github.js';
@@ -33,6 +34,8 @@ export interface FlowContext {
   gh: GitHubPort;
   worker: (request: WorkerRequest) => Promise<WorkerResponse>;
   work: CandidateWork;
+  /** The test environment, when there is one. */
+  apps?: (request: AppsRequest) => Promise<AppsResponse>;
   roles: Map<string, Role>;
   now: () => number;
   log: (event: string, fields?: Record<string, unknown>) => void;

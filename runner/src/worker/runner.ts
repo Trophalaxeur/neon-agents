@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { playReport } from "../look.js";
 import type { PlayRequest } from "../look.js";
-import { execute, workerEnvironment } from "./exec.js";
+import { checkedPodman, exists, podman, removeContainer } from "./podman.js";
 import {
   maxCheckLog, outputId, providerResultSchema, resultSchema, sha, workerConfigSchema,
 } from "./protocol.js";
@@ -37,29 +37,6 @@ const metadataSchema = z.discriminatedUnion("kind", [
 function containerName(attempt: Attempt) {
   const name = createHash("sha256").update(attempt.runId + "\0" + attempt.attemptId).digest("hex").slice(0, 32);
   return `neon-poc-${name}`;
-}
-
-function podman(argv: string[], maxBuffer?: number) {
-  return execute("podman", ["--cgroup-manager=cgroupfs", ...argv], workerEnvironment, 30_000, maxBuffer);
-}
-
-async function checkedPodman(argv: string[], action: string): Promise<string> {
-  const result = await podman(argv);
-  if (result.code !== 0) throw new Error(`Podman could not ${action}`);
-  return result.stdout.trim();
-}
-
-async function exists(name: string): Promise<boolean> {
-  const { code } = await podman(["container", "exists", name]);
-  if (code > 1) throw new Error("Podman could not confirm container state");
-  return code === 0;
-}
-
-async function removeContainer(name: string): Promise<void> {
-  if (await exists(name)) {
-    await checkedPodman(["rm", "--force", "--time=2", "--volumes", "--", name], "stop and remove attempt");
-  }
-  if (await exists(name)) throw new Error("Previous container is still present");
 }
 
 /** Managed containers, of one kind and one run when given (podman ANDs label filters). */

@@ -202,6 +202,7 @@ function harness(t: TestContext, fixture = false) {
     async update() { throw new Error('The POC flow follows no integration branch'); },
     async contains() { throw new Error('The POC flow proves no merge'); },
     async recordJournal() { throw new Error('The POC flow writes no journal'); },
+    async stageApp() { throw new Error('The POC flow puts nothing online'); },
   };
   let state = new State(config.statePath);
   const createController = () => new Controller(config, state, gh, worker.call, work, event => {

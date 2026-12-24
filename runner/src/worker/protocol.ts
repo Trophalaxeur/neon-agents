@@ -94,10 +94,10 @@ export const responseSchema = z.union([
   z.strictObject({ ok: z.literal(true), reconciled: z.literal(true) }),
 ]);
 
-const absolutePath = z.string().regex(/^\/[a-zA-Z0-9._/-]+$/).refine((value) =>
+export const absolutePath = z.string().regex(/^\/[a-zA-Z0-9._/-]+$/).refine((value) =>
   value.split("/").slice(1).every((part) => part !== "" && part !== "." && part !== ".."),
 );
-const image = z.string().regex(/^(?:sha256:[a-f0-9]{64}|localhost\/[a-z0-9][a-z0-9_./-]*:[a-zA-Z0-9_.-]+)$/);
+export const image = z.string().regex(/^(?:sha256:[a-f0-9]{64}|localhost\/[a-z0-9][a-z0-9_./-]*:[a-zA-Z0-9_.-]+)$/);
 
 export const workerConfigSchema = z.strictObject({
   socketPath: absolutePath,

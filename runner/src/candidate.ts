@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, writeFileSync,
+  chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { TextDecoder } from 'node:util';
@@ -67,6 +67,8 @@ export interface CandidateWork {
   contains(project: Project, runId: string, head: string, commit: string): Promise<boolean>;
   /** One commit on the integration head that writes one journal file; returns the head that carries it. */
   recordJournal(project: Project, runId: string, head: string, entry: JournalEntry): Promise<string>;
+  /** Leaves the archive of a commit to the test environment, as `<name>/<commit>.tar`. */
+  stageApp(project: Project, runId: string, commit: string, name: string): Promise<void>;
 }
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -175,6 +177,8 @@ export class GitCandidateWork implements CandidateWork {
     private readonly gh: GitHubPort,
     private readonly workspace: string,
     private readonly spool: string,
+    /** Where the test environment reads its archives. */
+    private readonly appsSpool?: string,
   ) {}
 
   private paths(runId: string) {
@@ -302,6 +306,16 @@ export class GitCandidateWork implements CandidateWork {
   stageVerification(runId: string, candidateSha: string): void {
     const {local, spool} = this.paths(runId);
     exportAtomically(join(spool, 'candidate.tar'), this.exportTree(local, candidateSha));
+  }
+
+  async stageApp(project: Project, runId: string, commit: string, name: string): Promise<void> {
+    if (!this.appsSpool) throw new Error('No spool for the test environment');
+    const { local } = this.paths(runId);
+    await this.fetch(project, local, commit);
+    const dir = join(this.appsSpool, name);
+    mkdirSync(dir, { recursive: true, mode: 0o750 });
+    for (const file of readdirSync(dir)) if (file !== commit + '.tar') rmSync(join(dir, file));
+    exportAtomically(join(dir, commit + '.tar'), this.exportTree(local, commit));
   }
 
   private exportTree(local: string, commit: string): Buffer {

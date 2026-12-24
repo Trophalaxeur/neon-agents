@@ -1,5 +1,6 @@
 // Stories of an approved lot, pure part: branch names and the texts Neon writes for one story (pull request,
 // squash commit, decision, journal entry). Issue and model texts are redacted and defused before they are quoted.
+import type { AppsResult } from './apps/protocol.js';
 import type { ChangeStat } from './candidate.js';
 import { integrationBranch, type MergeRequest, type PullDraft } from './github.js';
 import { block, line } from './lot.js';
@@ -140,17 +141,39 @@ export function resultBody(facts: {
   ].join('\n');
 }
 
-/** The end of the log of each failed check, folded. */
 /** The last lines of a log, enough to see what failed. */
 export function logEnd(log: string): string {
   return log.trim().split('\n').slice(-30).join('\n').slice(-3000);
 }
 
+/** The end of the log of each failed check, folded. */
 export function failedChecks(failed: { name: string; log: string }[]): string[] {
   return failed.filter(({ log }) => log.trim()).flatMap(({ name, log }) => [
     '', '<details><summary>End of the ' + line(name, 60) + ' log</summary>', '',
     '```text', block(logEnd(log), 3000).replaceAll('```', "'''"), '```', '', '</details>',
   ]);
+}
+
+/** What became of the base branch in the test environment, after a promotion. */
+export interface Deployment {
+  url: string;
+  result: AppsResult;
+}
+
+export function onlineLines(deployment: Deployment | undefined): string[] {
+  if (!deployment) return [];
+  const { url, result } = deployment;
+  if (result.outcome === 'online') return ['**Online**: the application runs at ' + url + '.', ''];
+  return [
+    '**Not online**: ' + (result.outcome === 'refused' ? 'this version does not work in the test environment. ' : 'the test environment could not take this version. ')
+      + line(result.reason, 600) + (result.still ? ' The version before still runs at ' + url + ', with its data.' : ' Nothing runs at ' + url + '.'),
+    ...failedChecks(result.log ? [{ name: 'application', log: result.log }] : []), '',
+  ];
+}
+
+/** For the subject of the mail that ends a request. */
+export function notOnline(deployment: Deployment | undefined): string {
+  return deployment && deployment.result.outcome !== 'online' ? ', but not online' : '';
 }
 
 /** The maintainer merged the former version: what the dev agent was changing is not in it. */
@@ -277,12 +300,14 @@ export function lotDoneBody(lot: Lot, deliveries: Delivery[], url: string, baseR
  * The last word on a request in an autonomous project, once its lot is on the base branch. `followUp` is the issue
  * that goes on with `later`; `stopped` says why there is none.
  */
-export function requestDoneBody(facts: { baseRef: string; lots: { name: string; deliveries: Delivery[] }[]; later?: string; followUp?: number; stopped?: string }): string {
-  const { baseRef, lots, later, followUp, stopped } = facts;
-  if (followUp) return 'This lot is on `' + baseRef + '`. #' + followUp + ' goes on with what is left of the request: ' + later;
+export function requestDoneBody(facts: { baseRef: string; lots: { name: string; deliveries: Delivery[] }[]; later?: string; followUp?: number; stopped?: string; deployment?: Deployment }): string {
+  const { baseRef, lots, later, followUp, stopped, deployment } = facts;
+  const online = onlineLines(deployment);
+  if (followUp) return [...online, 'This lot is on `' + baseRef + '`. #' + followUp + ' goes on with what is left of the request: ' + later].join('\n');
   const checks = byHand(lots.flatMap(({ deliveries }) => deliveries));
   return [
     later ? 'Neon stops here. ' + stopped : 'The request is done: every story Neon planned for it is on `' + baseRef + '`, or listed as dropped.', '',
+    ...online,
     ...lots.flatMap(({ name, deliveries }) => ['Lot `' + name + '`:', ...deliveries.map(delivered), '']),
     ...checks,
     ...(later ? ['Still to do: ' + later, '', '**Next**: to go on, open an issue that asks for it and comment `/neon start` there.']

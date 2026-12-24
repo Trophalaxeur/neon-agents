@@ -3,6 +3,7 @@ import { stdin, stdout } from 'node:process';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
+import { requestApps, startApps } from './apps/index.js';
 import { GitCandidateWork } from './candidate.js';
 import { loadControlConfig, type ControlConfig } from './config.js';
 import { evalCommand } from './evals.js';
@@ -86,23 +87,28 @@ async function main(): Promise<void> {
   });
   if (!values.config) throw new Error('A configuration path is required');
 
-  if (mode === 'worker' && !values.once) {
+  if ((mode === 'worker' || mode === 'apps') && !values.once) {
     const stop = signalHandler();
-    const server = await startWorker(JSON.parse(readFileSync(values.config, 'utf8')));
-    log('worker_listening');
+    const config: unknown = JSON.parse(readFileSync(values.config, 'utf8'));
+    const server = await (mode === 'worker' ? startWorker(config) : startApps(config));
+    log(mode + '_listening');
     stop.signal.addEventListener('abort', () => server.close(), { once: true });
     if (stop.signal.aborted) server.close();
     return;
   }
-  if (mode !== 'control') throw new Error('Expected control, worker, provider, sim, trace, admin or eval');
+  if (mode !== 'control') throw new Error('Expected control, worker, apps, provider, sim, trace, admin or eval');
   const cfg = loadControlConfig(values.config);
   const gh = githubPort(cfg);
   const state = new State(cfg.statePath);
   const stop = signalHandler();
+  const { apps } = cfg;
   // A stop interrupts the waits of background preparations; their threads resume after the restart.
   const controller = new Controller(cfg, state, gh, (request) => requestWorker(cfg.workerSocket, request),
-    new GitCandidateWork(gh, cfg.workspacePath, cfg.spoolPath), log, Date.now, alertsFrom(cfg.alerts, log),
-    { pause: (ms) => pause(ms, undefined, { signal: stop.signal }) });
+    new GitCandidateWork(gh, cfg.workspacePath, cfg.spoolPath, cfg.apps?.spoolPath), log, Date.now, alertsFrom(cfg.alerts, log),
+    {
+      pause: (ms) => pause(ms, undefined, { signal: stop.signal }),
+      ...(apps ? { apps: (request) => requestApps(apps.socket, request) } : {}),
+    });
   log('controller_started', { mode: cfg.mode, repos: cfg.projects.map((project) => ({ id: project.id, publish: project.publish })) });
   try {
     do {

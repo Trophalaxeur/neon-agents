@@ -43,22 +43,26 @@ export async function initializePaths(config: WorkerConfig): Promise<void> {
   }
 }
 
-export async function trustedSpoolFile(
-  config: WorkerConfig, runId: string, file: "base.bundle" | "candidate.tar" | "verify.sh",
-): Promise<string> {
-  const parent = join(config.spoolDir, runId);
-  const [spoolStat, runStat] = await Promise.all([safeDirectory(config.spoolDir), safeDirectory(parent)]);
+/** A file the controller left for a service: nobody but the controller could have written it. */
+export async function trustedFile(spoolDir: string, dir: string, file: string, maxBytes = MAX_CHECKOUT_BYTES): Promise<string> {
+  const parent = join(spoolDir, dir);
+  const [spoolStat, runStat] = await Promise.all([safeDirectory(spoolDir), safeDirectory(parent)]);
   if (spoolStat.uid !== runStat.uid || (spoolStat.mode & 0o027) || (runStat.mode & 0o027)) {
     throw new Error("Untrusted controller spool");
   }
   const path = join(parent, file);
   const stat = await lstat(path);
   if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== spoolStat.uid || (stat.mode & 0o027)
-      || stat.size === 0 || stat.size > MAX_CHECKOUT_BYTES
-      || (file === "verify.sh" && stat.size > 64 * 1024)) {
+      || stat.size === 0 || stat.size > maxBytes) {
     throw new Error("Untrusted controller spool file");
   }
   return path;
+}
+
+export function trustedSpoolFile(
+  config: WorkerConfig, runId: string, file: "base.bundle" | "candidate.tar" | "verify.sh",
+): Promise<string> {
+  return trustedFile(config.spoolDir, runId, file, file === "verify.sh" ? 64 * 1024 : undefined);
 }
 
 export function pathsFor(config: WorkerConfig, runId: string) {

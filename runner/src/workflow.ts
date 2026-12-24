@@ -92,6 +92,7 @@ function effectTarget(run: Run, type: string, payload: Record<string, unknown>):
   if (type === 'issue') return 'issue:new:' + String(payload.key);
   if (type === 'issue-update') return 'issue:story:' + String(payload.key);
   if (type === 'follow-up') return 'issue:new:follow-up';
+  if (type === 'deploy') return 'environment:' + run.baseRef;
   if (type === 'mail') return 'mail:' + String(payload.subject);
   return 'issue:#' + run.issueNumber;
 }
@@ -139,6 +140,8 @@ export interface ControllerOptions {
   /** Waits between worker polls inside a graph; tests resolve it at once. */
   pause?: (ms: number) => Promise<void>;
   saver?: BaseCheckpointSaver;
+  /** The test environment of `cfg.apps`. */
+  apps?: FlowContext['apps'];
 }
 
 /** Runs driven by the lot flows, on steering issues; any other profile is the POC flow. */
@@ -177,6 +180,7 @@ export class Controller {
     const context: FlowContext = {
       cfg, state, gh, worker, work, now, log,
       roles: options.roles ?? (cfg.projects.some(usesLots) ? loadRoles() : new Map()),
+      apps: options.apps,
       pause: options.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
       checkpointer: () => saver ??= new NodeSqliteSaver(join(dirname(cfg.statePath), 'graphs.sqlite3')),
       event: (type, run, fields) => this.event(type, run, fields),
@@ -937,6 +941,10 @@ export class Controller {
         await this.sendMail(run, effect);
         continue;
       }
+      if (effect.type === 'deploy') {
+        await this.story.deploy(project, run, effect);
+        continue;
+      }
       const pending = effect.status === 'pending';
       const effectInFlight: Effect = { ...effect, status: 'sending', attempts: effect.attempts + 1 };
       let writeStarted = !pending;
@@ -949,7 +957,7 @@ export class Controller {
         this.event('effect.confirmed', run, { data: { actionKey: effect.actionKey, type: effect.type, remoteId, attempts: effectInFlight.attempts } });
       });
       try {
-        const permit = (await this.gh.issue(project, run.issueNumber)).state === 'open';
+        const permit = effect.payload.onClosed === true || (await this.gh.issue(project, run.issueNumber)).state === 'open';
         if (!permit && pending && effect.type !== 'evidence') {
           this.state.tx(() => {
             this.state.saveEffect({ ...effectInFlight, status: 'done' });

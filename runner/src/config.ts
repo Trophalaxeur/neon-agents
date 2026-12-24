@@ -16,6 +16,10 @@ export const labelName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:._ -]{0,49}$/)
 export const repoPath = z.string().max(200)
   .regex(/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*(?:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$/)
   .refine((value) => value.length > 0 && !value.split('/').some((part) => part === '..' || part === '.'), 'Invalid repository path');
+/** One label of a domain name, for the application of a project. */
+export function appNameOf(project: { name: string }): string {
+  return project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '');
+}
 export const profileName = z.enum(['prepare-backlog', 'fix', 'story']);
 
 const budgetsSchema = z.strictObject({
@@ -97,6 +101,8 @@ const configSchema = z.strictObject({
     read: z.number().int().min(1).max(4).default(1),
     check: z.number().int().min(1).max(4).default(2),
   }).default({ write: 1, read: 1, check: 2 }),
+  /** The test environment, a service apart: what the base branch of a project holds is online at `https://<project>.<domain>`. */
+  apps: z.strictObject({ socket: path, spoolPath: path, domain: z.string().max(200).regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/) }).optional(),
   // Uptime Kuma push monitor (the URL holds its token) and msmtp heads-up mails.
   alerts: z.strictObject({
     kumaPushUrl: z.url({ protocol: /^https?$/ }).optional(),
@@ -108,6 +114,9 @@ const configSchema = z.strictObject({
   }
   if (config.mode !== 'live' && config.simPath === undefined) {
     context.addIssue({ code: 'custom', message: 'sim and hybrid modes require simPath' });
+  }
+  if (config.apps && new Set(config.projects.map(appNameOf)).size !== config.projects.length) {
+    context.addIssue({ code: 'custom', message: 'Two projects would have the same address in the test environment' });
   }
 });
 

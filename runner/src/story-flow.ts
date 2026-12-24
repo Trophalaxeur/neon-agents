@@ -2,8 +2,9 @@
 // on the steering issue, works on the integration branch, and unlocks the next story only when its merge is proven
 // on that branch. What GitHub says is read again at every step; nothing here trusts what an agent reports.
 import { randomUUID } from 'node:crypto';
+import type { AppsResult } from './apps/protocol.js';
 import { CandidateRejected, journalDir, storyPolicy, type ReadMaterial } from './candidate.js';
-import { isAutonomous, type Project } from './config.js';
+import { appNameOf, isAutonomous, type Project } from './config.js';
 import { GraphFlow, lotBase, plainText, type FlowContext, type LotBase, type RoleCall, type TurnResult } from './graph-flow.js';
 import {
   buildStoryGraph, runStory, threadStatus, type CheckResult, type DevInput, type DevResult, type LookVerdict, type StoryBrief, type StoryOutcome, type StoryPorts,
@@ -20,8 +21,8 @@ import type { PrepareFlow } from './prepare-flow.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
   changeReply, checksLeft, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, leftToCheck, logEnd, lotDoneBody, lotDoneMail, lotLabel, mergedEarlyBody,
-  lookDecision, promotedBody, qualityDecision, repoUrl, requestDoneBody, resultBody, reviewDecision, storyBranch, storyMerge, storyPull,
-  type Delivery, type PromotedStory, type StoryRecord, type StoryReport,
+  lookDecision, notOnline, onlineLines, promotedBody, qualityDecision, repoUrl, requestDoneBody, resultBody, reviewDecision, storyBranch, storyMerge, storyPull,
+  type Delivery, type Deployment, type PromotedStory, type StoryRecord, type StoryReport,
 } from './story.js';
 
 export const storyProfile = 'story';
@@ -31,10 +32,14 @@ const maxMergeRefusals = 3;
 const maxStoryBranches = 9;
 /** Times an agent writes the visits of one candidate: they may name something the page does not have. */
 const maxLooks = 2;
-const day = 24 * 60 * 60_000;
+/** Times one version is given to the test environment, when that is what fails. */
+const maxDeployments = 3;
+const minute = 60_000;
+const day = 24 * 60 * minute;
 /** Final answers of GitHub to a promotion: missing right or protected branch, unknown commit, not a fast-forward. */
 const promotionRefusals = [403, 404, 409, 422];
 const outcomeSchema = 'story-outcome@1';
+const deploymentArtifact = 'deployment@1';
 /** Blocks about the pull request itself: once it is back in order the run goes on where it was. */
 const pullRules = ['pr-closed', 'pr-head', 'merge-refused', 'merge-proof', 'integration-missing'];
 
@@ -329,7 +334,7 @@ export class StoryFlow extends GraphFlow {
           const lot = beaten ? await this.lotWithin(project, item, commit) : undefined;
           state.tx(() => {
             this.judge(item, 'promote', decision, save, !beaten || !item.by);
-            if (lot) this.conclude(project, lot);
+            if (lot) this.delivered(project, lot);
           });
           continue;
         }
@@ -357,15 +362,14 @@ export class StoryFlow extends GraphFlow {
         this.ctx.event('decision.recorded', undefined, { ...this.origin(item, 'promote', 'recorded'), data: {
           decision: 'promote', reason: item.by ? 'the lot is done' : 'asked by the maintainer', branch: project.baseRef, from: item.promotedFrom, to: commit, commentId: item.commentId,
         } });
-        if (lot) this.conclude(project, lot);
+        if (lot) this.delivered(project, lot);
       });
       this.ctx.log('promoted', { repoId: project.id, branch: project.baseRef, from: item.promotedFrom, to: commit });
     }
   }
 
-  /** The finished lot of an autonomous project that a promotion delivers: the one it names, or the last one of its issue if the commit holds it. */
+  /** The finished lot that a promotion delivers: the one it names, or the last one of its issue if the commit holds it. */
   private async lotWithin(project: Project, item: InboxItem, commit: string): Promise<Lot | undefined> {
-    if (!isAutonomous(project)) return undefined;
     const { state, gh } = this.ctx;
     if (item.lot) return state.getLot(project.id, item.lot, item.version!);
     const steering = this.steering(project, item.issueNumber);
@@ -374,11 +378,85 @@ export class StoryFlow extends GraphFlow {
     return last && await gh.contains(project, commit, last) ? lot : undefined;
   }
 
+  /** A lot reached the base branch: that goes to the test environment first, when there is one. Called in a transaction. */
+  private delivered(project: Project, lot: Lot): void {
+    if (this.ctx.apps) this.ctx.effect(this.requireRun(lot.runId), 'deploy', 'deploy');
+    else this.conclude(project, lot);
+  }
+
+  /**
+   * Gives what the base branch holds now to the test environment, then asks at each pass where it is: a restart of
+   * either side changes nothing. A version that does not work is not tried again, a failure of the environment is.
+   */
+  async deploy(project: Project, run: Run, effect: Effect): Promise<void> {
+    const { apps, cfg, gh, state, work } = this.ctx;
+    const sha = await gh.branchSha(project, project.baseRef);
+    if (!sha) throw new GitHubTransportError('read configured base');
+    const name = appNameOf(project);
+    const last = effect.attempts >= maxDeployments;
+    const wait = (attempts: number, ms = 0) => state.saveEffect({ ...effect, status: 'sending', attempts, nextAt: this.ctx.now() + ms });
+    let result: AppsResult = { outcome: 'failed', sha, reason: 'It stopped each time before the end.' };
+    try {
+      const { contract } = await work.prepareRead(project, run.runId, run.baseSha!);
+      if (!contract.app) return this.deployed(project, run, effect);
+      if (!apps || !cfg.apps) throw new Error('No test environment is configured');
+      const known = await apps({ op: 'status', name, sha });
+      if (!known.ok) throw new Error(known.error);
+      if (known.state === 'running') return wait(effect.attempts);
+      if (known.state === 'finished') result = known.result;
+      if (result.outcome === 'failed' && !last) {
+        await work.stageApp(project, run.runId, sha, name);
+        const asked = await apps({ op: 'deploy', name, sha, app: contract.app, visits: this.lastVisits(state.lotOfRun(run.runId)!) });
+        if (!asked.ok) throw new Error(asked.error);
+        return wait(effect.attempts + 1);
+      }
+    } catch (error) {
+      if (error instanceof GitHubTransportError) throw error;
+      this.ctx.log('deploy_unconfirmed', { runId: run.runId, reason: error instanceof Error ? error.message : 'unknown' });
+      if (!last) return wait(effect.attempts + 1, minute);
+      result = { outcome: 'failed', sha, reason: 'It does not answer.' };
+    }
+    this.deployed(project, run, effect, { url: 'https://' + name + '.' + (cfg.apps?.domain ?? ''), result });
+  }
+
+  /** The visits that worked on the last story of a lot: they show the whole of it. */
+  private lastVisits(lot: Lot): Visit[] {
+    const last = this.lastMerged(lot);
+    return (last && this.candidates(last).findLast(({ look }) => look)?.look?.visits) ?? [];
+  }
+
+  /** The base branch is online, or cannot be; without a deployment the project has no application. */
+  private deployed(project: Project, run: Run, effect: Effect, deployment?: Deployment): void {
+    const { state } = this.ctx;
+    state.tx(() => {
+      state.saveEffect({ ...effect, status: 'done' });
+      const outcome = deployment ? { outcome: deployment.result.outcome, sha: deployment.result.sha } : { outcome: 'no application' };
+      this.ctx.event('effect.confirmed', run, { data: { actionKey: effect.actionKey, type: effect.type, attempts: effect.attempts, ...outcome } });
+      if (deployment) {
+        state.addArtifact({ runId: run.runId, stepId: 'deploy', role: 'controller', roleVersion: 'contract@' + project.policySha.slice(0, 12), schema: deploymentArtifact, createdAt: this.ctx.now(), content: deployment });
+      }
+      if (isAutonomous(project)) this.conclude(project, state.lotOfRun(run.runId)!);
+      else if (deployment) this.announce(run, deployment);
+    });
+    if (deployment) this.ctx.log('deployed', { runId: run.runId, ...deployment.result });
+  }
+
+  /** The promotion may have closed the issue already: the address is told there all the same. */
+  private announce(run: Run, deployment: Deployment): void {
+    this.ctx.effect(run, 'online', 'comment', { body: onlineLines(deployment).join('\n').trim(), onClosed: true });
+    if (notOnline(deployment) && !this.alone(run)) this.ctx.mail(run, 'online', '#' + run.issueNumber + ' is on the base branch' + notOnline(deployment), onlineLines(deployment).join('\n'));
+  }
+
+  private deployment(run: Run): Deployment | undefined {
+    return this.ctx.state.listArtifacts(run.runId).find(({ schema }) => schema === deploymentArtifact)?.content as Deployment | undefined;
+  }
+
   /**
    * After the promotion of a lot of an autonomous project: an issue for what is left of the request, or its last word.
    * Everything hangs on the preparation run of the lot, so that two promotions of it conclude once. Called in a transaction.
    */
   private conclude(project: Project, lot: Lot): void {
+    if (!isAutonomous(project)) return;
     const { state } = this.ctx;
     if (['follow-up', 'request-done', 'mail-request-done'].some((key) => state.getEffect(lot.runId, key))) return;
     const run = this.requireRun(lot.runId);
@@ -417,9 +495,11 @@ export class StoryFlow extends GraphFlow {
     const lots = [...this.prepare.lotsOf(project.id, this.prepare.instruction(run)).values()]
       .map((versions) => ({ name: versions.at(-1)!.lot, deliveries: this.deliveries(versions.at(-1)!) }));
     const left = checksLeft(lots.flatMap(({ deliveries }) => deliveries));
-    const body = requestDoneBody({ baseRef: project.baseRef, lots, later: lot.later, ...end });
+    const deployment = this.deployment(run);
+    const body = requestDoneBody({ baseRef: project.baseRef, lots, later: lot.later, ...(deployment ? { deployment } : {}), ...end });
     if (!lot.stories.some((story) => story.action === 'steering')) this.ctx.effect(run, 'request-done', 'comment', { body, closes: run.issueNumber, closedAs: 'completed' });
-    if (!end.followUp) this.ctx.mail(run, 'request-done', '#' + run.issueNumber + (end.stopped ? ' stops before the end of the request' : ' is done') + left, body);
+    else if (deployment) this.announce(run, deployment);
+    if (!end.followUp) this.ctx.mail(run, 'request-done', '#' + run.issueNumber + (end.stopped ? ' stops before the end of the request' : ' is done') + notOnline(deployment) + left, body);
   }
 
   /** The end of a lot is announced: an autonomous project promotes it. Called in the transaction that confirms the comment. */
