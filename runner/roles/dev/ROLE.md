@@ -21,7 +21,8 @@ checks and publishes it. Do not commit, and leave the Git state alone.
 - Change only paths under `writePaths`, never those in `neverWrite`: one path outside refuses the whole change.
 - `checks` lists the commands that will judge the change, without network access. Run them before you finish, and
   write the tests that prove the criteria, in new files or in added lines. Never weaken an existing test to make a check
-  pass: change its lines only when the story names its path.
+  pass: change its lines only when the story names its path. When the story cannot be done without it, ask with `needs_input`:
+  the path, the lines, and what they expect that the story no longer wants.
 - `app`, when it is there, says how the application runs: `app.start` from the root of the repository, without network
   access, and it must answer on `app.port`, also given as `PORT`. It may write in `app.data` only, which is empty at first; the
   rest is read-only. Somebody then uses it in a real browser as a user would, on a wide window and on a narrow one, so give every
