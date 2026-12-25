@@ -99,13 +99,18 @@ export class StoryFlow extends GraphFlow {
       .filter((run) => run.story?.lot === lot.lot && run.story.version === lot.version);
   }
 
+  /** The runs of the request a story belongs to: the preparation of every version of its lot, and the stories. */
+  private requestRuns(run: Run): Run[] {
+    const [first] = this.chain(this.requireRun(this.target(run).lot.runId));
+    return this.ctx.state.listRunsForIssue(run.repoId, run.issueNumber).filter((item) => item.createdAt >= first!.createdAt);
+  }
+
   /**
    * Answers given while the lot was prepared and in its earlier stories count for this one, and so do its own changes.
    * What the maintainer decided to keep is there too, so that no review sends it back again.
    */
   override answers(run: Run) {
-    const [first] = this.chain(this.requireRun(this.target(run).lot.runId));
-    const answered = this.answered(this.ctx.state.listRunsForIssue(run.repoId, run.issueNumber).filter((item) => item.createdAt >= first!.createdAt));
+    const answered = this.answered(this.requestRuns(run));
     const kept = this.storyRuns(run).flatMap(({ runId }) => this.ctx.state.listDecisions(runId)).filter(({ option }) => option === 'keep')
       .map(({ decisionId, text }) => ({ questionId: decisionId, question: text, answer: 'Keep the change as it is.' }));
     return answered.concat(kept, this.changes(run).map((answer, index) => (
@@ -1033,9 +1038,13 @@ export class StoryFlow extends GraphFlow {
     return { kind: 'candidate', sha, review: rules.length > 0 };
   }
 
-  /** What the story and the answers about it say it changes; a file cited as a reference is only read. */
+  /**
+   * What the story says it changes, with the answers given while its lot was prepared and in its own runs: those given to another
+   * story allow nothing here. A file cited as a reference is only read.
+   */
   private announced(run: Run): string {
-    return [run.brief.body.replace(/^References: .*$/gm, ''), ...this.answers(run).map(({ answer }) => answer)].join('\n');
+    const answers = this.answered([...this.chain(this.requireRun(this.target(run).lot.runId)), ...this.storyRuns(run)]);
+    return [run.brief.title, run.brief.body.replace(/^References: .*$/gm, ''), ...answers.map(({ answer }) => answer), ...this.changes(run)].join('\n');
   }
 
   /** What a story changes, and the packages it adds or brings to another version. */
@@ -1280,7 +1289,7 @@ export class StoryFlow extends GraphFlow {
     const chain = [...this.chain(this.requireRun(lot.runId)), ...this.chain(run)];
     return journalEntry({
       run, lot, story, candidates: this.candidates(run),
-      questions: chain.flatMap(({ runId }) => state.listQuestions(runId)), decisions: chain.flatMap(({ runId }) => state.listDecisions(runId)),
+      questions: this.requestRuns(run).flatMap(({ runId }) => state.listQuestions(runId)), decisions: chain.flatMap(({ runId }) => state.listDecisions(runId)),
       changes: this.changes(run), alone: this.alone(run),
       hypotheses: chain.flatMap(({ runId }) => state.listEvents({ runId })).filter((event) => event.type === 'hypothesis.recorded'),
     });

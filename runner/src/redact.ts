@@ -11,7 +11,8 @@ const patterns: [RegExp, string][] = [
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[jwt]'],
   [/\b(bearer|basic)\s+[A-Za-z0-9._~+/-]{12,}=*/gi, '$1 [credential]'],
   [/\b(password|passwd|secret|token|api[_-]?key|access[_-]?key)(\s*[:=]\s*)["']?[^\s"',;]{4,}/gi, '$1$2[credential]'],
-  [/(?<![\w.%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, '[email]'],
+  // `logo@2x.png` is a picture, not an address.
+  [/(?<![\w.%+-])[A-Za-z0-9._%+-]+@(?!\dx\.(?:png|jpe?g|webp|avif|gif|svg)\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, '[email]'],
 ];
 
 export function redact(text: string): string {

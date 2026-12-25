@@ -17,9 +17,12 @@ export const labelName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:._ -]{0,49}$/)
 export const repoPath = z.string().max(200)
   .regex(/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*(?:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$/)
   .refine((value) => value.length > 0 && !value.split('/').some((part) => part === '..' || part === '.'), 'Invalid repository path');
-/** A path an agent may name to be read: also a hidden one, such as `.neon/config.json`, which `repoPath` keeps out of what is written. */
-export const citedPath = z.string().max(200).regex(/^(?:[A-Za-z0-9_.][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_.][A-Za-z0-9_.-]*$/)
-  .refine((value) => !value.split('/').some((part) => part === '..' || part === '.' || part === '.git'), 'Invalid cited path');
+/**
+ * A path an agent may name to be read: any name a file can have, hidden ones such as `.neon/config.json` included, inside the
+ * repository and outside `.git`. What is written keeps to `repoPath`.
+ */
+export const citedPath = z.string().min(1).max(300).regex(/^[^\x00-\x1f\x7f]*$/)
+  .refine((value) => value.split('/').every((part) => !['', '.', '..', '.git'].includes(part.toLowerCase())), 'Invalid cited path');
 /** One label of a domain name, for the application of a project. */
 export function appNameOf(project: { name: string }): string {
   return project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '');

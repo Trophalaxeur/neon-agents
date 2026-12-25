@@ -23,7 +23,7 @@ import { redact } from './redact.js';
 import { loadRoles, type Role } from './roles.js';
 import { frozenMarker, type Attempt, type Effect, type EventInput, type EventType, type InboxItem, type Provider, type Recovery, type Run, type State } from './state.js';
 import { ownCommand, StoryFlow, storyProfile } from './story-flow.js';
-import { storyPull } from './story.js';
+import { maxAnswer, storyPull } from './story.js';
 import { ReportFlow, reportProfile } from './report-flow.js';
 import { UserFlow } from './user-flow.js';
 import type { WorkerRequest, WorkerResponse } from './worker/index.js';
@@ -65,7 +65,7 @@ export function parseCommand(body: string) {
   const match = /^\/neon answer (Q[1-9]\d{0,7}) +([^\n]*)([\s\S]*)$/.exec(normalized);
   if (!match) return undefined;
   const answer = (match[2]! + match[3]!).trim();
-  if (!answer || answer.length > 4000) return undefined;
+  if (!answer || answer.length > maxAnswer) return undefined;
   return { command: 'answer', questionId: match[1]!, answer } as const;
 }
 

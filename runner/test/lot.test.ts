@@ -68,10 +68,20 @@ test('keys, dependencies, reuse and references are checked against the plan and 
   assert.equal(refused([story('US1', { reuse: 9 })]).rule, 'known-reuse');
   assert.equal(refused([story('US1', { reuse: 1 })]).rule, 'known-reuse');
   assert.equal(refused([story('US1', { reuse: 5 }), story('US2', { reuse: 5 })]).rule, 'known-reuse');
-  for (const ref of ['docs/missing.md', '.neon/missing.json', '#9', '../etc/passwd', '/etc/passwd', '.git/config']) {
-    assert.equal(refused([story('US1', { refs: [ref] })]).rule, 'refs-exist', ref);
+  const known = facts([]).pathExists;
+  for (const ref of ['docs/missing.md', '.neon/missing.json', '#9', '../etc/passwd', '/etc/passwd', '.git/config', 'docs/.GIT/config', 'src//shelf.ts']) {
+    // Such a path is not even looked up.
+    const { rule, verdict } = refused([story('US1', { refs: [ref] })], { pathExists: (path) => known(path) || !/missing/.test(path) });
+    assert.deepEqual([rule, verdict], ['refs-exist', 'refused'], ref);
   }
   assert.equal(refused([story('US1', { refs: ['#1', '#5', 'src/', 'docs/spec.md#alerts', '.neon/config.json'] })]).verdict, 'allowed');
+  assert.equal(refused([story('US1', { refs: ['docs/C#/guide.md'] })], { pathExists: (path) => path === 'docs/C#/guide.md' }).verdict, 'allowed');
+});
+
+test('a story keeps the exact name of the files it cites', () => {
+  const refs = ['app/@modal/[id]/page.tsx', 'public/logo@2x.png'];
+  const lot = planLot({ repoId: 1, lot: 'lot-pilote', version: 1, runId: 'run-1', createdAt: 1, steeringIssue: 1 }, [story('US1', { refs })]);
+  assert.deepEqual(lot.stories[0]!.refs, refs);
 });
 
 test('the lot hash covers the approved fields, not the numbers of issues created later', () => {

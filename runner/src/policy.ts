@@ -43,12 +43,18 @@ export function intersectPaths(left: string[], right: string[]): string[] {
 export function checkFiles(checks: Check[]): string[] {
   const files = new Set<string>();
   for (const check of checks) {
-    for (const raw of check.run.split(/\s+/)) {
+    let folder = '';
+    let before = '';
+    for (const raw of check.run.split(/[\s;&|()]+/)) {
       const token = raw.replace(/^['"]|['"]$/g, '').replace(/^\.\//, '');
+      const entered = before === 'cd';
+      before = token;
       if (!token || token.startsWith('-') || token.startsWith('/')) continue;
-      if (!/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_-]*\.[A-Za-z0-9]+$/.test(token)) continue;
+      if (entered) folder += token.replace(/\/*$/, '/');
+      if (entered || !/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_-]*\.[A-Za-z0-9]+$/.test(token)) continue;
       if (!token.includes('/') && !/\.(?:sh|mjs|cjs|js|ts|py)$/.test(token)) continue;
-      files.add(token);
+      // A `cd` may last until the end or not: both places count.
+      files.add(token).add(folder + token);
     }
   }
   return [...files].sort();
@@ -66,11 +72,21 @@ export function mayWrite(rights: Rights, path: string): boolean {
   return rights.write.some((entry) => covers(entry, path)) && !rights.excluded.some((entry) => covers(entry, path));
 }
 
-/** Whether the contract keeps a story for the maintainer. A reference to a whole document covers its headings, both ways. */
+/** A cited place: the path, and the letters of its heading, which a document and a link write differently. */
+function placeOf(ref: string): { path: string; heading: string } {
+  const [path, ...heading] = ref.split('#');
+  return { path: path!.replace(/\/+$/, ''), heading: heading.join('#').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') };
+}
+
+/** Whether the contract keeps a story for the maintainer. A reference to a whole document or folder covers what is in it, both ways. */
 export function isHumanStop(stops: string[], story: Pick<LotStory, 'refs' | 'issue'>): boolean {
   const cited = story.issue === undefined ? story.refs : ['#' + story.issue, ...story.refs];
-  return stops.some((stop) => cited.some((ref) => ref === stop || (!ref.startsWith('#')
-    && ref.split('#')[0] === stop.split('#')[0] && (!ref.includes('#') || !stop.includes('#')))));
+  return stops.some((stop) => cited.some((ref) => {
+    if (stop.startsWith('#') || ref.startsWith('#')) return ref === stop;
+    const [a, b] = [placeOf(stop), placeOf(ref)];
+    if (a.path !== b.path) return a.path.startsWith(b.path + '/') || b.path.startsWith(a.path + '/');
+    return !a.heading || !b.heading || a.heading === b.heading;
+  }));
 }
 
 const testFile = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]+\.py$|_test\.[A-Za-z]+$/;
@@ -111,7 +127,7 @@ export function silencedTests(changes: ChangeStat[], announced: string, versions
 
 /** What says which tests and which rules the checks apply, read by a tool on its own. */
 const settingsFile = new RegExp('(?:^|/)(?:' + [
-  '(?:GNU)?[Mm]akefile', '[\\w.-]+\\.mk', '(?:vitest|vite|jest|mocha|ava|playwright|eslint|stylelint|biome|babel|prettier)\\.config\\.(?:[cm]?[jt]s|json)', 'karma\\.conf(?:ig)?\\.[cm]?[jt]s', 'vitest\\.workspace\\.\\w+',
+  '(?:GNU)?[Mm]akefile', '[\\w.-]+\\.mk', '(?:vitest|vite|jest|mocha|ava|playwright|cypress|eslint|stylelint|biome|babel|prettier)\\.config\\.(?:[cm]?[jt]s|json)', 'karma\\.conf(?:ig)?\\.[cm]?[jt]s', 'vitest\\.workspace\\.\\w+',
   '\\.(?:mocharc|eslintrc|stylelintrc|babelrc|nycrc|c8rc|prettierrc)(?:\\.[a-z]+)?', '\\.(?:eslint|prettier)ignore', 'biome\\.jsonc?', 'tsconfig[\\w.-]*\\.json',
   'pyproject\\.toml', 'pytest\\.ini', 'tox\\.ini', 'setup\\.cfg', 'conftest\\.py', '\\.?ruff\\.toml',
 ].join('|') + ')$');

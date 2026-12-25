@@ -22,6 +22,8 @@ const contract = repoContractV2Schema.parse({
 test('effective rights are profile, contract and operator together, minus what Neon never writes', () => {
   assert.deepEqual(intersectPaths(['src/', 'docs/'], ['docs/guide/', 'src/', 'README.md']), ['docs/guide/', 'src/'])
   assert.deepEqual(checkFiles(contract.checks), ['scripts/lint.sh', 'test/run.mjs'])
+  const run = (command: string) => checkFiles([{ name: 'test', run: command, blocking: true }])
+  assert.deepEqual(run('(cd tools/bench && node run.mjs); sh ./all.sh;'), ['all.sh', 'run.mjs', 'tools/bench/all.sh', 'tools/bench/run.mjs'])
 
   const story = rightsFor('story', contract, ['src/', 'docs/', 'test/run.mjs', '.github/'])
   assert.deepEqual(story.write, ['docs/', 'src/'])
@@ -93,6 +95,10 @@ test('a story kept for the maintainer is found by its issue, its file or its sec
   assert.ok(cites(['docs/spec.md#payments'], 'docs/spec.md'))
   assert.ok(!cites(['docs/spec.md#payments'], 'docs/spec.md#statistics', 'src/shelf.ts'))
   assert.ok(!cites(['#1'], '#2'))
+  // The heading as it is written in the document, or the folder around it.
+  assert.ok(cites(['docs/spec.md#payments-and-refunds'], 'docs/spec.md#Payments and refunds'))
+  for (const around of ['docs/', 'docs', 'docs/spec.md/']) assert.ok(cites(['docs/spec.md#payments'], around), around)
+  assert.ok(cites(['infra/'], 'infra/network.tf') && !cites(['infra/'], 'infrared.md') && !cites(['docs/spec.md'], 'docs/spec.md.bak'))
   assert.ok(!isHumanStop(['#14'], { refs: [], issue: undefined }))
 })
 
@@ -136,11 +142,11 @@ test('what the checks run or read must be announced too, new files included', ()
     ...same, scripts: { ...scripts, pretest: 'rm -r test', start: 'true' }, devDependencies: { mocha: 'npm:nothing@1.0.0' }, imports: { '#src/*': './stub/*' }, jest: { bail: false },
   })), ['scripts.pretest', 'scripts.start', 'devDependencies.mocha', 'imports.#src/*', 'jest'])
 
-  const changes = ['package.json', 'web/package.json', 'Makefile', 'rules.mk', 'vitest.config.ts', 'karma.conf.js', '.nycrc.json', 'tsconfig.json', 'pyproject.toml', 'scripts/run-tests.sh', 'scripts/seed.sh', 'src/main.js', 'src/config.ts', 'src/makefile.ts', 'docs/jest.config.md']
+  const changes = ['package.json', 'web/package.json', 'Makefile', 'rules.mk', 'vitest.config.ts', 'karma.conf.js', 'cypress.config.ts', '.nycrc.json', 'tsconfig.json', 'pyproject.toml', 'scripts/run-tests.sh', 'scripts/seed.sh', 'src/main.js', 'src/config.ts', 'src/makefile.ts', 'docs/jest.config.md']
     .map((path) => ({ path, lines: 3, removed: 0 }))
   const versions = (path: string): [string, string] => [before, path === 'package.json' ? before : JSON.stringify({ ...same, scripts: { ...scripts, test: 'true' } })]
   const checks = [{ name: 'test', run: 'npm test', blocking: true }]
-  const touched = ['web/package.json#scripts.test', 'Makefile', 'rules.mk', 'vitest.config.ts', 'karma.conf.js', '.nycrc.json', 'tsconfig.json', 'pyproject.toml', 'scripts/run-tests.sh']
+  const touched = ['web/package.json#scripts.test', 'Makefile', 'rules.mk', 'vitest.config.ts', 'karma.conf.js', 'cypress.config.ts', '.nycrc.json', 'tsconfig.json', 'pyproject.toml', 'scripts/run-tests.sh']
   assert.deepEqual(changedSettings(changes, 'Add marked to web/package.json.', versions, checks), touched)
   assert.deepEqual(changedSettings(changes, 'The tests now run with `make`: change Makefile, `web/package.json#scripts.test` and `vitest.config.ts`.', versions, checks),
     touched.filter((path) => !['web/package.json#scripts.test', 'Makefile', 'vitest.config.ts'].includes(path)))

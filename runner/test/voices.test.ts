@@ -51,7 +51,8 @@ test('a failed check shows the end of its log, fenced and without a credential',
   const log = Array.from({ length: 50 }, (_, index) => 'line ' + (index + 1)).join('\n') + '\n```\n</details> @octocat ' + leakedSecrets + '\n';
   const text = failedChecks([{ name: 'test', log }, { name: 'silent', log: ' \n' }]).join('\n');
   assert.match(text, /<summary>End of the test log<\/summary>/);
-  assert.ok(text.includes('\nline 50\n') && !text.includes('line 22\n') && !text.includes('silent'));
+  assert.ok(text.includes('\nline 50\n') && !text.includes('line 22\n'));
+  assert.match(text, /^The silent check failed and wrote nothing\.$/m);
   assert.equal(text.match(/```/g)?.length, 2);
   assert.equal(text.match(/<\/details>/g)?.length, 1);
   assert.doesNotMatch(text, /NEON_SENTINEL|ghp_|sk-proj|ops@|@octocat/);

@@ -1,0 +1,14 @@
+id: auto-announced-checks
+title: The title of a story may announce a change of what the checks read
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+  - issue: { title: List the tests in test/vitest.config.mjs, body: "The runner has to know them.\n\nneon-sim: loose\nneon-sim: story" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - check: { contents: { "main:test/vitest.config.mjs": include } }
+expect:
+  mailed: ["#1 is done"]

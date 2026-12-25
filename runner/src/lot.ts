@@ -37,6 +37,11 @@ export function line(text: string, max: number): string {
   return defuse(text).replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max);
 }
 
+/** A reference keeps the exact name of its file, `app/@modal/page.tsx` included: it is only ever shown as code, where `@` calls nobody. */
+function cited(ref: string): string {
+  return redact(ref).replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+}
+
 export function block(text: string, max: number): string {
   return defuse(text).replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ').trim().slice(0, max);
 }
@@ -82,8 +87,9 @@ function cycle(stories: Pick<LotStory, 'key' | 'deps'>[]): string[] | undefined 
 function refExists(ref: string, facts: PlanFacts): boolean {
   const issue = /^#([1-9]\d{0,8})$/.exec(ref);
   if (issue) return facts.snapshot.includes(Number(issue[1])) || Number(issue[1]) === facts.steering;
-  const path = ref.split('#')[0]!.replace(/\/$/, '');
-  return citedPath.safeParse(path).success && facts.pathExists(path);
+  // What follows `#` is a heading, unless the name of the file holds one.
+  return [ref, ref.split('#')[0]!].map((path) => path.replace(/\/$/, ''))
+    .some((path) => citedPath.safeParse(path).success && facts.pathExists(path));
 }
 
 /**
@@ -184,7 +190,7 @@ export function planLot(identity: LotIdentity, stories: StoryDraft[], later = ''
     ...identity, status: 'proposing', route: 'prepare-backlog', ...(later.trim() ? { later: line(later, 1000) } : {}),
     stories: stories.map((story): LotStory => kept(humanStops, {
       key: story.key, title: line(story.title, 200), summary: block(story.summary, 2000),
-      criteria: story.criteria.map((item) => line(item, 500)), deps: story.deps, refs: story.refs.map((ref) => line(ref, 300)),
+      criteria: story.criteria.map((item) => line(item, 500)), deps: story.deps, refs: story.refs.map(cited),
       size: story.size, introduces: story.introduces,
       action: story.reuse === 0 ? 'create' : story.update ? 'update' : 'reuse',
       ...(story.reuse === 0 ? {} : { issue: story.reuse }),
@@ -198,7 +204,7 @@ export function singleLot(identity: LotIdentity, route: 'fix' | 'story', title: 
   return sealed({
     ...identity, status: 'proposing', route,
     stories: [kept(humanStops, {
-      key: 'US1', title: line(title, 200), summary: block(reason, 2000), criteria: [], deps: [], refs: refs.map((ref) => line(ref, 300)),
+      key: 'US1', title: line(title, 200), summary: block(reason, 2000), criteria: [], deps: [], refs: refs.map(cited),
       size: 'S', introduces: [], action: 'steering', issue: identity.steeringIssue,
     })],
   }, texts);

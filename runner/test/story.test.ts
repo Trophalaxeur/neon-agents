@@ -319,6 +319,13 @@ test('when dev gives up after a red check, the outcome holds the failed check an
   const red = recorded([{ kind: 'candidate', sha: sha1 }, giveUp], { red: [sha1] });
   assert.deepEqual(await runStory(buildStoryGraph(red.ports, saver, fast), 'gave-up', briefFixture('run-gave-up')),
     { kind: 'blocked', reason: giveUp.reason, cycles: 2, failed: [{ name: 'tests', log: 'expected 3, got 2' }] });
+  // Neither a refused correction nor a commit examined twice hides it or repeats it.
+  const refused: DevResult = { kind: 'refused', reason: '.github/ci.yml is outside the paths this story may write.' };
+  for (const between of [refused, { kind: 'candidate', sha: sha1 } as const]) {
+    const later = recorded([{ kind: 'candidate', sha: sha1 }, between, giveUp], { red: [sha1] });
+    assert.deepEqual(await runStory(buildStoryGraph(later.ports, saver, fast), 'gave-up-after-' + between.kind, briefFixture('run-' + between.kind)),
+      { kind: 'blocked', reason: giveUp.reason, cycles: 3, failed: [{ name: 'tests', log: 'expected 3, got 2' }] });
+  }
   const base = recorded([giveUp], { red: [briefFixture('run-red-base').baseSha] });
   assert.deepEqual(await runStory(buildStoryGraph(base.ports, saver, fast), 'red-base', { ...briefFixture('run-red-base'), baseline: true }),
     { kind: 'blocked', reason: giveUp.reason, cycles: 1, baseRed: true });

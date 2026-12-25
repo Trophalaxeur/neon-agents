@@ -213,8 +213,10 @@ export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointS
       if (result.kind === 'candidate') return { cycle, candidateSha: result.sha, needsReview: result.review === true, feedback: [] };
       if (result.kind === 'needs_input') return { cycle, outcome: { kind: 'needs_input', question: result.question, cycles: cycle } };
       if (result.kind === 'refused' && cycle <= state.brief.fixCycles) return { cycle, candidateSha: undefined, feedback: ['boundary: ' + result.reason] };
-      // Dev gave up: what the checks said about its last candidate is what the maintainer needs to judge that.
-      const failed = state.checkResults.filter((item) => item.sha === state.candidateSha && item.blocking && !item.passed);
+      // Dev gave up: what the checks said about the last candidate they saw is what the maintainer needs to judge that.
+      const examined = state.checkResults.at(-1)?.sha;
+      const failed = state.brief.checks.flatMap(({ name }) => state.checkResults.findLast((item) => item.sha === examined && item.name === name) ?? [])
+        .filter((item) => item.blocking && !item.passed);
       return { cycle, outcome: {
         kind: 'blocked', reason: result.reason, cycles: cycle, ...(state.redBase ? { baseRed: true } : {}),
         ...(failed.length ? { failed: failed.map(({ name, log }) => ({ name, log })) } : {}),

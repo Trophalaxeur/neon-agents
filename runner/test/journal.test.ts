@@ -171,7 +171,7 @@ test('redaction runs before the journal and the artifacts are written', (t) => {
   const written = JSON.stringify([event, state.listEvents(), state.listArtifacts('run-1')])
   for (const secret of secrets) assert.equal(written.includes(secret.split('\n')[0]!), false, secret)
   assert.match(written, /\[sentinel\].*\[github-token\].*\[api-key\].*\[email\].*\[private-key\].*password=\[credential\]/)
-  assert.equal(redact('Status: Ready'), 'Status: Ready')
+  assert.equal(redact('Status: Ready, public/logo@2x.png'), 'Status: Ready, public/logo@2x.png')
   assert.deepEqual(redactValue({ count: 3, ok: true, none: null }), { count: 3, ok: true, none: null })
   assert.equal(escapeHtml('<a href="x">\'&</a>'), '&lt;a href=&quot;x&quot;&gt;&#39;&amp;&lt;/a&gt;')
 })

@@ -8,6 +8,9 @@ import type { LookVerdict, QaVerdict, StoryOutcome } from './graphs/story.js';
 import type { Decision, Lot, LotStory, NeonEvent, Question, Run } from './state.js';
 import { findings } from './voices.js';
 
+/** Longest answer Neon takes from a comment; the journal keeps it whole. */
+export const maxAnswer = 4000;
+
 /** `ordinal` counts the pull requests of the story: a second one never reuses the branch of the first. */
 export function storyBranch(lot: string, version: number, key: string, ordinal: number): string {
   return 'neon/' + lot + '/v' + version + '-' + key.toLowerCase() + (ordinal > 1 ? '-' + ordinal : '');
@@ -151,10 +154,10 @@ export function logEnd(log: string): string {
 
 /** The end of the log of each failed check, folded. */
 export function failedChecks(failed: { name: string; log: string }[]): string[] {
-  return failed.filter(({ log }) => log.trim()).flatMap(({ name, log }) => [
+  return failed.flatMap(({ name, log }) => log.trim() ? [
     '', '<details><summary>End of the ' + line(name, 60) + ' log</summary>', '',
     '```text', block(logEnd(log), 3000).replaceAll('```', "'''"), '```', '', '</details>',
-  ]);
+  ] : ['', 'The ' + line(name, 60) + ' check failed and wrote nothing.']);
 }
 
 /** What became of the base branch in the test environment, after a promotion. */
@@ -241,7 +244,7 @@ export function journalEntry(record: StoryRecord): string {
     ...section('Proportionality review', review ? [review.verdict + ': ' + line(review.reason, 1000)] : []),
     ...section('Assumptions', hypotheses.map((event) => line(String(event.data.id) + ' · ' + String(event.data.choice) + ' (' + String(event.data.reason) + ')', 1000))),
     ...section('Answers', questions.filter((item) => item.answer !== undefined)
-      .map((item) => line(item.questionId + ' · ' + item.text, 1000) + ' → ' + line(item.answer!, 1000))),
+      .map((item) => line(item.questionId + ' · ' + item.text, 1000) + ' → ' + line(item.answer!, maxAnswer))),
     ...section('Decisions', decisions.filter((item) => item.option !== undefined).map((item) => line(item.decisionId + ' · ' + item.text, 1000) + ' → ' + item.option)),
     ...section(alone ? 'Changes asked for' : 'Changes the maintainer asked for', [...changes.map((text) => line(text, 1000)),
       ...(run.mergedEarly ? ['The pull request was merged before the last change asked for was ready: it is not included.'] : [])]),
