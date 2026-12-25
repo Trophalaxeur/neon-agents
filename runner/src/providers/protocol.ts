@@ -36,7 +36,8 @@ export type ProviderUsage = {
 export type Hypothesis = { choice: string; reason: string; alternatives: string[] };
 
 export type ProviderResult = {
-  outcome: 'candidate' | 'needs_input' | 'blocked' | 'quota' | 'retry' | 'interrupted' | 'output';
+  /** `install`: dev wants the npm packages its manifest names before it goes on. */
+  outcome: 'candidate' | 'install' | 'needs_input' | 'blocked' | 'quota' | 'retry' | 'interrupted' | 'output';
   message: string;
   sessionId?: string;
   resetAt?: number;
@@ -72,7 +73,7 @@ export function timestampMs(seconds: unknown): number | undefined {
   return seconds * 1000;
 }
 
-const outcomes = ['candidate', 'needs_input', 'blocked'] as const;
+const outcomes = ['candidate', 'install', 'needs_input', 'blocked'] as const;
 const hypothesis = z.strictObject({
   choice: z.string().trim().min(1).max(300),
   reason: z.string().trim().min(1).max(500),

@@ -2,14 +2,16 @@
 // or checks run on the exported candidate archive. It executes them without a container, so it is only meant for
 // the synthetic seeds under runner/fixtures/.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { PlayReport, Visit } from '../look.js';
+import { keyOf, lockFile, manifestFile } from '../packages.js';
 import type { WorkerRequest, WorkerResponse } from '../worker/index.js';
 import { maxCheckLog, type Change } from '../worker/protocol.js';
 import { scriptedRole, scriptedTurn } from './script.js';
 
+type InstallRequest = Extract<WorkerRequest, { op: 'installStart' }>;
 type Finished = Extract<WorkerResponse, { state: 'finished' }>;
 
 const blankPicture = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
@@ -21,10 +23,17 @@ export interface VerificationRecord {
   output: string;
 }
 
+function changeOf(path: string, text: string): Change {
+  const bytes = Buffer.from(text);
+  return { path, content: bytes.toString('base64'), mode: '100644', bytes: bytes.length };
+}
+
 export class InProcessWorker {
   readonly verifications: VerificationRecord[] = [];
   private readonly finished = new Map<string, Finished>();
   private readonly candidates = new Map<string, Change[]>();
+  /** Names of the packages behind each key. */
+  private readonly installed = new Map<string, string[]>();
 
   constructor(private readonly spool: string) {}
 
@@ -47,12 +56,8 @@ export class InProcessWorker {
           return { ok: true, state: 'running' };
         }
         const turn = scriptedTurn(request.prompt);
-        this.candidates.set(request.runId, Object.entries(turn.files).flatMap(([path, text]) => {
-          // Only the last turn is kept here, so there is nothing to remove from an earlier one.
-          if (text === null) return [];
-          const bytes = Buffer.from(text);
-          return { path, content: bytes.toString('base64'), mode: '100644', bytes: bytes.length };
-        }));
+        // Only the last turn is kept here, so there is nothing to remove from an earlier one.
+        this.candidates.set(request.runId, Object.entries(turn.files).flatMap(([path, text]) => text === null ? [] : changeOf(path, text)));
         this.finish(request.attemptId, {
           outcome: turn.outcome, message: turn.message, sessionId: 'sim-thread', ...(turn.hypotheses ? { hypotheses: turn.hypotheses } : {}),
         });
@@ -64,16 +69,44 @@ export class InProcessWorker {
         return { ok: true, state: 'running' };
       }
       case 'checkStart': {
-        const { passed, exitCode, output } = this.examine(request.runId, request.sha, ['-o', 'pipefail', '-c', request.command]);
+        const { passed, exitCode, output } = this.examine(request.runId, request.sha, ['-o', 'pipefail', '-c', request.command], request.packages);
         this.finish(request.attemptId, { outcome: 'check', sha: request.sha, passed, exitCode, log: output.slice(-maxCheckLog) });
         return { ok: true, state: 'running' };
       }
+      case 'installStart':
+        this.finish(request.attemptId, this.install(request));
+        return { ok: true, state: 'running' };
       case 'picture':
         return { ok: true, picture: blankPicture };
       case 'playStart':
         this.finish(request.attemptId, { outcome: 'play', sha: request.sha, report: this.play(request.visits) });
         return { ok: true, state: 'running' };
     }
+  }
+
+  /** Nothing is downloaded: every package exists, in the version asked for, but `no-such-package`. */
+  private install({ runId, sha }: InstallRequest): Finished['result'] {
+    const files = this.candidates.get(runId) ?? [];
+    const text = (path: string): string | undefined => {
+      const left = files.find((file) => file.path === path)?.content ?? undefined;
+      if (!sha) return left === undefined ? undefined : Buffer.from(left, 'base64').toString();
+      const { status, stdout } = spawnSync('tar', ['--extract', '--to-stdout', '--file', join(this.spool, runId, 'candidate.tar'), path], { encoding: 'utf8' });
+      return status === 0 ? stdout : undefined;
+    };
+    const manifest = text(manifestFile);
+    const { dependencies = {} } = JSON.parse(manifest ?? '{}') as { dependencies?: Record<string, string> };
+    const names = Object.keys(dependencies);
+    if (names.includes('no-such-package')) {
+      return { outcome: 'packages', installed: false, log: "npm error code E404\nnpm error 404  'no-such-package@1.0.0' is not in this registry." };
+    }
+    if (manifest === undefined || !names.length) return { outcome: 'packages', installed: true, log: '' };
+    const lock = sha ? text(lockFile) ?? '' : JSON.stringify({ lockfileVersion: 3, packages: {
+      '': { dependencies }, ...Object.fromEntries(names.map((name) => ['node_modules/' + name, { version: dependencies[name], license: 'MIT' }])),
+    } }, null, 2) + '\n';
+    if (!sha) this.candidates.set(runId, [...files.filter(({ path }) => path !== lockFile), changeOf(lockFile, lock)]);
+    const key = keyOf(manifest, lock);
+    this.installed.set(key, names);
+    return { outcome: 'packages', installed: true, key, log: '' };
   }
 
   /** No browser here: every step works, except those that name something `Missing`, and a visit ends on a blank picture. */
@@ -88,12 +121,17 @@ export class InProcessWorker {
   }
 
   /** Runs bash with these arguments in the exported candidate. */
-  private examine(runId: string, sha: string, script: string[]): { passed: boolean; exitCode: number; output: string } {
+  private examine(runId: string, sha: string, script: string[], packages?: string): { passed: boolean; exitCode: number; output: string } {
     const dir = mkdtempSync(join(tmpdir(), 'neon-sim-verify-'));
     try {
       execFileSync('tar', ['--extract', '--file', join(this.spool, runId, 'candidate.tar'), '--directory', dir,
         // Commits carry the virtual clock, ahead of the real one.
         '--no-same-owner', '--no-same-permissions', '--warning=no-timestamp']);
+      for (const name of this.installed.get(packages ?? '') ?? []) {
+        mkdirSync(join(dir, 'node_modules', name), { recursive: true });
+        writeFileSync(join(dir, 'node_modules', name, 'package.json'), JSON.stringify({ name, main: 'index.js' }));
+        writeFileSync(join(dir, 'node_modules', name, 'index.js'), '');
+      }
       const run = spawnSync('/bin/bash', script, {
         cwd: dir, env: { PATH: dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL: 'C' }, encoding: 'utf8', timeout: 60_000,
       });

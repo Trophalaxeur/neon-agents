@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
-import { appSchema, commandLine } from './look.js';
+import { appSchema, commandLine, sourceName } from './look.js';
 
 const path = z.string().refine(isAbsolute, 'Expected an absolute path');
 const positiveId = z.number().int().positive().safe();
@@ -114,6 +114,9 @@ const configSchema = z.strictObject({
   }).default({ write: 1, read: 1, check: 2 }),
   /** The test environment, a service apart: what the base branch of a project holds is online at `https://<project>.<domain>`. */
   apps: z.strictObject({ socket: path, spoolPath: path, domain: z.string().max(200).regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/) }).optional(),
+  /** Data from outside the repositories that projects may read, at `/sources/<name>`; the services know where each one is. */
+  sources: z.array(z.strictObject({ name: sourceName, description: z.string().min(1).max(500) })).max(10)
+    .refine((sources) => new Set(sources.map(({ name }) => name)).size === sources.length, 'Source names must be unique').default([]),
   /** Where the dashboard is served, for the links of the reports. */
   dashboardUrl: z.url({ protocol: /^https$/ }).optional(),
   // Uptime Kuma push monitor (the URL holds its token) and msmtp heads-up mails.
@@ -179,6 +182,8 @@ export const repoContractV2Schema = z.strictObject({
   calibration: z.number().int().min(0).max(10).default(3),
   /** Review of each candidate against its criteria, by a fresh session that never saw the dev turn. */
   qa: z.boolean().default(true),
+  /** Stories may add npm packages: Neon installs them, and writes the lock file that names them. */
+  packages: z.literal('npm').optional(),
   /** How the application runs, when the project is one: each candidate is then used in a browser before it is merged. */
   app: appSchema.optional(),
   /** What only the maintainer may let through: an issue (`#12`), a document, or one heading of it (`docs/plan.md#release`). */

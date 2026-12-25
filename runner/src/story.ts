@@ -104,6 +104,8 @@ export function changeReply(run: Run, dev: string): string {
 export interface StoryReport {
   /** The story's own change, without what the integration branch brought. */
   changed: ChangeStat[];
+  /** npm packages it adds, or brings to another version: `d3 7.9.0 (ISC)`. */
+  packages?: string[];
   /** The integration branch moved: only the checks ran again, on the merged result. */
   rechecked: boolean;
   /** Stories the maintainer merges first, from the project contract. */
@@ -133,6 +135,7 @@ export function resultBody(facts: {
     ...(changed.length ? ['- **Changed**: ' + changed.length + (changed.length > 1 ? ' files' : ' file') + ', '
       + changed.slice(0, maxListedFiles).map((item) => '`' + line(item.path, 200).replaceAll('`', "'") + '` (' + item.lines + (item.lines === 1 ? ' line)' : ' lines)')).join(', ')
       + (more > 0 ? ' and ' + more + ' more' : '') + '.'] : []),
+    ...(report?.packages ? ['- **New packages**: ' + report.packages.map((item) => line(item, 100)).join(', ') + '.'] : []),
     ...(outcome.qaRework ? ['- **Sent back once by the quality review**: ' + sentBack(outcome.qaRework)] : []),
     ...(outcome.lookRework ? ['- **Sent back once by the look at the application**: ' + sentBack(outcome.lookRework)] : []),
     ...(changes.length ? ['- **' + (alone ? 'Asked for' : 'You asked for') + '**: ' + changes.map((text) => line(text, 300)).join(' · ')] : []),

@@ -147,6 +147,7 @@ class FixtureWorker {
         return { ok: true, state: 'running' };
       case 'checkStart':
       case 'playStart':
+      case 'installStart':
       case 'picture':
         throw new Error('The POC flow runs one verifier, no contract check');
       case 'candidate':
@@ -197,6 +198,7 @@ function harness(t: TestContext, fixture = false) {
     stageVerification(_runId, sha) { assert.equal(sha, candidateSha); },
     async prepareRead() { throw new Error('The POC flow reads no contract v2'); },
     pathExists() { throw new Error('The POC flow checks no reference'); },
+    read() { throw new Error('The POC flow reads no file'); },
     async push(_project, runId, sha, ref) {
       pushes.push({ runId, sha, ref });
       gh.branches.set(ref, sha);

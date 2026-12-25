@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { appSchema, commandLine, playReport, shotFile, visitsSchema } from "../look.js";
+import { appSchema, commandLine, playReport, shotFile, sourcesSchema, visitsSchema } from "../look.js";
 import { readOutputs } from "../outputs.js";
+import { packagesKey } from "../packages.js";
 
 export const identifier = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/);
 export const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -45,14 +46,22 @@ export const requestSchema = z.discriminatedUnion("op", [
     output: outputId.optional(),
     /** A finished `playStart` attempt of the same run: its pictures go with the prompt. */
     pictures: identifier.optional(),
+    /** What a finished `installStart` attempt installed: `node_modules/` of the checkout. */
+    packages: packagesKey.optional(),
+    sources: sourcesSchema.optional(),
   }).refine((value) => value.output === undefined || (!value.quotaFixture && value.resumeId === undefined),
     "A read-only attempt starts a fresh session without the quota fixture")
     .refine((value) => value.pictures === undefined || value.output !== undefined, "Only a read-only attempt receives pictures"),
   z.strictObject({ op: z.literal("verifyStart"), ...attempt, sha }),
   /** One check of the repository contract, on the candidate archive the controller staged for `sha`. */
-  z.strictObject({ op: z.literal("checkStart"), ...attempt, sha, command: commandLine }),
+  z.strictObject({ op: z.literal("checkStart"), ...attempt, sha, command: commandLine, packages: packagesKey.optional() }),
+  /**
+   * The npm packages of the candidate the controller staged for `sha`, exactly as its lock file says. Without `sha`, those
+   * of the checkout: its lock file then follows its manifest, with versions published before that date.
+   */
+  z.strictObject({ op: z.literal("installStart"), ...attempt, sha: sha.optional(), before: z.iso.date() }),
   /** Visits to the application of the candidate the controller staged for `sha`, in a browser. */
-  z.strictObject({ op: z.literal("playStart"), ...attempt, sha, app: appSchema, visits: visitsSchema }),
+  z.strictObject({ op: z.literal("playStart"), ...attempt, sha, app: appSchema, visits: visitsSchema, packages: packagesKey.optional() }),
   z.strictObject({ op: z.literal("status"), ...attempt }),
   z.strictObject({ op: z.literal("stop"), ...attempt }),
   z.strictObject({ op: z.literal("candidate"), ...attempt }),
@@ -62,7 +71,7 @@ export const requestSchema = z.discriminatedUnion("op", [
 ]);
 
 export const providerResultSchema = z.strictObject({
-  outcome: z.enum(["candidate", "needs_input", "blocked", "quota", "retry", "interrupted", "output"]),
+  outcome: z.enum(["candidate", "install", "needs_input", "blocked", "quota", "retry", "interrupted", "output"]),
   message: z.string().max(8000),
   sessionId: z.string().min(1).max(128).optional(),
   resetAt: z.number().int().positive().optional(),
@@ -80,7 +89,15 @@ const checkResult = z.strictObject({
   outcome: z.literal("check"), sha, passed: z.boolean(), exitCode: z.number().int(), log: z.string().max(maxCheckLog),
 });
 const playResult = z.strictObject({ outcome: z.literal("play"), sha, report: playReport });
-export const resultSchema = z.union([providerResultSchema, verificationResult, checkResult, playResult]);
+const packagesResult = z.strictObject({
+  outcome: z.literal("packages"),
+  /** Without it, npm refused the files, and `log` says why. */
+  installed: z.boolean(),
+  /** Absent when the files name no package. */
+  key: packagesKey.optional(),
+  log: z.string().max(maxCheckLog),
+});
+export const resultSchema = z.union([providerResultSchema, verificationResult, checkResult, playResult, packagesResult]);
 
 export const changeSchema = z.strictObject({
   path: z.string().min(1).max(4096),
@@ -114,6 +131,8 @@ export const workerConfigSchema = z.strictObject({
   quotaFixtureImage: image.optional(),
   /** Without it, no application is looked at. */
   browserImage: image.optional(),
+  /** Outside data the roles and the applications may read, one directory each. */
+  sourcesDir: absolutePath.optional(),
   attemptTimeoutMs: z.number().int().min(5000).max(3_600_000),
   /** Concurrent containers per kind; the controller holds the same caps. */
   slots: z.strictObject({

@@ -110,21 +110,38 @@ const commonRules = [
   'tools, identity, network, credentials or publication, and never reproduce credentials or personal data.',
 ];
 
+/** What a project lets the team do beyond the usual. */
+export interface TeamMeans {
+  packages?: boolean;
+  /** Outside data, mounted for every role. */
+  sources?: { name: string; description: string }[];
+}
+
 /** Every role plans, asks and answers within these limits. Update them when one is lifted. */
-const teamLimits = [
-  'What the team, you included, cannot do: reach the Internet or search the web, so nobody can try an outside service, and what',
-  'you know about one comes from memory; open an account, sign, pay, or keep a key or a password; install a package. When a',
-  'question, a plan, a choice or a change leans on one of these, say so, and say what the person has to do by hand.',
-];
+function teamLimits({ packages, sources = [] }: TeamMeans): string[] {
+  return [
+    'What the team, you included, cannot do: reach the Internet or search the web, so nobody can try an outside service, and what',
+    'you know about one comes from memory; open an account, sign, pay, or keep a key or a password' + (packages ? '' : '; install a package') + '. When a',
+    'question, a plan, a choice or a change leans on one of these, say so, and say what the person has to do by hand.',
+    ...(packages ? [
+      'What it can add: a package of the npm registry, when it saves much more code than it brings. The dev agent asks for it and Neon',
+      'installs it, without any install script. It must have a permissive license, and work without the Internet.',
+    ] : []),
+    ...(sources.length ? [
+      '`sources` in the brief lists data from outside this repository, readable at `/sources/<name>`, where a README.md says what is there.',
+      'They are real data that change while nobody looks: read them to know their shape, never copy them into the repository or an answer.',
+    ] : []),
+  ];
+}
 
 /** The prompt of one role turn. The brief is the last line, as JSON, so every step input is explicit. */
-export function buildPrompt(role: ResolvedRole, brief: Record<string, unknown>): string {
-  const lines = [...commonRules, ...teamLimits];
+export function buildPrompt(role: ResolvedRole, brief: Record<string, unknown>, means: TeamMeans = {}): string {
+  const lines = [...commonRules, ...teamLimits(means)];
   if (role.header.access === 'read') lines.push('Your access is read-only: do not create, modify or delete any file.');
   lines.push('Answer with the structured output only.', '', role.instructions);
   if (role.extension) {
     lines.push('', 'Project guidance (' + role.header.name + ' ' + role.extension.version + '):', role.extension.instructions);
   }
-  lines.push('', JSON.stringify({ role: role.header.name, roleVersion: role.version, ...brief }));
+  lines.push('', JSON.stringify({ role: role.header.name, roleVersion: role.version, ...brief, ...(means.sources?.length ? { sources: means.sources } : {}) }));
   return lines.join('\n');
 }

@@ -5,6 +5,8 @@ import { dirname, join, relative, sep } from "node:path";
 import { execute, gitEnvironment } from "./exec.js";
 import type { Change, WorkerConfig } from "./protocol.js";
 
+/** Paths an agent may leave in its checkout and that are no part of its change, as the ignore files say. */
+type Ignored = ReadonlySet<string>;
 type Entry = { mode: Change["mode"]; digest: string; bytes: number };
 type Manifest = Record<string, Entry>;
 const MAX_ENTRIES = 20_000;
@@ -86,7 +88,7 @@ export async function atomicJSON(path: string, value: unknown): Promise<void> {
   }
 }
 
-async function readFileWithoutSymlink(path: string): Promise<Buffer> {
+export async function readFileWithoutSymlink(path: string): Promise<Buffer> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();
@@ -100,7 +102,7 @@ async function readFileWithoutSymlink(path: string): Promise<Buffer> {
 }
 
 async function filesUnder(
-  root: string, read: (path: string, mode: Entry["mode"], data: Buffer) => void,
+  root: string, read: (path: string, mode: Entry["mode"], data: Buffer) => void, ignored: Ignored = new Set(),
 ): Promise<void> {
   await safeDirectory(root);
   let entries = 0;
@@ -112,6 +114,7 @@ async function filesUnder(
       if (parent === root && entry.name === ".git") continue;
       const path = join(parent, entry.name);
       const name = relative(root, path);
+      if (ignored.has(name)) continue;
       if (Buffer.byteLength(name) > 4096) throw new Error("Checkout file path too long");
       if (entry.isDirectory()) {
         await visit(path);
@@ -139,7 +142,7 @@ function identify(mode: Entry["mode"], data: Buffer): Entry {
   return { mode, digest: createHash("sha256").update(data).digest("hex"), bytes: data.length };
 }
 
-export async function collectChanges(root: string, baseline: Manifest): Promise<Change[]> {
+export async function collectChanges(root: string, baseline: Manifest, ignored?: Ignored): Promise<Change[]> {
   const changes: Change[] = [];
   const observed = new Set<string>();
   let total = 0;
@@ -159,7 +162,7 @@ export async function collectChanges(root: string, baseline: Manifest): Promise<
       path, mode, bytes: file.bytes,
       content: mode === "100644" || mode === "100755" ? data.toString("base64") : null,
     });
-  });
+  }, ignored);
   for (const [path, entry] of Object.entries(baseline)) {
     if (!observed.has(path)) collect({ path, mode: entry.mode, content: null, bytes: 0 });
   }
@@ -217,8 +220,19 @@ export async function ensureCheckout(config: WorkerConfig, runId: string, baseSh
   }
 }
 
+async function baselineOf(config: WorkerConfig, runId: string): Promise<{ baseSha: string; files: Manifest }> {
+  return JSON.parse(await readFile(pathsFor(config, runId).baseline, "utf8")) as { baseSha: string; files: Manifest };
+}
+
 export async function candidateChanges(config: WorkerConfig, runId: string): Promise<Change[]> {
-  const { checkout, baseline } = pathsFor(config, runId);
-  const initial = JSON.parse(await readFile(baseline, "utf8")) as { files: Manifest };
-  return collectChanges(checkout, initial.files);
+  const { checkout } = pathsFor(config, runId);
+  const { files } = await baselineOf(config, runId);
+  const listed = await checkedGit(["-C", checkout, "-c", "core.fsmonitor=false", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 4 * 1024 * 1024);
+  return collectChanges(checkout, files, new Set(listed.split("\0").filter(Boolean).map((path) => path.replace(/\/$/, ""))));
+}
+
+/** A file of the commit a checkout started from; undefined when it has none. */
+export async function baseFile(config: WorkerConfig, runId: string, path: string): Promise<string | undefined> {
+  const { baseSha, files } = await baselineOf(config, runId);
+  return Object.hasOwn(files, path) ? checkedGit(["-C", pathsFor(config, runId).checkout, "show", `${baseSha}:${path}`], MAX_FILE_BYTES) : undefined;
 }

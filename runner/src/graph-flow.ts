@@ -7,6 +7,7 @@ import type { CandidateWork, ReadMaterial } from './candidate.js';
 import { isAutonomous, sha, steeringLot, type ControlConfig, type Project } from './config.js';
 import { GitHubTransportError, integrationBranch, type GitHubPort } from './github.js';
 import type { GateDecision } from './guards.js';
+import type { App } from './look.js';
 import { parseOutput, type ReadOutputId } from './outputs.js';
 import type { Hypothesis, ProviderResult } from './providers/index.js';
 import { redact } from './redact.js';
@@ -134,13 +135,17 @@ export interface RoleCall {
   refuse?(content: unknown): string | undefined;
   /** Attempt that used the application: its pictures go with the prompt. */
   pictures?: string;
+  /** Installed packages the agent finds in its checkout. */
+  packages?: string;
+  /** The dev role may answer `install`. */
+  mayInstall?: boolean;
   /** Attempt whose provider session continues, when the route keeps its provider; a review never does. */
   resume?: Attempt;
 }
 
 /** What the repository of a run says about the roles that work in it. */
 export interface RoleMaterial {
-  contract: Pick<ReadMaterial['contract'], 'models'>;
+  contract: Pick<ReadMaterial['contract'], 'models' | 'packages'> & { app?: Pick<App, 'sources'> };
   projectRoles: ReadMaterial['projectRoles'];
 }
 
@@ -472,18 +477,23 @@ export abstract class GraphFlow {
     const role = resolveRole(this.ctx.roles, name, extension === undefined ? undefined : { text: extension, policySha: project.policySha });
     const output = role.header.output === 'dev@1' ? undefined : role.header.output satisfies ReadOutputId;
     const label = 'The ' + name + ' agent';
+    const { app, models, packages } = material.contract;
+    const sources = (app?.sources ?? []).map((source) => ({ name: source, description: this.ctx.cfg.sources.find((item) => item.name === source)?.description }));
+    const accepted = output ? ['output'] : ['candidate', 'needs_input', 'blocked', ...(call.mayInstall ? ['install'] : [])];
     // Why the turn before this one was of no use; a restart forgets it, and the next turn just runs without.
     let refused: string | undefined;
     return this.turn(run, thread, {
       key: call.key, stage: name, slot: role.header.access, actor: 'role:' + name, label, role: name, roleVersion: role.version,
-      schema: role.header.output, accepted: output ? ['output'] : ['candidate', 'needs_input', 'blocked'],
+      schema: role.header.output, accepted,
       open: (attemptId, failures) => {
-        const route = selectRoute(role, { ...call.facts, retries: failures + (call.rounds ?? 0) }, this.ctx.cfg, material.contract.models[name]);
+        const known = sources.flatMap(({ name, description }) => description === undefined ? [] : [{ name, description }]);
+        if (known.length < sources.length) return { blocked: 'The repository contract names outside data this Neon does not have: ' + sources.filter(({ description }) => description === undefined).map(({ name }) => name).join(', ') + '.' };
+        const route = selectRoute(role, { ...call.facts, retries: failures + (call.rounds ?? 0) }, this.ctx.cfg, models[name]);
         const until = this.ctx.state.providerHold(route.provider)?.until;
         if (until && until > this.ctx.now()) throw new ProviderHeld(route.provider, until);
         // A turn that failed may have broken its session: the retry starts a fresh one on the same checkout.
         const resumeId = !failures && call.resume?.provider === route.provider ? call.resume.sessionId : undefined;
-        const prompt = buildPrompt(role, refused === undefined ? call.input : { ...call.input, previousAnswerRefused: refused });
+        const prompt = buildPrompt(role, refused === undefined ? call.input : { ...call.input, previousAnswerRefused: refused }, { packages: packages !== undefined, sources: known });
         if (prompt.length > maxPrompt) return { blocked: 'The ' + name + ' brief exceeds the prompt limit (' + prompt.length + ' characters).' };
         return {
           provider: route.provider,
@@ -497,6 +507,7 @@ export abstract class GraphFlow {
           ],
           request: {
             op: 'start', runId: run.runId, attemptId, provider: route.provider, baseSha: run.baseSha!, prompt, timeoutMs: role.header.budget.timeoutMs,
+            ...(call.packages ? { packages: call.packages } : {}), ...(known.length ? { sources: known.map(({ name }) => name) } : {}),
             ...(output ? { output } : {}), ...(call.pictures ? { pictures: call.pictures } : {}), ...(resumeId ? { resumeId } : {}),
             ...(route.model ? { model: route.model } : {}), ...(route.effort ? { effort: route.effort } : {}),
           },
@@ -506,8 +517,11 @@ export abstract class GraphFlow {
         if (!('message' in result)) return { outcome: 'invalid_output' };
         const message = result.message ? { message: plainText(result.message, 500) } : {};
         if (!output) {
-          return ['candidate', 'needs_input', 'blocked'].includes(result.outcome)
-            ? { outcome: result.outcome, content: { outcome: result.outcome, message: result.message, hypotheses: result.hypotheses ?? [] }, data: message }
+          refused = result.outcome === 'install' && !call.mayInstall ? 'No package can be installed in this project: do without.' : undefined;
+          if (refused) return { outcome: 'invalid_output', data: { error: refused } };
+          return accepted.includes(result.outcome)
+            // The choices of a turn that only asks for packages come again with the change they are about.
+            ? { outcome: result.outcome, content: { outcome: result.outcome, message: result.message, hypotheses: result.outcome === 'install' ? [] : result.hypotheses ?? [] }, data: message }
             : { outcome: result.outcome === 'output' ? 'invalid_output' : result.outcome, data: message };
         }
         if (result.outcome !== 'output') return { outcome: result.outcome, data: message };

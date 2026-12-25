@@ -4,7 +4,7 @@
 // behaves the same in `npm test` and on the VM.
 
 export interface ScriptedTurn {
-  outcome: 'candidate' | 'needs_input' | 'blocked';
+  outcome: 'candidate' | 'install' | 'needs_input' | 'blocked';
   message: string;
   hypotheses?: { choice: string; reason: string; alternatives: string[] }[];
   /** Files to write in the checkout, by repository path; null removes one an earlier turn may have left. */
@@ -82,6 +82,18 @@ interface StoryBrief {
   story?: { key?: unknown; title?: unknown; issue?: unknown; text?: unknown };
   answers?: { questionId?: unknown; answer?: unknown }[];
   feedback?: unknown[];
+  /** Set when the project may install packages, and once Neon tried to. */
+  packages?: unknown;
+  previousAnswerRefused?: unknown;
+  install?: { installed?: unknown };
+}
+
+/** A change that needs a package: the code imports it, so its test only passes once it is installed. */
+function packagedTurn(done: ScriptedTurn & { files: Record<string, string> }, outcome: 'candidate' | 'install', ...names: string[]): ScriptedTurn {
+  const manifest = { ['package.json']: JSON.stringify({ private: true, dependencies: Object.fromEntries(names.map((name) => [name, '1.3.0'])) }, null, 2) + '\n' };
+  if (outcome === 'install') return { outcome, message: 'The statistics need ' + names.join(', ') + '.', files: manifest };
+  const files = Object.entries(done.files).map(([path, text]) => [path, path.startsWith('src/') ? text.replace('\n', '\n' + names.map((name) => "import '" + name + "';\n").join('')) : text]);
+  return { ...done, files: { ...Object.fromEntries(files) as Record<string, string>, ...manifest } };
 }
 
 const wideFiles = Array.from({ length: 10 }, (_, index) => 'src/plugins/plugin' + (index + 1) + '.ts');
@@ -154,6 +166,17 @@ function storyTurn(value: StoryBrief): ScriptedTurn {
     case 'shared':
       // A file somebody else may write too: the way to a merge conflict.
       return { ...done, files: { ...files, 'docs/notes.md': 'Notes of ' + String(value.story?.key) + '.\n' } };
+    // Asks for a package and uses it, unless the project has none.
+    case 'package':
+      return value.packages || !value.previousAnswerRefused ? packagedTurn(done, value.install ? 'candidate' : 'install', 'tally') : done;
+    // The same, with a name that does not exist at first.
+    case 'package-typo':
+      return packagedTurn(done, value.install?.installed ? 'candidate' : 'install', value.install ? 'tally' : 'no-such-package');
+    // Adds one more without a word.
+    case 'package-silent':
+      return packagedTurn(done, 'candidate', 'tally', 'counter');
+    case 'package-endless':
+      return packagedTurn(done, 'install', 'tally');
     case 'blocked':
       return { outcome: 'blocked', message: 'The scripted agent cannot proceed.', files: {} };
     default:
@@ -252,7 +275,9 @@ function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
   }
   for (const [, key, directive] of String(brief.steering?.body ?? '').matchAll(/^neon-sim: *us([1-9]) +([a-z-]+) *$/gm)) {
     const target = stories[Number(key) - 1];
-    if (target) target.summary += '\n\nneon-sim: ' + directive;
+    if (!target) continue;
+    target.summary += '\n\nneon-sim: ' + directive;
+    if (directive?.startsWith('package')) target.introduces = ['dependency'];
   }
   return partOf(brief) ? stories.slice(0, 1) : stories;
 }

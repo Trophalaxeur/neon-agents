@@ -763,7 +763,7 @@ export class Controller {
       }, undefined, { schema: 'verification@1', content: result });
       return;
     }
-    if (attempt.stage !== 'dev' || !attempt.provider || result.outcome === 'check' || result.outcome === 'play') throw new Error('Provider result received for a non-provider attempt');
+    if (attempt.stage !== 'dev' || !attempt.provider || result.outcome === 'check' || result.outcome === 'play' || result.outcome === 'packages') throw new Error('Provider result received for a non-provider attempt');
     if (result.outcome === 'candidate') {
       const proposed = await this.worker({ op: 'candidate', runId: run.runId, attemptId: attempt.attemptId });
       if (!proposed.ok || !('files' in proposed)) {

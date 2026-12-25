@@ -3,9 +3,9 @@
 // on that branch. What GitHub says is read again at every step; nothing here trusts what an agent reports.
 import { randomUUID } from 'node:crypto';
 import type { AppsResult } from './apps/protocol.js';
-import { CandidateRejected, journalDir, storyPolicy, type ReadMaterial } from './candidate.js';
+import { CandidateRejected, journalDir, storyPolicy, type ChangedFile, type ReadMaterial } from './candidate.js';
 import { appNameOf, isAutonomous, type Project } from './config.js';
-import { GraphFlow, lotBase, plainText, type FlowContext, type LotBase, type RoleCall, type TurnResult } from './graph-flow.js';
+import { GraphFlow, lotBase, plainText, type FinishedResult, type FlowContext, type LotBase, type RoleCall, type TurnResult } from './graph-flow.js';
 import {
   buildStoryGraph, runStory, threadStatus, type CheckResult, type DevInput, type DevResult, type LookVerdict, type StoryBrief, type StoryOutcome, type StoryPorts,
 } from './graphs/story.js';
@@ -16,7 +16,8 @@ import {
 import { amendLot, driftedStories, followUpDraft, type RemoteStories } from './lot.js';
 import type { App, PlayReport, Visit } from './look.js';
 import type { LookOutput, ProportionalityOutput, QaOutput, VisitOutput } from './outputs.js';
-import { reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js';
+import { directPackages, lockFile, manifestFile } from './packages.js';
+import { mayWrite, reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
@@ -32,6 +33,10 @@ const maxMergeRefusals = 3;
 const maxStoryBranches = 9;
 /** Times an agent writes the visits of one candidate: they may name something the page does not have. */
 export const maxLooks = 2;
+/** Times the dev role may ask for packages before it hands a change in. */
+const maxInstalls = 5;
+/** Packages are taken in the version they had this long before the run: a poisoned one is usually found within days. */
+const packageAge = 7 * 24 * 60 * 60_000;
 /** Times one version is given to the test environment, when that is what fails. */
 const maxDeployments = 3;
 const minute = 60_000;
@@ -40,11 +45,14 @@ const day = 24 * 60 * minute;
 const promotionRefusals = [403, 404, 409, 422];
 const outcomeSchema = 'story-outcome@1';
 const deploymentArtifact = 'deployment@1';
+const installSchema = 'install@1';
 /** Blocks about the pull request itself: once it is back in order the run goes on where it was. */
 const pullRules = ['pr-closed', 'pr-head', 'merge-refused', 'merge-proof', 'integration-missing'];
 
 /** A turn that cannot succeed (a check that never runs): the thread ends blocked, with the reason. */
 class TurnBlocked extends Error {}
+
+type Installed = Extract<FinishedResult, { outcome: 'packages' }>;
 
 /** Sends the story back to the dev role once its pull request is open; requests that pile up are kept. */
 function withRework(run: Run, guidance: string): Run {
@@ -797,22 +805,59 @@ export class StoryFlow extends GraphFlow {
     const inputs = [{ type: 'issue', ref: '#' + story.issue }, { type: 'base', ref: run.baseSha! }, { type: 'contract', ref: project.policySha }];
     const shared = { story: subject, base: run.baseSha!, specification: contract.refs, answers };
     const changed = (sha: string) => this.ctx.work.stats(run.runId, run.baseSha!, sha);
+    const installs = new Map<string, Promise<string | undefined>>();
+    /** The installed packages of a commit; what runs in parallel on it shares one installation. */
+    const packagesOf = (sha: string): Promise<string | undefined> => {
+      const found = installs.get(sha) ?? (!contract.packages || !this.ctx.work.pathExists(run.runId, sha, lockFile) ? Promise.resolve(undefined)
+        : this.install(run, thread, 'install-' + sha.slice(0, 10), sha).then(({ installed, key, log }) => {
+          if (!installed) throw new TurnBlocked('The packages of commit ' + sha.slice(0, 7) + ' cannot be installed. ' + logEnd(log));
+          return key;
+        }));
+      installs.set(sha, found);
+      return found;
+    };
+    const mayInstall = contract.packages !== undefined && mayWrite(rights, manifestFile);
     return {
       dev: async ({ cycle, feedback }: DevInput): Promise<DevResult> => {
-        const result = await this.roleTurn(project, run, thread, material, {
-          name: 'dev', key: 'dev-' + cycle, facts: { size: story.size }, rounds: cycle - 1, resume: this.lastDevTurn(run, thread, cycle),
-          input: { ...shared, writePaths: rights.write, neverWrite: rights.excluded, checks: contract.checks.map(({ name, run: command }) => ({ name, command })), ...(contract.app ? { app: contract.app } : {}), feedback },
-          inputs: [...inputs, ...answers.map((item) => ({ type: 'answer', ref: item.questionId })), ...this.given(this.target(run).lot.runId, 'planner'),
-            ...(feedback.length ? [{ type: 'feedback', ref: feedback.length + ' items' }, ...this.given(run.runId, ...feedback.flatMap(blamed))] : [])],
-        });
-        if (result.kind === 'blocked') return result;
-        const { message } = result.content as { message: string };
-        if (result.attempt.outcome === 'needs_input') return { kind: 'needs_input', question: message };
-        if (result.attempt.outcome === 'blocked') return { kind: 'blocked', reason: 'The dev agent stopped: ' + plainText(message, 500) };
-        return this.candidate(run, story, rights, result.attempt);
+        const last = this.lastInstall(run);
+        let packages = last ? last.key : await packagesOf(run.baseSha!);
+        let resume = this.lastDevTurn(run, thread, cycle);
+        let install: Pick<Installed, 'installed' | 'log'> | undefined;
+        for (let round = 1; round <= maxInstalls; round++) {
+          const result = await this.roleTurn(project, run, thread, material, {
+            name: 'dev', key: 'dev-' + cycle + (round > 1 ? '-i' + round : ''), facts: { size: story.size }, rounds: cycle - 1, resume, packages, mayInstall,
+            input: {
+              ...shared, writePaths: rights.write, neverWrite: rights.excluded, checks: contract.checks.map(({ name, run: command }) => ({ name, command })), ...(contract.app ? { app: contract.app } : {}),
+              ...(mayInstall ? { packages: contract.packages } : {}), ...(install ? { install } : {}), feedback,
+            },
+            inputs: [...inputs, ...answers.map((item) => ({ type: 'answer', ref: item.questionId })), ...this.given(this.target(run).lot.runId, 'planner'),
+              ...(feedback.length ? [{ type: 'feedback', ref: feedback.length + ' items' }, ...this.given(run.runId, ...feedback.flatMap(blamed))] : []),
+              ...(install ? this.given(run.runId, 'install') : [])],
+          });
+          if (result.kind === 'blocked') return result;
+          const { attempt } = result;
+          const { message } = result.content as { message: string };
+          if (attempt.outcome === 'needs_input') return { kind: 'needs_input', question: message };
+          if (attempt.outcome === 'blocked') return { kind: 'blocked', reason: 'The dev agent stopped: ' + plainText(message, 500) };
+          const asked = attempt.outcome === 'install';
+          const left = await this.leftInCheckout(run, attempt);
+          if (!Array.isArray(left)) return left;
+          if (!contract.packages || !(asked || left.some(({ path }) => path === manifestFile || path === lockFile))) return this.candidate(run, story, rights, attempt, left);
+          const { installed, key, log } = await this.install(run, thread, 'install-c' + cycle + '-' + round);
+          if (installed) packages = key;
+          if (installed && !asked) {
+            // The lock file is there now.
+            const settled = await this.leftInCheckout(run, attempt);
+            return Array.isArray(settled) ? this.candidate(run, story, rights, attempt, settled, [lockFile]) : settled;
+          }
+          install = { installed, log };
+          resume = attempt;
+        }
+        return { kind: 'refused', reason: 'Packages were asked for ' + maxInstalls + ' times and the change never came. Finish it with those that are installed, or without.' };
       },
       check: async (check, sha, cycle) => {
         const key = 'check' + contract.checks.findIndex((item) => item.name === check.name) + '-' + cycle;
+        const packages = await packagesOf(sha);
         const result = await this.turn(run, thread, {
           key, stage: 'check:' + check.name, slot: 'check', actor: 'controller', label: 'The ' + check.name + ' check', role: 'verifier',
           roleVersion: 'contract@' + project.policySha.slice(0, 12), schema: 'check@1', accepted: ['passed', 'failed'],
@@ -820,7 +865,7 @@ export class StoryFlow extends GraphFlow {
             this.ctx.work.stageVerification(run.runId, sha);
             return {
               events: [{ type: 'step.started', data: { role: 'verifier', check: check.name, inputs: [{ type: cycle ? 'candidate' : 'base', ref: sha }] } }],
-              request: { op: 'checkStart', runId: run.runId, attemptId, sha, command: check.run },
+              request: { op: 'checkStart', runId: run.runId, attemptId, sha, command: check.run, ...(packages ? { packages } : {}) },
             };
           },
           close: (closed) => closed.outcome === 'check' && closed.sha === sha
@@ -832,11 +877,11 @@ export class StoryFlow extends GraphFlow {
       },
       qa: async (sha, _criteria, cycle) => {
         const result = await this.roleTurn(project, run, thread, material, {
-          name: 'qa', key: 'qa-' + cycle, input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha, from: 'dev' }],
+          name: 'qa', key: 'qa-' + cycle, packages: await packagesOf(sha), input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha, from: 'dev' }],
         });
         return result.kind === 'done' ? result.content as QaOutput : { verdict: 'not_run', notes: result.reason };
       },
-      ...(contract.app ? { look: (sha: string, cycle: number) => this.look(project, run, thread, material, contract.app!, sha, cycle, {
+      ...(contract.app ? { look: async (sha: string, cycle: number) => this.look(project, run, thread, material, { app: contract.app!, packages: await packagesOf(sha) }, sha, cycle, {
         input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha, from: 'dev' }],
       }) } : {}),
       proportionality: async (sha, cycle) => {
@@ -850,8 +895,32 @@ export class StoryFlow extends GraphFlow {
     };
   }
 
+  /** Installs the packages of a commit as its lock file says or, without one, those the dev role left in its manifest. */
+  private async install(run: Run, thread: Attempt, key: string, sha?: string): Promise<Installed> {
+    const result = await this.turn(run, thread, {
+      key, stage: 'install', slot: 'check', actor: 'controller', label: 'The installation of the packages', role: 'installer',
+      roleVersion: 'contract@' + run.specificationsRef!.slice(0, 12), schema: installSchema, accepted: ['installed', 'refused'],
+      open: (attemptId) => {
+        if (sha) this.ctx.work.stageVerification(run.runId, sha);
+        return {
+          events: [{ type: 'step.started', data: { role: 'installer', inputs: [sha ? { type: sha === run.baseSha ? 'base' : 'candidate', ref: sha } : { type: 'checkout', ref: manifestFile, from: 'dev' }] } }],
+          request: { op: 'installStart', runId: run.runId, attemptId, ...(sha ? { sha } : {}), before: new Date(run.createdAt - packageAge).toISOString().slice(0, 10) },
+        };
+      },
+      close: (closed) => closed.outcome === 'packages'
+        ? { outcome: closed.installed ? 'installed' : 'refused', content: closed } : { outcome: 'message' in closed ? closed.outcome : 'invalid_output' },
+    });
+    if (result.kind === 'blocked') throw new TurnBlocked(result.reason);
+    return result.content as Installed;
+  }
+
+  /** The last packages installed for a run: those its checkout works with. */
+  private lastInstall(run: Run): Installed | undefined {
+    return this.ctx.state.listArtifacts(run.runId).filter(({ schema }) => schema === installSchema).map(({ content }) => content as Installed).findLast(({ installed }) => installed);
+  }
+
   /** An agent writes what to do in the application of a candidate, a browser does it, and the agent judges what came out. */
-  private async look(project: Project, run: Run, thread: Attempt, material: ReadMaterial, app: App, sha: string, cycle: number,
+  private async look(project: Project, run: Run, thread: Attempt, material: ReadMaterial, { app, packages }: { app: App; packages?: string }, sha: string, cycle: number,
     call: Pick<RoleCall, 'input' | 'inputs'>): Promise<Omit<LookVerdict, 'sha'>> {
     let unclear: { visits: PlayReport['visits']; why: string } | undefined;
     for (let round = 1; round <= maxLooks; round++) {
@@ -862,7 +931,7 @@ export class StoryFlow extends GraphFlow {
       });
       if (asked.kind === 'blocked') return { verdict: 'not_run', notes: asked.reason };
       const { visits } = asked.content as VisitOutput;
-      const played = await this.play(run, thread, 'play-' + key, sha, app, visits);
+      const played = await this.play(run, thread, 'play-' + key, { sha, app, visits, ...(packages ? { packages } : {}) });
       if (played.kind === 'blocked') return { verdict: 'not_run', notes: played.reason };
       const { report } = played.content as { report: PlayReport };
       const judged = await this.roleTurn(project, run, thread, material, {
@@ -876,7 +945,8 @@ export class StoryFlow extends GraphFlow {
     return { verdict: 'not_run', notes: 'The visits did not show what the story asks, ' + maxLooks + ' times. ' + (unclear?.why ?? '') };
   }
 
-  private play(run: Run, thread: Attempt, key: string, sha: string, app: App, visits: Visit[]): Promise<TurnResult> {
+  private play(run: Run, thread: Attempt, key: string, asked: { sha: string; app: App; visits: Visit[]; packages?: string }): Promise<TurnResult> {
+    const { sha } = asked;
     return this.turn(run, thread, {
       key, stage: 'play', slot: 'check', actor: 'controller', label: 'The browser', role: 'browser', roleVersion: 'contract@' + run.specificationsRef!.slice(0, 12),
       schema: 'play@1', accepted: ['played', 'not_started'],
@@ -884,7 +954,7 @@ export class StoryFlow extends GraphFlow {
         this.ctx.work.stageVerification(run.runId, sha);
         return {
           events: [{ type: 'step.started', data: { role: 'browser', inputs: [{ type: 'candidate', ref: sha }] } }],
-          request: { op: 'playStart', runId: run.runId, attemptId, sha, app, visits },
+          request: { op: 'playStart', runId: run.runId, attemptId, ...asked },
         };
       },
       close: (closed) => closed.outcome === 'play' && closed.sha === sha
@@ -896,23 +966,29 @@ export class StoryFlow extends GraphFlow {
   private lastDevTurn(run: Run, thread: Attempt, cycle: number): Attempt | undefined {
     const current = thread.attemptId + '-dev-' + cycle + '-';
     return this.ctx.state.listAttempts(run.runId)
-      .filter((item) => item.stage === 'dev' && item.sessionId && !item.attemptId.startsWith(current) && ['candidate', 'needs_input'].includes(item.outcome ?? '')).at(-1);
+      .filter((item) => item.stage === 'dev' && item.sessionId && !item.attemptId.startsWith(current) && ['candidate', 'install', 'needs_input'].includes(item.outcome ?? '')).at(-1);
   }
 
-  /** Commits what the dev turn left in its checkout, if it stays inside the write paths of the story. */
-  private async candidate(run: Run, story: LotStory, rights: Rights, attempt: Attempt): Promise<DevResult> {
-    const { attemptId } = attempt;
-    const exported = await this.ctx.worker({ op: 'candidate', runId: run.runId, attemptId });
-    const boundary = (decision: Pick<GateDecision, 'verdict' | 'reason'> & Partial<GateDecision>, data: Record<string, unknown> = {}) => this.ctx.gate(
-      { gate: 'publication', rule: 'write-paths', ...decision }, run, { stepId: 'dev', attemptId, sourceKey: 'boundary:' + attemptId, data });
-    if (!exported.ok || !('files' in exported)) {
-      const reason = 'The worker refused to export the change: ' + ('error' in exported ? plainText(exported.error, 300) : 'unexpected response') + '.';
-      boundary({ verdict: 'refused', reason });
-      return { kind: 'refused', reason };
-    }
+  /** The verdict on what a dev turn left, once per turn. */
+  private boundary(run: Run, { attemptId }: Attempt, decision: Pick<GateDecision, 'verdict' | 'reason'> & Partial<GateDecision>, data: Record<string, unknown> = {}): void {
+    this.ctx.gate({ gate: 'publication', rule: 'write-paths', ...decision }, run, { stepId: 'dev', attemptId, sourceKey: 'boundary:' + attemptId, data });
+  }
+
+  /** What the dev role changed in its checkout, or why the worker does not hand it over. */
+  private async leftInCheckout(run: Run, attempt: Attempt): Promise<ChangedFile[] | Extract<DevResult, { kind: 'refused' }>> {
+    const exported = await this.ctx.worker({ op: 'candidate', runId: run.runId, attemptId: attempt.attemptId });
+    if (exported.ok && 'files' in exported) return exported.files;
+    const reason = 'The worker refused to export the change: ' + ('error' in exported ? plainText(exported.error, 300) : 'unexpected response') + '.';
+    this.boundary(run, attempt, { verdict: 'refused', reason });
+    return { kind: 'refused', reason };
+  }
+
+  /** Commits what the dev turn left in its checkout, if it stays inside the write paths of the story. `own`: files Neon wrote there. */
+  private candidate(run: Run, story: LotStory, rights: Rights, attempt: Attempt, files: ChangedFile[], own: string[] = []): DevResult {
+    const boundary = (decision: Pick<GateDecision, 'verdict' | 'reason'> & Partial<GateDecision>, data?: Record<string, unknown>) => this.boundary(run, attempt, decision, data);
     let sha: string;
     try {
-      sha = this.ctx.work.create(run.runId, run.baseSha!, exported.files, storyPolicy(rights), {
+      sha = this.ctx.work.create(run.runId, run.baseSha!, files, storyPolicy(rights, own), {
         // GitHub offers this text for a squash merge by hand: the issue then closes at the promotion, as when Neon merges.
         message: story.key + ': ' + story.title + '\n\nLot: ' + run.story!.lot + '@v' + run.story!.version + '\nRun: ' + run.runId + '\n\nCloses #' + story.issue, at: attempt.endedAt!,
       });
@@ -930,13 +1006,21 @@ export class StoryFlow extends GraphFlow {
       return { kind: 'refused', reason };
     }
     const rules = reviewRules(story, changes);
-    boundary({ verdict: 'allowed', reason: 'Every changed path is one the story may write.' }, { candidateSha: sha, files: exported.files.length, ...(rules.length ? { review: rules } : {}) });
+    boundary({ verdict: 'allowed', reason: 'Every changed path is one the story may write.' }, { candidateSha: sha, files: files.length, ...(rules.length ? { review: rules } : {}) });
     return { kind: 'candidate', sha, review: rules.length > 0 };
   }
 
   /** What the story and the answers about it say it changes; a file cited as a reference is only read. */
   private announced(run: Run): string {
     return [run.brief.body.replace(/^References: .*$/gm, ''), ...this.answers(run).map(({ answer }) => answer)].join('\n');
+  }
+
+  /** What a story changes, and the packages it adds or brings to another version. */
+  private difference(runId: string, from: string, to: string): Pick<StoryReport, 'changed' | 'packages'> {
+    const { work } = this.ctx;
+    const before = directPackages(work.read(runId, from, lockFile));
+    const packages = directPackages(work.read(runId, to, lockFile)).filter((item) => !before.includes(item));
+    return { changed: work.stats(runId, from, to), ...(packages.length ? { packages } : {}) };
   }
 
   /** Records the graph outcome once: publication, question or block. */
@@ -946,7 +1030,7 @@ export class StoryFlow extends GraphFlow {
     const before = this.requireRun(runId);
     const rechecked = outcome.kind === 'candidate' && before.candidateSha === outcome.sha && before.verifiedSha !== undefined;
     const report: StoryReport | undefined = outcome.kind !== 'candidate' ? undefined
-      : { rechecked, calibration, changed: this.ctx.work.stats(runId, rechecked ? before.checkedAgainst! : before.baseSha!, outcome.sha) };
+      : { rechecked, calibration, ...this.difference(runId, rechecked ? before.checkedAgainst! : before.baseSha!, outcome.sha) };
     state.tx(() => {
       const run = this.requireRun(runId);
       if (!this.endThread(run, thread, outcome.kind, { cycles: outcome.cycles })) return;

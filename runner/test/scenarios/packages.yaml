@@ -1,0 +1,23 @@
+id: packages
+title: Neon installs the packages a story asks for, and those it adds without a word
+covers: [P1]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+    contract: { packages: npm, writePaths: [src/, test/, docs/, package.json], app: { start: node src/shelf.ts, port: 3000 } }
+    writePaths: [src/, test/, docs/, package.json]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 package-typo\nneon-sim: us2 package-silent" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  lots: { lot-1: { status: done, merged: [US1, US2, US3] } }
+  contents:
+    main:package.json: tally
+    main:package-lock.json: node_modules/counter
+  commented:
+    "1":
+      - "- **New packages**: tally 1.3.0 (MIT)."
+      - "- **New packages**: counter 1.3.0 (MIT)."
+  givenBy: { dev: [planner, install], installer: [dev] }

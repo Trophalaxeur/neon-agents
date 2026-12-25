@@ -6,6 +6,10 @@ import { z } from 'zod';
 /** One command line, read by the controller from the contract at the approved policy commit. */
 export const commandLine = z.string().min(1).max(500).refine((value) => !/[\x00-\x1f]/.test(value), 'One command line');
 
+/** Data from outside the repositories, which the operator lets projects read: a directory at `/sources/<name>`. */
+export const sourceName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+export const sourcesSchema = z.array(sourceName).max(5);
+
 /** How the application of a project runs, from the root of the repository. */
 export const appSchema = z.strictObject({
   /** It must listen on `port`, also given as PORT, and keep running. */
@@ -13,6 +17,8 @@ export const appSchema = z.strictObject({
   port: z.number().int().min(1024).max(65_535),
   /** The one directory it may write, such as `data/`. Everything else is read-only. */
   data: z.string().max(100).regex(/^(?:[A-Za-z0-9_][A-Za-z0-9_-]*\/)+$/).optional(),
+  /** The outside data it shows, read-only. */
+  sources: sourcesSchema.optional(),
 });
 
 export const stepActions = ['open', 'click', 'type', 'press', 'choose', 'see', 'gone', 'show'] as const;

@@ -2,6 +2,7 @@
 // Paths are repository paths: an entry ending with `/` covers a directory, any other entry one file.
 import type { ChangeStat } from './candidate.js';
 import type { Check, RepoContractV2 } from './config.js';
+import { lockFile } from './packages.js';
 import type { LotStory } from './state.js';
 
 export type Profile = 'prepare-backlog' | 'fix' | 'story';
@@ -54,7 +55,7 @@ export function checkFiles(checks: Check[]): string[] {
 }
 
 export function rightsFor(profile: Profile, contract: RepoContractV2, operatorWritePaths: string[]): Rights {
-  const excluded = [...alwaysExcluded, ...checkFiles(contract.checks)];
+  const excluded = [...alwaysExcluded, ...checkFiles(contract.checks), ...(contract.packages ? [lockFile] : [])];
   if (!writingProfiles.has(profile)) return { write: [], excluded };
   const write = intersectPaths(contract.writePaths, operatorWritePaths)
     .filter((entry) => !excluded.some((blocked) => covers(blocked, entry)));
@@ -83,7 +84,7 @@ export function rewrittenTests(changes: ChangeStat[], announced: string): string
   return changes.filter((change) => change.removed > 0 && testFile.test(change.path) && !announced.includes(change.path)).map((change) => change.path);
 }
 
-const lockFile = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum)$/;
+const lockFiles = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum)$/;
 const dependencyManifest = /(?:^|\/)(?:package\.json|pnpm-workspace\.yaml|requirements[\w.-]*\.txt|pyproject\.toml|Cargo\.toml|go\.mod)$/;
 const serviceManifest = /(?:^|\/)(?:(?:Docker|Container)file[\w.-]*|(?:docker-)?compose[\w.-]*\.ya?ml|[\w.@-]+\.service)$/;
 /** Files and changed lines a story of each size is expected to stay within. */
@@ -91,7 +92,7 @@ const expectedChange = { S: { files: 8, lines: 400 }, M: { files: 16, lines: 100
 
 /** Rules that send a change to the proportionality review: something the approved story never announced. */
 export function reviewRules(story: Pick<LotStory, 'size' | 'introduces'>, changes: ChangeStat[]): string[] {
-  const written = changes.filter((change) => !lockFile.test(change.path));
+  const written = changes.filter((change) => !lockFiles.test(change.path));
   const touches = (pattern: RegExp) => changes.some((change) => pattern.test(change.path));
   const bound = expectedChange[story.size];
   const rules: string[] = [];

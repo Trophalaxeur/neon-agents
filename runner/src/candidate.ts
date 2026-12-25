@@ -59,6 +59,8 @@ export interface CandidateWork {
   prepareRead(project: Project, runId: string, baseSha: string): Promise<ReadMaterial>;
   /** Whether a repository path exists in a commit already fetched for the run. */
   pathExists(runId: string, commit: string, path: string): boolean;
+  /** The text of a file of such a commit. */
+  read(runId: string, commit: string, path: string): string | undefined;
   create(runId: string, baseSha: string, files: ChangedFile[], policy?: ChangePolicy, options?: CommitOptions): string;
   stageVerification(runId: string, candidateSha: string): void;
   /** `expected` is the SHA Neon published before on that branch; without it the branch must not exist. */
@@ -91,9 +93,10 @@ const pocPolicy: ChangePolicy = {
   maxFiles: 12, maxFileBytes: 32_768, code: false,
 };
 
-export function storyPolicy(rights: Rights): ChangePolicy {
+/** `own`: files the change may hold because Neon wrote them, not the agent. */
+export function storyPolicy(rights: Rights, own: readonly string[] = []): ChangePolicy {
   return {
-    refusal: (path) => mayWrite(rights, path) ? undefined : path + ' is outside the paths this story may write.',
+    refusal: (path) => mayWrite(rights, path) || own.includes(path) ? undefined : path + ' is outside the paths this story may write.',
     maxFiles: 60, maxFileBytes: 262_144, code: true,
   };
 }
@@ -273,6 +276,10 @@ export class GitCandidateWork implements CandidateWork {
       // cat-file exits non-zero for a missing path: that is the answer, not a failure.
       return false;
     }
+  }
+
+  read(runId: string, commit: string, path: string): string | undefined {
+    return this.pathExists(runId, commit, path) ? decoder.decode(git(this.paths(runId).local, ['show', commit + ':' + path])) : undefined;
   }
 
   create(runId: string, baseSha: string, files: ChangedFile[], policy: ChangePolicy = pocPolicy,

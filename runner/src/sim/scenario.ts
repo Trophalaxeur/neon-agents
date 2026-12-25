@@ -154,7 +154,9 @@ const simProjectSchema = z.strictObject({
   budgets: z.record(z.string(), z.number()).optional(),
   autonomy: z.enum(['supervised', 'autonomous']).default('supervised'),
   /** Set in the contract of the seed repository before Neon starts. */
-  contract: z.strictObject({ humanStops: z.array(z.string()).optional(), calibration: z.number().optional(), app: appSchema.optional() }).optional(),
+  contract: z.strictObject({
+    humanStops: z.array(z.string()).optional(), calibration: z.number().optional(), app: appSchema.optional(), packages: z.literal('npm').optional(), writePaths: z.array(z.string()).optional(),
+  }).optional(),
   /** Operator bound on what the project's stories may write. */
   writePaths: z.array(z.string()).default(['src/', 'test/', 'docs/']),
 });
