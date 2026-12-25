@@ -2,6 +2,12 @@
 
 Newest first. Each entry says why it was left out and when it is needed.
 
+## A command that rehearses a request
+
+On 2026-12-25 three requests were played on the host with the real agents, a simulated GitHub and folders of their own, beside the
+installed Neon. It found what no test had, but the units, the images and the swaps of versions were made by hand, and two of the
+failures came from there. One command could prepare such a rehearsal, open a request in it and take it down. **Before the next large change of the flow.**
+
 ## Change the contract of a project Neon created
 
 Neon keeps the commit whose `.neon/config.json` it obeys, and agents cannot write there. For a project of the configuration, the operator
