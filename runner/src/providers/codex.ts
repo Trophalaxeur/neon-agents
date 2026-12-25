@@ -14,22 +14,36 @@ const profiles = {
   read: { id: 'neon-read', extends: ':read-only', sandbox: 'readOnly' },
 } as const;
 
+/** Where the commands of a writing agent keep what is no part of its change: a mount of its container, gone with it. */
+export const scratch = '/scratch';
+
 /**
- * No network, and no way to read the login or the sessions of other projects: Codex needs them, the code an agent runs
+ * No way out, and no way to read the login or the sessions of other projects: Codex needs them, the code an agent runs
  * does not. The rest of that directory stays readable, since Codex starts its own sandbox from there.
+ *
+ * With its network off, Codex also refuses what tests are made of: a program that waits for another one, a server on the
+ * local address. So the commands of a writing agent get a network of their own instead, where nothing but themselves
+ * answers: the proxy of Codex is its only door, and lets no name through. `isolated` proves it before each turn. Codex ends a
+ * command that asks for a name, and npm asks whether there is a newer npm, unless it is told that it is offline.
  */
 function profileArgs(home: string): string[] {
   const denied = ['auth.json', 'sessions', 'archived_sessions', 'log', '*.sqlite*'].map((name) => JSON.stringify(join(home, name)) + '="deny"');
   return Object.values(profiles).flatMap((profile) => {
-    const filesystem = [...denied, ...(profile.id === 'neon-write' ? ['":tmpdir"="read"', '":slash_tmp"="read"'] : [])].join(',');
-    return ['-c', `permissions.${profile.id}={extends="${profile.extends}",filesystem={${filesystem}},network={enabled=false}}`];
+    const writes = profile.id === 'neon-write';
+    const filesystem = [...denied, ...(writes ? ['":tmpdir"="read"', '":slash_tmp"="read"', `"${scratch}"="write"`] : [])].join(',');
+    const network = writes ? 'enabled=true,mode="limited",domains={},allow_local_binding=true,dangerously_allow_all_unix_sockets=true' : 'enabled=false';
+    return ['-c', `permissions.${profile.id}={extends="${profile.extends}",filesystem={${filesystem}},network={${network}}}`];
   });
 }
+
+/** Fails unless the commands of the agent see no other network interface than their own loopback. */
+const isolated = ['/bin/sh', '-c', 'test "$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d " \\n")" = lo'];
 
 function codexArgs(cwd: string, permissions: string, search?: SearchMode): string[] {
   return [
     'app-server', '--listen', 'stdio://',
     ...profileArgs(process.env.CODEX_HOME ?? join(homedir(), '.codex')), '-c', `default_permissions="${permissions}"`,
+    ...(permissions === profiles.write.id ? ['--enable', 'network_proxy', '-c', `shell_environment_policy.set={TMPDIR="${scratch}",HOME="${scratch}",npm_config_offline="true"}`] : []),
     '-c', 'model_provider="openai"', '-c', 'mcp_servers={}',
     // The search runs at the provider, outside the sandbox: on by default, it sends words of the request to search engines.
     '-c', `web_search="${search ?? 'disabled'}"`,
@@ -241,7 +255,7 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
     if (object(account.account)?.type !== 'chatgpt') throw new ProtocolFailure('blocked', 'Codex requires a native ChatGPT login.');
 
     // A native sandbox startup error can prevent even a harmless command inside Podman.
-    const check = await client.request('command/exec', { command: ['/bin/true'], cwd: request.cwd, permissionProfile: permissions, timeoutMs: 5000 });
+    const check = await client.request('command/exec', { command: isolated, cwd: request.cwd, permissionProfile: permissions, timeoutMs: 5000 });
     if (check.exitCode !== 0) throw new ProtocolFailure('blocked', 'Codex native sandbox preflight failed.');
 
     const params = { cwd: request.cwd, approvalPolicy: 'never', permissions, modelProvider: 'openai' };

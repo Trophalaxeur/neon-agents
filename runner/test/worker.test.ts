@@ -70,6 +70,10 @@ test("a standalone checkout retains tracked and untracked changes between provid
     ["untrusted.md", "120000", null],
   ]);
   await assert.rejects(ensureCheckout(config, "run-1", "f".repeat(40)), /base changed/);
+  // What a test run left behind is named, so that dev knows what to delete.
+  await mkdir(join(checkout, "test/tmp-x"), { recursive: true });
+  await Promise.all(Array.from({ length: 126 }, (_, index) => writeFile(join(checkout, "test/tmp-x", index + ".json"), "{}")));
+  await assert.rejects(candidateChanges(config, "run-1"), /most of them in test\/tmp-x: delete what is no part of the story/);
 });
 
 test("worker rejects symbolic links and writable files in the controller spool", async (t) => {

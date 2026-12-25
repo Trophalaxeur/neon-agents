@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { playReport } from "../look.js";
 import type { PlayRequest } from "../look.js";
+import { scratch } from "../providers/codex.js";
 import { keyOf, lockFile, manifestFile, namesPackages } from "../packages.js";
 import { execute, workerEnvironment } from "./exec.js";
 import { checkedPodman, exists, podman, removeContainer, sourceVolumes } from "./podman.js";
@@ -74,8 +75,11 @@ function sharedArgs(name: string, runId: string, timeoutMs: number, kind: Kind, 
   if (!uid || gid === undefined) throw new Error("Neon worker requires an unprivileged Linux identity");
   return [
     "create", "--name", name, "--label", managedLabel, "--label", kindLabel(kind), "--label", runLabel(runId), "--pull=never",
-    "--userns=keep-id", "--user", `${uid}:${gid}`, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-    "--pids-limit=128", "--cpus=2", verification ? "--memory=1g" : "--memory=2g",
+    // The tests of a project leave processes behind them, such as the maintenance Git starts: without a parent that ends them,
+    // they use up the processes of the container and everything waits.
+    "--init", "--userns=keep-id", "--user", `${uid}:${gid}`, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+    // Threads count, and every Node program has a dozen of them.
+    "--pids-limit=512", "--cpus=2", verification ? "--memory=1536m" : "--memory=2g",
     "--timeout", String(Math.ceil(timeoutMs / 1000)), "--stop-timeout=2",
     "--log-driver=k8s-file", "--log-opt=max-size=1mb",
     "--tmpfs", "/tmp:rw,nosuid,nodev,size=320m,mode=1777", "--env", "HOME=/tmp", "--env", "TMPDIR=/tmp",
@@ -194,8 +198,8 @@ export class WorkerRunner {
     const key = keyOf(manifest, lock);
     const root = join(this.#config.workRoot, "packages");
     await mkdir(root, { recursive: true, mode: 0o700 });
-    await rm(this.#installedDir(key), { recursive: true, force: true });
-    await rename(out, this.#installedDir(key));
+    // Another run may have installed the same files meanwhile, and be using them: hers stay.
+    if (!await isThere(this.#installedDir(key))) await rename(out, this.#installedDir(key));
     await this.#installed(key);
     const kept = await Promise.all((await readdir(root)).map(async (name) => ({ name, at: (await stat(join(root, name))).mtimeMs })));
     for (const { name } of kept.sort((a, b) => b.at - a.at).slice(maxInstalled)) await rm(join(root, name), { recursive: true, force: true });
@@ -394,7 +398,8 @@ export class WorkerRunner {
         await mkdir(attempt.out, { mode: 0o700 });
         args.push(...(checkout ? ["--volume", `${checkout}:/workspace:ro`] : ["--tmpfs", "/workspace:rw,nosuid,nodev,size=16m,mode=0700,U"]), "--volume", `${attempt.out}:/out:rw`);
       } else if (checkout) {
-        args.push("--volume", `${checkout}:/workspace:rw`, "--volume", `${join(checkout, ".git")}:/workspace/.git:ro`);
+        args.push("--volume", `${checkout}:/workspace:rw`, "--volume", `${join(checkout, ".git")}:/workspace/.git:ro`,
+          "--tmpfs", `${scratch}:rw,nosuid,nodev,size=512m,mode=0700,U`);
       }
       args.push(
         "--volume", `${attempt.request}:/run/neon-request.json:ro`,

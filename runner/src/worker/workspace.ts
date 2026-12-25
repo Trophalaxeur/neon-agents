@@ -142,16 +142,26 @@ function identify(mode: Entry["mode"], data: Buffer): Entry {
   return { mode, digest: createHash("sha256").update(data).digest("hex"), bytes: data.length };
 }
 
+/** The part of the checkout with the most changes, two levels deep: what a program left there shows at once. */
+function mostly(changes: Change[]): string {
+  const counts = new Map<string, number>();
+  for (const { path } of changes) {
+    const place = path.split("/").slice(0, 2).join("/");
+    counts.set(place, (counts.get(place) ?? 0) + 1);
+  }
+  return [...counts].reduce((most, item) => item[1] > most[1] ? item : most)[0];
+}
+
 export async function collectChanges(root: string, baseline: Manifest, ignored?: Ignored): Promise<Change[]> {
   const changes: Change[] = [];
   const observed = new Set<string>();
   let total = 0;
   function collect(change: Change) {
     total += change.bytes;
-    if (total > MAX_PATCH_BYTES || changes.length === MAX_PATCH_FILES) {
-      throw new Error("Candidate change limit exceeded");
-    }
     changes.push(change);
+    if (total > MAX_PATCH_BYTES || changes.length > MAX_PATCH_FILES) {
+      throw new Error(`more than ${MAX_PATCH_FILES} files or ${MAX_PATCH_BYTES / 1024} KB changed, most of them in ${mostly(changes)}: delete what is no part of the story`);
+    }
   }
   await filesUnder(root, (path, mode, data) => {
     observed.add(path);

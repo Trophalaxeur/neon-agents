@@ -14,7 +14,8 @@ if (process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.G
 const searches = fs.readFileSync('codex-case', 'utf8') === 'read-search';
 if (!process.argv.includes('web_search="' + (searches ? 'live' : 'disabled') + '"') || process.argv.includes('shell_tool') !== searches) process.exit(19);
 const profiles = process.argv.filter(argument => argument.startsWith('permissions.'));
-if (profiles.length !== 2 || !profiles.every(profile => /\\/auth\\.json"="deny"/.test(profile) && profile.includes('network={enabled=false}'))) process.exit(20);
+const closed = profile => profile.startsWith('permissions.neon-write') ? profile.includes('network={enabled=true,mode="limited",domains={},') : profile.includes('network={enabled=false}');
+if (profiles.length !== 2 || !profiles.every(profile => /\\/auth\\.json"="deny"/.test(profile) && closed(profile))) process.exit(20);
 const write = event => process.stdout.write(JSON.stringify(event) + '\\n');
 let threadId = 'codex-thread';
 let quotaReads = 0;
@@ -32,8 +33,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const permissions = read ? 'neon-read' : 'neon-write';
   const sandbox = { type: read ? 'readOnly' : 'workspaceWrite' };
   if (method === 'command/exec') {
-    if (params.permissionProfile !== permissions) process.exit(14);
-    reply({ exitCode: 0 });
+    if (params.permissionProfile !== permissions || process.argv.includes('network_proxy') === read) process.exit(14);
+    reply({ exitCode: scenario === 'way-out' ? 1 : 0 });
   }
   if (method === 'thread/start' || method === 'thread/resume') {
     if (method === 'thread/resume') threadId = params.threadId;
@@ -154,7 +155,7 @@ test('confirmed Codex quota keeps partial files for Claude and captures the rese
 });
 
 for (const [scenario, outcome] of [
-  ['retry', 'retry'], ['aborted', 'interrupted'], ['model-quota', 'retry'], ['api-key', 'blocked'], ['no-profile', 'blocked'], ['clarification', 'needs_input'],
+  ['retry', 'retry'], ['aborted', 'interrupted'], ['model-quota', 'retry'], ['api-key', 'blocked'], ['no-profile', 'blocked'], ['way-out', 'blocked'], ['clarification', 'needs_input'],
 ] as const) {
   test(`Codex ${scenario} returns ${outcome}`, async t => {
     const cwd = await fixture(t, scenario);
