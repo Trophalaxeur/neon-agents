@@ -17,7 +17,7 @@ export function keyOf(manifest: string, lock: string): string {
 
 const names = z.record(z.string(), z.string()).optional();
 const manifestSchema = z.looseObject({ dependencies: names, devDependencies: names, optionalDependencies: names, peerDependencies: names });
-const settingsSchema = z.looseObject({ scripts: names });
+const settingsSchema = z.looseObject({ scripts: names, devDependencies: names });
 const lockSchema = z.looseObject({
   packages: z.record(z.string(), z.looseObject({ version: z.string().optional(), license: z.unknown().optional(), dependencies: names, devDependencies: names, optionalDependencies: names })),
 });
@@ -37,15 +37,30 @@ export function namesPackages(manifest: string): boolean {
 }
 
 /** Tools of the checks that keep their settings in the manifest. */
-const toolFields = ['jest', 'mocha', 'ava', 'c8', 'nyc', 'eslintConfig', 'eslintIgnore', 'stylelint'];
+const toolFields = ['jest', 'mocha', 'ava', 'c8', 'nyc', 'eslintConfig', 'eslintIgnore', 'stylelint', 'babel', 'prettier', 'config'];
 
-/** Whether the scripts a manifest had still do the same thing, with the same settings for the tools. A new script is free. */
-export function keepsScripts(before: string | undefined, after: string | undefined): boolean {
-  if (before === undefined) return true;
+/**
+ * What a manifest had and that decides what its scripts run, once it is not the same any more, as `scripts.test` or `jest`:
+ * a script, the settings or the version of a tool, where an import leads. What is new is free, except settings.
+ */
+export function changedRuns(before: string | undefined, after: string | undefined): string[] {
+  if (before === undefined) return [];
   const [was, now] = [before, after ?? ''].map((text) => settingsSchema.safeParse(decoded(text)).data);
-  if (!was || !now) return false;
-  const scripts = Object.keys(was.scripts ?? {}).flatMap((name) => ['pre' + name, name, 'post' + name]);
-  return scripts.every((name) => was.scripts?.[name] === now.scripts?.[name]) && toolFields.every((field) => isDeepStrictEqual(was[field], now[field]));
+  if (!was || !now) return ['scripts'];
+  const entries = (field: 'scripts' | 'devDependencies' | 'imports' | 'exports', names = (name: string) => [name]) => {
+    if (was[field] === undefined) return [];
+    const [had, has] = [was[field], now[field]].map((value) => typeof value === 'object' && value !== null ? value as Record<string, unknown> : { '': value });
+    return Object.keys(had!).flatMap(names).filter((name) => !isDeepStrictEqual(had![name], has![name])).map((name) => name ? field + '.' + name : field);
+  };
+  return [
+    ...entries('scripts', (name) => ['pre' + name, name, 'post' + name]), ...entries('devDependencies'), ...entries('imports'), ...entries('exports'),
+    ...toolFields.filter((field) => !isDeepStrictEqual(was[field], now[field])),
+  ];
+}
+
+/** The scripts of a manifest, by name. */
+export function scriptsOf(manifest: string | undefined): Record<string, string> {
+  return settingsSchema.safeParse(decoded(manifest ?? '')).data?.scripts ?? {};
 }
 
 /** The packages a project asks for by itself, as `d3 7.9.0 (ISC)`; those they bring along are left out. */

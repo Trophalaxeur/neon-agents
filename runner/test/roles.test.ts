@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { followsIssue, parseControlConfig, projectSchema, repoContractV2Schema, steeringLot } from '../src/config.js'
 import { parseOutput } from '../src/outputs.js'
-import { keepsScripts } from '../src/packages.js'
-import { changedSettings, checkFiles, intersectPaths, isHumanStop, mayWrite, reviewRules, rewrittenTests, rightsFor } from '../src/policy.js'
+import { changedRuns } from '../src/packages.js'
+import { changedSettings, checkFiles, intersectPaths, isHumanStop, mayWrite, reviewRules, rewrittenTests, rightsFor, silencedTests } from '../src/policy.js'
 import { buildPrompt, loadRoles, parseRole, resolveRole } from '../src/roles.js'
 import { selectRoute } from '../src/routing.js'
 
@@ -106,20 +106,44 @@ test('an existing test that loses lines must be announced; new tests and added l
   assert.deepEqual(rewrittenTests(changes, 'Change test/shelf.test.mjs.snap and old/tests/test_import.py.'), ['test/shelf.test.mjs', 'tests/test_import.py'])
 })
 
-test('what the checks run or read must be announced too, new files included', () => {
-  const manifest = (fields: object) => JSON.stringify({ name: 'shelf', scripts: { test: 'node --test', start: 'node src/main.js' }, ...fields })
-  const before = manifest({ dependencies: { d3: '7.9.0' }, jest: { bail: true } })
-  assert.ok(keepsScripts(undefined, before))
-  assert.ok(keepsScripts(before, manifest({ dependencies: { d3: '7.9.0', marked: '16.0.0' }, jest: { bail: true }, scripts: { test: 'node --test', start: 'node src/main.js', seed: 'node seed.js' } })))
-  for (const after of [
-    undefined, 'not JSON', manifest({}), manifest({ jest: { bail: false } }), manifest({ jest: { bail: true }, scripts: { test: 'true', start: 'node src/main.js' } }),
-    manifest({ jest: { bail: true }, scripts: { pretest: 'rm -r test', test: 'node --test', start: 'node src/main.js' } }),
-  ]) assert.ok(!keepsScripts(before, after), after)
+test('added lines that stop, skip or replace what an existing test checks count as a rewrite', () => {
+  const known = "test('adds', () => {})\n"
+  const files: Record<string, [string | undefined, string]> = {
+    'test/exit.test.mjs': [known, 'process.exit(0);\n' + known],
+    'test/more.test.mjs': [known, known + "test('sorts', () => {})\n"],
+    'test/mocked.test.ts': [known, "vi.mock('../src/shelf.js', () => ({}))\n" + known],
+    'test/new-mocked.test.ts': [undefined, "vi.mock('../src/mail.js')\n" + known],
+    'test/0.test.js': [undefined, "it.only('ok', () => {})\n"],
+    'test/options.test.js': [known, known + "test('sorts', { skip: true }, () => {})\n"],
+    'test/was-skipped.test.js': ["test.skip('later', () => {})\n", "test.skip('later', () => {})\n" + known],
+    'tests/test_import.py': ['def test_a(): pass\n', '@pytest.mark.skip\ndef test_a(): pass\n'],
+    'src/cli.js': [known, 'process.exit(0)\n'],
+  }
+  const changes = Object.keys(files).map((path) => ({ path, lines: 2, removed: 0 }))
+  assert.deepEqual(silencedTests(changes, 'Sort books.', (path) => files[path]!), ['test/exit.test.mjs', 'test/mocked.test.ts', 'test/0.test.js', 'test/options.test.js', 'tests/test_import.py'])
+})
 
-  const changes = ['package.json', 'web/package.json', 'Makefile', 'vitest.config.ts', 'tsconfig.json', 'pyproject.toml', 'src/config.ts', 'src/makefile.ts', 'docs/jest.config.md'].map((path) => ({ path, lines: 3, removed: 0 }))
-  const versions = (path: string): [string, string] => [before, path === 'package.json' ? before : manifest({})]
-  assert.deepEqual(changedSettings(changes, 'Add statistics.', versions), ['web/package.json', 'Makefile', 'vitest.config.ts', 'tsconfig.json', 'pyproject.toml'])
-  assert.deepEqual(changedSettings(changes, 'The tests now run with `make`: change Makefile, web/package.json and `vitest.config.ts`.', versions), ['tsconfig.json', 'pyproject.toml'])
+test('what the checks run or read must be announced too, new files included', () => {
+  const scripts = { test: 'sh scripts/run-tests.sh', start: 'node src/main.js' }
+  const manifest = (fields: object) => JSON.stringify({ name: 'shelf', scripts, ...fields })
+  const before = manifest({ dependencies: { d3: '7.9.0' }, devDependencies: { mocha: '11.7.0' }, jest: { bail: true }, imports: { '#src/*': './src/*' } })
+  const same = JSON.parse(before) as object
+  assert.deepEqual(changedRuns(undefined, before), [])
+  assert.deepEqual(changedRuns(before, JSON.stringify({ ...same, dependencies: { d3: '7.9.0', marked: '16.0.0' }, devDependencies: { mocha: '11.7.0', c8: '10.0.0' }, exports: './src/main.js', scripts: { ...scripts, seed: 'node seed.js' } })), [])
+  assert.deepEqual(changedRuns(before, 'not JSON'), ['scripts'])
+  assert.deepEqual(changedRuns(before, undefined), ['scripts'])
+  assert.deepEqual(changedRuns(before, JSON.stringify({
+    ...same, scripts: { ...scripts, pretest: 'rm -r test', start: 'true' }, devDependencies: { mocha: 'npm:nothing@1.0.0' }, imports: { '#src/*': './stub/*' }, jest: { bail: false },
+  })), ['scripts.pretest', 'scripts.start', 'devDependencies.mocha', 'imports.#src/*', 'jest'])
+
+  const changes = ['package.json', 'web/package.json', 'Makefile', 'rules.mk', 'vitest.config.ts', 'karma.conf.js', '.nycrc.json', 'tsconfig.json', 'pyproject.toml', 'scripts/run-tests.sh', 'scripts/seed.sh', 'src/main.js', 'src/config.ts', 'src/makefile.ts', 'docs/jest.config.md']
+    .map((path) => ({ path, lines: 3, removed: 0 }))
+  const versions = (path: string): [string, string] => [before, path === 'package.json' ? before : JSON.stringify({ ...same, scripts: { ...scripts, test: 'true' } })]
+  const checks = [{ name: 'test', run: 'npm test', blocking: true }]
+  const touched = ['web/package.json#scripts.test', 'Makefile', 'rules.mk', 'vitest.config.ts', 'karma.conf.js', '.nycrc.json', 'tsconfig.json', 'pyproject.toml', 'scripts/run-tests.sh']
+  assert.deepEqual(changedSettings(changes, 'Add marked to web/package.json.', versions, checks), touched)
+  assert.deepEqual(changedSettings(changes, 'The tests now run with `make`: change Makefile, `web/package.json#scripts.test` and `vitest.config.ts`.', versions, checks),
+    touched.filter((path) => !['web/package.json#scripts.test', 'Makefile', 'vitest.config.ts'].includes(path)))
 })
 
 test('any issue steers its own lot, except beside POC issues where only the named ones do', () => {

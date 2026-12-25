@@ -1,0 +1,30 @@
+id: m4-refused-issue
+title: GitHub refuses to show the issue of one story; that story stops and says so, the other project goes on
+covers: [P7c, P9]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+  - key: pantry
+    seed: pantry
+    steeringIssues: [{ number: 3, lot: alerts }]
+steps:
+  - issue: { title: Add reading statistics, body: Shelf should show how much I read., project: shelf }
+  - issue: { title: Track expiry dates, body: "Each item stores an expiry date.", labels: [story], project: pantry }
+  - issue: { title: Expiry stuff, body: Something about alerts., labels: [story], project: pantry }
+  - issue: { title: Expiry alerts, body: "Warn me before food expires.\n\nneon-sim: backlog", project: pantry }
+  - comment: { issue: 1, author: maintainer, body: /neon start, project: shelf }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1, project: shelf }
+  - settle: true
+  - refuse: 2
+  - comment: { issue: 3, author: maintainer, body: /neon start, project: pantry }
+  - tick: 30
+  - settle: true
+expect:
+  - project: shelf
+    runs: { "1": { status: blocked } }
+    commented: { "1": ["GitHub refused to read issue (HTTP 403), several times in a row."] }
+    heartbeat: up
+  - project: pantry
+    runs: { "3": { status: waiting_approval } }

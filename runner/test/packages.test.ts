@@ -178,6 +178,9 @@ test('a package that does not exist or does not come from the registry is refuse
     const { result } = await install();
     assert.ok(result.outcome === 'packages' && !result.installed && expected.test(result.log), name);
   }
+  writeFileSync(join(checkout, 'package.json'), manifest({ mocha: 'npm:nothing@1.0.0' }));
+  const aliased = (await install()).result;
+  assert.ok(aliased.outcome === 'packages' && !aliased.installed && /not under the one of another: mocha/.test(aliased.log));
   writeFileSync(join(checkout, 'package.json'), manifest({ offline: '1.0.0' }));
   const { result } = await install();
   assert.ok(result.outcome === 'interrupted' && /EAI_AGAIN/.test(result.message));

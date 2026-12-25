@@ -33,7 +33,8 @@ function accepted(t: TestContext, write: (calls: number) => void) {
   };
   const append: FlowContext['event'] = (type, _run, fields) => { state.appendEvent({ type, at, actor: 'controller', repoId: 42, ...fields }); };
   const gate: FlowContext['gate'] = (decision, run, fields) => append('gate.decided', run, { ...fields, data: { ...decision } });
-  const ctx = { state, gh, now: () => at, log: () => undefined, event: append, gate } as unknown as FlowContext;
+  const contained: FlowContext['contained'] = (_key, operation) => operation();
+  const ctx = { state, gh, now: () => at, log: () => undefined, event: append, gate, contained } as unknown as FlowContext;
   const flow = new StoryFlow(ctx, undefined as unknown as PrepareFlow);
   flow.promote(project, { ...command }, (item) => { state.addInbox(item); });
   return { flow, calls, stored: () => state.getInbox(42, 7)!, rules: () => state.listEvents({ repoId: 42 }).map(({ data }) => data.rule ?? data.decision) };

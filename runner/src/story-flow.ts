@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AppsResult } from './apps/protocol.js';
 import { CandidateRejected, journalDir, storyPolicy, type ChangedFile, type ReadMaterial } from './candidate.js';
-import { appNameOf, isAutonomous, type Project } from './config.js';
+import { appNameOf, isAutonomous, type Check, type Project } from './config.js';
 import { GraphFlow, lotBase, plainText, type FinishedResult, type FlowContext, type LotBase, type RoleCall, type TurnResult } from './graph-flow.js';
 import {
   buildStoryGraph, runStory, threadStatus, type CheckResult, type DevInput, type DevResult, type LookVerdict, type StoryBrief, type StoryOutcome, type StoryPorts,
@@ -17,7 +17,7 @@ import { amendLot, driftedStories, followUpDraft, type RemoteStories } from './l
 import type { App, PlayReport, Visit } from './look.js';
 import type { LookOutput, ProportionalityOutput, QaOutput, VisitOutput } from './outputs.js';
 import { directPackages, lockFile, manifestFile } from './packages.js';
-import { changedSettings, mayWrite, reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js';
+import { changedSettings, mayWrite, reviewRules, rewrittenTests, rightsFor, silencedTests, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import { hasFindings } from './research.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
@@ -336,57 +336,62 @@ export class StoryFlow extends GraphFlow {
    * when the answer of GitHub is lost, the next pass finds the commit on the base and knows this command put it there.
    */
   async promotions(project: Project): Promise<void> {
-    const { state, gh } = this.ctx;
-    for (const item of state.listInbox('deferred_promote')) {
+    for (const item of this.ctx.state.listInbox('deferred_promote')) {
       if (item.repoId !== project.id) continue;
-      const commit = item.commit!;
-      const save: SaveItem = (decided) => state.saveInbox(decided);
-      const [base, integration] = [await gh.branchSha(project, project.baseRef), await gh.branchSha(project, integrationBranch)];
-      if (!base) throw new GitHubTransportError('read configured base');
-      const onBase = await gh.contains(project, base, commit);
-      if (item.promotedFrom === undefined || !onBase) {
-        const decision = promotionGate({
-          name: this.promoted(item), baseRef: project.baseRef, onBase, onIntegration: integration !== null && await gh.contains(project, integration, commit),
-          forward: await gh.contains(project, commit, base),
-        });
-        if (decision.verdict !== 'allowed') {
-          // The maintainer moved the base branch first, by a command or on GitHub: what comes after is still Neon's.
-          const beaten = decision.rule === 'already-promoted';
-          const lot = beaten ? await this.lotWithin(project, item, commit) : undefined;
-          state.tx(() => {
-            this.judge(item, 'promote', decision, save, !beaten || !item.by);
-            if (lot) this.delivered(project, lot);
-          });
-          continue;
-        }
-        item.promotedFrom = base;
-        state.tx(() => {
-          save(item);
-          this.ctx.gate(decision, undefined, this.origin(item, 'promote', decision.verdict));
-        });
-        try {
-          await gh.fastForward(project, project.baseRef, commit);
-        } catch (error) {
-          if (!(error instanceof GitHubTransportError) || error instanceof GitHubRateLimitError || !promotionRefusals.includes(error.status ?? 0)) throw error;
-          state.tx(() => this.judge(item, 'promote', { ...decision, rule: 'github-refused', verdict: 'refused',
-            reason: 'GitHub refused to move `' + project.baseRef + '` (HTTP ' + error.status + ').' }, save));
-          continue;
-        }
-      }
-      const reply = promotedBody({
-        url: repoUrl(project), baseRef: project.baseRef, name: this.promoted(item), from: item.promotedFrom, to: commit,
-        stories: await this.promotedStories(project, item.promotedFrom, commit),
-      });
-      const lot = await this.lotWithin(project, item, commit);
-      state.tx(() => {
-        save({ ...item, decision: 'accepted', runId: state.findRun(project.id, item.issueNumber)?.runId, receipt: { reply } });
-        this.ctx.event('decision.recorded', undefined, { ...this.origin(item, 'promote', 'recorded'), data: {
-          decision: 'promote', reason: item.by ? 'the lot is done' : 'asked by the maintainer', branch: project.baseRef, from: item.promotedFrom, to: commit, commentId: item.commentId,
-        } });
-        if (lot) this.delivered(project, lot);
-      });
-      this.ctx.log('promoted', { repoId: project.id, branch: project.baseRef, from: item.promotedFrom, to: commit });
+      await this.ctx.contained('promote ' + item.commentId, () => this.moveBase(project, item), (reason) => this.ctx.state.tx(() => this.judge(item, 'promote',
+        { gate: 'promotion', rule: 'github-refused', verdict: 'refused', reason }, (decided) => this.ctx.state.saveInbox(decided))));
     }
+  }
+
+  private async moveBase(project: Project, item: InboxItem): Promise<void> {
+    const { state, gh } = this.ctx;
+    const commit = item.commit!;
+    const save: SaveItem = (decided) => state.saveInbox(decided);
+    const [base, integration] = [await gh.branchSha(project, project.baseRef), await gh.branchSha(project, integrationBranch)];
+    if (!base) throw new GitHubTransportError('read configured base');
+    const onBase = await gh.contains(project, base, commit);
+    if (item.promotedFrom === undefined || !onBase) {
+      const decision = promotionGate({
+        name: this.promoted(item), baseRef: project.baseRef, onBase, onIntegration: integration !== null && await gh.contains(project, integration, commit),
+        forward: await gh.contains(project, commit, base),
+      });
+      if (decision.verdict !== 'allowed') {
+        // The maintainer moved the base branch first, by a command or on GitHub: what comes after is still Neon's.
+        const beaten = decision.rule === 'already-promoted';
+        const lot = beaten ? await this.lotWithin(project, item, commit) : undefined;
+        state.tx(() => {
+          this.judge(item, 'promote', decision, save, !beaten || !item.by);
+          if (lot) this.delivered(project, lot);
+        });
+        return;
+      }
+      item.promotedFrom = base;
+      state.tx(() => {
+        save(item);
+        this.ctx.gate(decision, undefined, this.origin(item, 'promote', decision.verdict));
+      });
+      try {
+        await gh.fastForward(project, project.baseRef, commit);
+      } catch (error) {
+        if (!(error instanceof GitHubTransportError) || error instanceof GitHubRateLimitError || !promotionRefusals.includes(error.status ?? 0)) throw error;
+        state.tx(() => this.judge(item, 'promote', { ...decision, rule: 'github-refused', verdict: 'refused',
+          reason: 'GitHub refused to move `' + project.baseRef + '` (HTTP ' + error.status + ').' }, save));
+        return;
+      }
+    }
+    const reply = promotedBody({
+      url: repoUrl(project), baseRef: project.baseRef, name: this.promoted(item), from: item.promotedFrom, to: commit,
+      stories: await this.promotedStories(project, item.promotedFrom, commit),
+    });
+    const lot = await this.lotWithin(project, item, commit);
+    state.tx(() => {
+      save({ ...item, decision: 'accepted', runId: state.findRun(project.id, item.issueNumber)?.runId, receipt: { reply } });
+      this.ctx.event('decision.recorded', undefined, { ...this.origin(item, 'promote', 'recorded'), data: {
+        decision: 'promote', reason: item.by ? 'the lot is done' : 'asked by the maintainer', branch: project.baseRef, from: item.promotedFrom, to: commit, commentId: item.commentId,
+      } });
+      if (lot) this.delivered(project, lot);
+    });
+    this.ctx.log('promoted', { repoId: project.id, branch: project.baseRef, from: item.promotedFrom, to: commit });
   }
 
   /** The finished lot that a promotion delivers: the one it names, or the last one of its issue if the commit holds it. */
@@ -668,49 +673,55 @@ export class StoryFlow extends GraphFlow {
 
   /** Opens the run of the next story of each approved lot with none active. */
   private async start(project: Project): Promise<void> {
-    const { state, gh } = this.ctx;
-    for (const lot of state.listLots(project.id, 'approved')) {
-      if (!this.steering(project, lot.steeringIssue) || (state.findRun(project.id, lot.steeringIssue)?.status ?? 'closed') !== 'closed') continue;
-      const merged = this.mergedKeys(lot);
-      const story = lot.stories.find((item) => !merged.has(item.key) && item.deps.every((dep) => merged.has(dep) || !lot.stories.some(({ key }) => key === dep)));
-      if (!story) continue;
-      const steering = await gh.issue(project, lot.steeringIssue);
-      if (steering.state !== 'open') continue;
-      const issue = story.issue === lot.steeringIssue ? steering : await gh.issue(project, story.issue!);
-      if (driftedStories({ ...lot, stories: [story] }, new Map([[story.key, issue]])).length) {
-        const remote = await this.remoteStories(project, lot, merged);
-        const base = await lotBase(gh, project);
-        state.tx(() => this.redraft(project, lot, remote, merged, steering, base));
-        continue;
-      }
-      const from = await lotBase(gh, project);
-      const baseSha = from.ref === integrationBranch ? from.sha : await gh.ensureIntegration(project, from.sha);
-      const run = this.newRun(project, lot, story, issue, baseSha);
-      const unknown = run.publishedSha ? undefined : await this.unknownPull(project, run, lot, story);
-      const { mergeSha } = unknown ?? {};
-      const adopted = mergeSha !== undefined && await gh.contains(project, baseSha, mergeSha);
-      state.tx(() => {
-        state.addRun(run);
-        this.ctx.event('run.admitted', run, { data: {
-          profile: run.profile, promptVersion: run.promptVersion, lot: lotLabel(lot), story: story.key, issue: story.issue, baseSha,
-          baseProven: this.proven(run), contract: run.specificationsRef, resumedFrom: run.resumedFrom,
-        } });
-        if (from.ref !== integrationBranch) this.ctx.event('decision.recorded', run, { data: { decision: 'create-integration', reason: 'first story of the project', sha: baseSha } });
-        if (!unknown) return;
-        const name = 'Pull request #' + unknown.number + ' of ' + story.key;
-        if (!adopted) {
-          this.ctx.block(run, name + (unknown.merged ? ' is merged, but its commit is not on ' + integrationBranch + '.'
-            : ' is open, but this state does not know it: an older copy of it was probably restored. Merge the pull request yourself or close it, then reply `/neon resume`.'), 'pr-unknown');
-          return;
-        }
-        const closed: Run = { ...run, status: 'closed', stage: 'merge', prNumber: unknown.number, verifiedSha: unknown.headSha, mergeSha, journalSha: baseSha };
-        state.saveRun(closed);
-        this.ctx.gate({ gate: 'merge', rule: 'merge-proof', verdict: 'allowed', reason: name + ' was already merged on ' + integrationBranch + '.', target: 'branch:' + integrationBranch }, closed,
-          { data: { pr: unknown.number, mergeSha } });
-        this.ctx.event('run.finished', closed, { data: { status: 'closed', reason: 'adopted', pr: unknown.number, mergeSha } });
-        this.finishLot(project, closed, lot, baseSha);
-      });
+    for (const lot of this.ctx.state.listLots(project.id, 'approved')) {
+      const prepared = this.requireRun(lot.runId);
+      await this.ctx.contained('start ' + lot.runId, () => this.startNext(project, lot),
+        (reason) => this.ctx.mail(prepared, 'start-refused', 'The next story of ' + lotLabel(lot) + ' cannot start', reason + ' Neon keeps trying.'));
     }
+  }
+
+  private async startNext(project: Project, lot: Lot): Promise<void> {
+    const { state, gh } = this.ctx;
+    if (!this.steering(project, lot.steeringIssue) || (state.findRun(project.id, lot.steeringIssue)?.status ?? 'closed') !== 'closed') return;
+    const merged = this.mergedKeys(lot);
+    const story = lot.stories.find((item) => !merged.has(item.key) && item.deps.every((dep) => merged.has(dep) || !lot.stories.some(({ key }) => key === dep)));
+    if (!story) return;
+    const steering = await gh.issue(project, lot.steeringIssue);
+    if (steering.state !== 'open') return;
+    const issue = story.issue === lot.steeringIssue ? steering : await gh.issue(project, story.issue!);
+    if (driftedStories({ ...lot, stories: [story] }, new Map([[story.key, issue]])).length) {
+      const remote = await this.remoteStories(project, lot, merged);
+      const base = await lotBase(gh, project);
+      state.tx(() => this.redraft(project, lot, remote, merged, steering, base));
+      return;
+    }
+    const from = await lotBase(gh, project);
+    const baseSha = from.ref === integrationBranch ? from.sha : await gh.ensureIntegration(project, from.sha);
+    const run = this.newRun(project, lot, story, issue, baseSha);
+    const unknown = run.publishedSha ? undefined : await this.unknownPull(project, run, lot, story);
+    const { mergeSha } = unknown ?? {};
+    const adopted = mergeSha !== undefined && await gh.contains(project, baseSha, mergeSha);
+    state.tx(() => {
+      state.addRun(run);
+      this.ctx.event('run.admitted', run, { data: {
+        profile: run.profile, promptVersion: run.promptVersion, lot: lotLabel(lot), story: story.key, issue: story.issue, baseSha,
+        baseProven: this.proven(run), contract: run.specificationsRef, resumedFrom: run.resumedFrom,
+      } });
+      if (from.ref !== integrationBranch) this.ctx.event('decision.recorded', run, { data: { decision: 'create-integration', reason: 'first story of the project', sha: baseSha } });
+      if (!unknown) return;
+      const name = 'Pull request #' + unknown.number + ' of ' + story.key;
+      if (!adopted) {
+        this.ctx.block(run, name + (unknown.merged ? ' is merged, but its commit is not on ' + integrationBranch + '.'
+          : ' is open, but this state does not know it: an older copy of it was probably restored. Merge the pull request yourself or close it, then reply `/neon resume`.'), 'pr-unknown');
+        return;
+      }
+      const closed: Run = { ...run, status: 'closed', stage: 'merge', prNumber: unknown.number, verifiedSha: unknown.headSha, mergeSha, journalSha: baseSha };
+      state.saveRun(closed);
+      this.ctx.gate({ gate: 'merge', rule: 'merge-proof', verdict: 'allowed', reason: name + ' was already merged on ' + integrationBranch + '.', target: 'branch:' + integrationBranch }, closed,
+        { data: { pr: unknown.number, mergeSha } });
+      this.ctx.event('run.finished', closed, { data: { status: 'closed', reason: 'adopted', pr: unknown.number, mergeSha } });
+      this.finishLot(project, closed, lot, baseSha);
+    });
   }
 
   /**
@@ -845,13 +856,13 @@ export class StoryFlow extends GraphFlow {
           const asked = attempt.outcome === 'install';
           const left = await this.leftInCheckout(run, attempt);
           if (!Array.isArray(left)) return left;
-          if (!contract.packages || !(asked || left.some(({ path }) => path === manifestFile || path === lockFile))) return this.candidate(run, story, rights, attempt, left);
+          if (!contract.packages || !(asked || left.some(({ path }) => path === manifestFile || path === lockFile))) return this.candidate(run, story, rights, contract.checks, attempt, left);
           const { installed, key, log } = await this.install(run, thread, 'install-c' + cycle + '-' + round);
           if (installed) packages = key;
           if (installed && !asked) {
             // The lock file is there now.
             const settled = await this.leftInCheckout(run, attempt);
-            return Array.isArray(settled) ? this.candidate(run, story, rights, attempt, settled, [lockFile]) : settled;
+            return Array.isArray(settled) ? this.candidate(run, story, rights, contract.checks, attempt, settled, [lockFile]) : settled;
           }
           install = { installed, log };
           resume = attempt;
@@ -987,7 +998,7 @@ export class StoryFlow extends GraphFlow {
   }
 
   /** Commits what the dev turn left in its checkout, if it stays inside the write paths of the story. `own`: files Neon wrote there. */
-  private candidate(run: Run, story: LotStory, rights: Rights, attempt: Attempt, files: ChangedFile[], own: string[] = []): DevResult {
+  private candidate(run: Run, story: LotStory, rights: Rights, checks: Check[], attempt: Attempt, files: ChangedFile[], own: string[] = []): DevResult {
     const boundary = (decision: Pick<GateDecision, 'verdict' | 'reason'> & Partial<GateDecision>, data?: Record<string, unknown>) => this.boundary(run, attempt, decision, data);
     let sha: string;
     try {
@@ -1003,14 +1014,17 @@ export class StoryFlow extends GraphFlow {
     const changes = this.ctx.work.stats(run.runId, run.baseSha!, sha);
     if (this.alone(run)) {
       const announced = this.announced(run);
+      const versions = (path: string): [string | undefined, string | undefined] => [this.ctx.work.read(run.runId, run.baseSha!, path), this.ctx.work.read(run.runId, sha, path)];
       const rewritten = rewrittenTests(changes, announced);
-      const settings = changedSettings(changes, announced, (path) => [this.ctx.work.read(run.runId, run.baseSha!, path), this.ctx.work.read(run.runId, sha, path)]);
-      if (rewritten.length || settings.length) {
+      const silenced = silencedTests(changes, announced, versions).filter((path) => !rewritten.includes(path));
+      const settings = changedSettings(changes, announced, versions, checks);
+      if (rewritten.length || silenced.length || settings.length) {
         const reason = [
           rewritten.length ? 'Nobody announced a change of the existing tests in ' + rewritten.join(', ') + '. Put back the lines that were there, and write the new tests in added lines or in new files.' : '',
-          settings.length ? 'Nobody announced a change of what the checks run or read in ' + settings.join(', ') + '. Put back the scripts and settings that were there. When the story cannot do without this change, ask for it and name the file.' : '',
+          silenced.length ? 'Lines added in ' + silenced.join(', ') + ' stop or skip tests, or replace the code that was tested. Write these tests without them.' : '',
+          settings.length ? 'Nobody announced a change of what the checks run or read in ' + settings.join(', ') + '. Put back what was there. When the story cannot do without this change, ask for it: the answer has to name it as written here.' : '',
         ].filter(Boolean).join(' ');
-        boundary({ rule: rewritten.length ? 'existing-tests' : 'check-settings', verdict: 'refused', reason }, { files: rewritten.length + settings.length });
+        boundary({ rule: rewritten.length || silenced.length ? 'existing-tests' : 'check-settings', verdict: 'refused', reason }, { files: rewritten.length + silenced.length + settings.length });
         return { kind: 'refused', reason };
       }
     }
@@ -1107,7 +1121,9 @@ export class StoryFlow extends GraphFlow {
    */
   async advance(project: Project, justSent: ReadonlySet<string>): Promise<void> {
     for (const run of this.ctx.state.listRuns(['pr_open'])) {
-      if (run.repoId === project.id && run.profile === storyProfile) await this.advanceRun(project, run, justSent.has(run.runId));
+      if (run.repoId !== project.id || run.profile !== storyProfile) continue;
+      await this.ctx.contained('advance ' + run.runId, () => this.advanceRun(project, run, justSent.has(run.runId)),
+        (reason) => this.block(run, 'github-refused', reason + ' Put it right on GitHub, then reply `/neon resume`.'));
     }
   }
 

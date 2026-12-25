@@ -203,6 +203,10 @@ story names the file; in a supervised one, QA and the maintainer see it in the d
 under `docs/` is protected in neither: stories did update it in the M3 acceptance (one line per new command, as wanted).
 **When a story does it unannounced on a supervised project.**
 
+These rules know some forms of a weakened test, not all of them. What does not depend on the form: count the tests that ran on
+the base and on the candidate, and refuse when there are fewer. It takes the count from the output of each test runner, and
+keeping the one of the base when its checks are not run again. **When a weakened test gets through, or before Tin.**
+
 ## `neon trace purge`
 
 Nothing is purged while full transcripts are kept until the MVP verification; then 30 days, with a disk cap.

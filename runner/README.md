@@ -89,6 +89,10 @@ All operator commands take `--config /etc/neon/config.json` and run as `neon-con
 | `neon admin backup --out <dir> [--keep <n>]` | Checked copy of the state beside the running controller, one file each; keeps the latest `n` (48). |
 | `neon admin usage [--day <YYYY-MM-DD>] [--mail]` | What the agents used that day (yesterday by default, in the time zone of `TZ`): tokens by request and by agent with what they would cost through the API, share of the Codex quota taken while Neon worked and the rest of the time, the last seven days. `--mail` sends it too. The prices are a dated table in `src/usage.ts`. |
 
+GitHub may refuse something about one request for good: an issue it no longer shows, a right that is missing. That request alone stops: it is
+blocked after five refusals in a row, with a comment and a mail (rule `github-refused`), and the others go on. An outage or a rate limit holds them all until
+it is over. The heartbeat goes `down` when no pass over GitHub has been complete for 15 minutes. Deleting an issue counts as closing it.
+
 A failed state write freezes the controller: it writes `<statePath>.frozen`, pushes Kuma `down`, mails
 once, and starts nothing until `neon admin resume`. More than three runs blocked since the last resume
 trip the circuit breaker, which pauses Neon. `alerts.kumaPushUrl` and `alerts.mail {from, to}` in
@@ -272,9 +276,13 @@ had to do, by lot or by commit, Neon goes on with the request.
 not merged stays open: Neon does not touch it any more.
 
 **Tests nobody reads.** A change that rewrites or deletes lines of an existing test goes back to dev, unless the story or an answer
-about it names that file (rule `existing-tests`). New tests and added lines are free. The same goes for what the checks run or read on their own
-(rule `check-settings`): the scripts already in a `package.json` and the settings of its tools, a `Makefile`, the configuration of a test runner,
-of a linter or of TypeScript. A new script and a new package are free.
+about it names that file (rule `existing-tests`). New tests and added lines are free, except those that stop or skip tests (`process.exit`,
+`.only`, `.skip`…) or replace the code an existing file tests (`vi.mock`…).
+
+The same goes for what the checks run or read on their own (rule `check-settings`): the scripts behind them and the files these call, a
+`Makefile`, the configuration of a test runner, of a linter or of TypeScript. In a `package.json`, each entry counts by itself and is named as
+`package.json#scripts.test` or `package.json#devDependencies.mocha`: a story that adds a package says nothing about the scripts. A new script
+and a new package are free. These rules read the change, not what the tests do: a test emptied in another way is left to Bernard.
 
 **Checking Ginette.** `evals/user.yaml` holds the cases agreed with the maintainer: what she decides, and what she must leave (see "Recorded
 cases"). A critical one is played three times by default, and one miss there keeps a project out of the autonomous mode.

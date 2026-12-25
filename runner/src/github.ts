@@ -89,6 +89,16 @@ export class GitHubRateLimitError extends GitHubTransportError {
   }
 }
 
+/** A deleted issue is a closed one to every flow: the maintainer wants no more of it. */
+export function deletedIssue(repo: Repo, issue: number): Issue {
+  return { number: issue, state: "closed", body: "", title: "", isPullRequest: false, url: `https://github.com/${repo.owner}/${repo.name}/issues/${issue}` };
+}
+
+/** GitHub answered, and said no: the next try gets the same answer, unlike an outage or a rate limit. */
+export function isRefusal(error: unknown): error is GitHubTransportError & { status: number } {
+  return error instanceof GitHubTransportError && !(error instanceof GitHubRateLimitError) && [403, 404, 405, 409, 410, 422, 451].includes(error.status ?? 0);
+}
+
 export class GitHubConflictError extends Error {
   constructor(operation: string) {
     super(`GitHub ${operation} returned conflicting remote state`);
@@ -394,9 +404,13 @@ export class Github implements GitHubPort {
 
   async issue(repo: Repo, issue: number): Promise<Issue> {
     const client = await this.client(repo);
-    const { data } = await this.request("read issue", () =>
+    const data = await this.request("read issue", () =>
       client.rest.issues.get({ ...repoPath(repo), issue_number: checkIssue(issue) }),
-    );
+    ).then((response) => response.data, (error: unknown) => {
+      if (error instanceof GitHubTransportError && error.status === 410) return undefined;
+      throw error;
+    });
+    if (!data) return deletedIssue(repo, issue);
     return {
       number: data.number,
       state: data.state === "open" ? "open" : "closed",

@@ -6,7 +6,7 @@ import type { CandidateWork } from './candidate.js';
 import type { ControlConfig, Project } from './config.js';
 import { followsIssue, isAutonomous, sha, steeringLot, usesLots } from './config.js';
 import { DeskFlow, deskEffects, deskProfile, EffectRefused } from './desk-flow.js';
-import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError } from './github.js';
+import { GitHubConflictError, GitHubRateLimitError, GitHubTransportError, isRefusal } from './github.js';
 import type { Comment, GitHubPort, PullDraft } from './github.js';
 import type { ProviderResult } from './providers/index.js';
 import { lotBase, type FlowContext } from './graph-flow.js';
@@ -38,6 +38,8 @@ const maxAttempts = 12;
 const maxTestFailures = 2;
 const maxQuestions = 3;
 const pollStaleAfter = 15 * minute;
+/** What was just created on GitHub may take a moment to show: the first refusals are not the last word. */
+const refusalsBeforeGivingUp = 5;
 const receiptRefusals = [403, 404, 410, 422];
 
 const usage = 'Commands: `/neon start`, `/neon execute <lot>@v<N>`, `/neon change <text>`, `/neon answer Q<n> <text>`, `/neon answer D<n> <option>`, '
@@ -162,6 +164,8 @@ function owns(project: Project, run: Run): boolean {
 export class Controller {
   private booted = false;
   private githubAvailableAt = 0;
+  /** Passes in a row GitHub refused the same thing. */
+  private readonly refusals = new Map<string, number>();
   private readonly prepare: PrepareFlow;
   private readonly story: StoryFlow;
   private readonly user: UserFlow;
@@ -199,6 +203,7 @@ export class Controller {
       block: (run, reason, rule, details) => this.block(run, reason, rule, details),
       mail: (run, key, subject, body) => this.mailEffect(run, key, subject, body),
       hypotheses: (run, attempt, hypotheses) => this.recordHypotheses(run, attempt, hypotheses),
+      contained: (key, operation, giveUp) => this.contained(key, operation, giveUp),
       storageFailed: async (error) => {
         if (!storageFailure(error)) return false;
         await this.freeze(error);
@@ -301,31 +306,36 @@ export class Controller {
       await this.alerts.heartbeat(byBreaker ? 'down' : 'up', 'Neon paused: ' + (control.reason ?? 'no reason given'));
       return;
     }
-    let polled = true;
+    // A pass counts once every step of every project went through: a step that never does must not leave the heartbeat up.
+    let complete = true;
+    const guarded = async (operation: () => Promise<void>) => {
+      const done = await this.githubGuard(operation);
+      complete &&= done;
+      return done;
+    };
     this.justSent.clear();
     for (const project of projects) {
-      polled = await this.githubGuard(() => this.reach(project, () => this.poll(project))) && polled;
-      if (this.outOfReach(project)) continue;
-      await this.githubGuard(() => this.flush(project));
-      await this.githubGuard(() => this.approveDeferred(project));
-      await this.githubGuard(() => this.checkOpenPulls(project));
-      await this.githubGuard(() => this.story.advance(project, this.justSent));
-      await this.githubGuard(() => this.story.promotions(project));
-      await this.githubGuard(() => this.dropClosed(project));
-      await this.githubGuard(() => this.story.recover(project, this.justSent));
-      await this.githubGuard(() => this.sendReceipts(project));
+      if (!await guarded(() => this.reach(project, () => this.poll(project))) || this.outOfReach(project)) continue;
+      await guarded(() => this.flush(project));
+      await guarded(() => this.approveDeferred(project));
+      await guarded(() => this.checkOpenPulls(project));
+      await guarded(() => this.story.advance(project, this.justSent));
+      await guarded(() => this.story.promotions(project));
+      await guarded(() => this.dropClosed(project));
+      await guarded(() => this.story.recover(project, this.justSent));
+      await guarded(() => this.sendReceipts(project));
     }
-    if (polled) this.lastPollAt = this.now();
-    if (await this.breaker(projects[0]!, control.changedAt)) return;
-    for (const project of projects) {
-      if (this.now() >= this.githubAvailableAt && !this.outOfReach(project)) await this.githubGuard(() => this.dispatch(project));
+    const paused = await this.breaker(projects[0]!, control.changedAt);
+    for (const project of paused ? [] : projects) {
+      if (this.now() >= this.githubAvailableAt && !this.outOfReach(project)) await guarded(() => this.dispatch(project));
     }
-    await this.pollHeartbeat(this.lastPollAt);
+    if (complete) this.lastPollAt = this.now();
+    if (!paused) await this.pollHeartbeat(this.lastPollAt);
   }
 
   private async pollHeartbeat(lastPollAt: number): Promise<void> {
     const stale = this.now() - lastPollAt > pollStaleAfter;
-    await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'GitHub poll stale since ' + new Date(lastPollAt).toISOString() : 'OK');
+    await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'No complete pass over GitHub since ' + new Date(lastPollAt).toISOString() : 'OK');
   }
 
   /**
@@ -335,15 +345,18 @@ export class Controller {
   private async dropClosed(project: Project): Promise<void> {
     for (const run of this.state.listRuns(['blocked', 'waiting_input', 'waiting_approval', 'pr_open'])) {
       if (!owns(project, run)) continue;
-      const issues = await Promise.all([...new Set([run.issueNumber, run.story?.issue ?? run.issueNumber])].map((number) => this.gh.issue(project, number)));
-      if (issues.every((issue) => issue.state === 'open')) continue;
-      const pull = run.prNumber === undefined ? undefined : await this.gh.pull(project, run.prNumber);
-      // Merged or closed meanwhile: what follows a pull request has its own rules.
-      if (run.status === 'pr_open' && pull?.state !== 'open') continue;
-      this.state.tx(() => {
-        this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
-        this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed', ...(pull?.state === 'open' ? { openPull: pull.number } : {}) } });
-      });
+      await this.contained('drop ' + run.runId, async () => {
+        const issues = await Promise.all([...new Set([run.issueNumber, run.story?.issue ?? run.issueNumber])].map((number) => this.gh.issue(project, number)));
+        if (issues.every((issue) => issue.state === 'open')) return;
+        const pull = run.prNumber === undefined ? undefined : await this.gh.pull(project, run.prNumber);
+        // Merged or closed meanwhile: what follows a pull request has its own rules.
+        if (run.status === 'pr_open' && pull?.state !== 'open') return;
+        this.state.tx(() => {
+          this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
+          this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed', ...(pull?.state === 'open' ? { openPull: pull.number } : {}) } });
+        });
+        // These runs wait for somebody already, or `advance` blocks them.
+      }, () => undefined);
     }
   }
 
@@ -377,6 +390,21 @@ export class Controller {
     if (decision.verdict === 'refused') this.log('gate_refused', { gate: decision.gate, rule: decision.rule, runId: run?.runId });
   }
 
+  private async contained(key: string, operation: () => Promise<void>, giveUp: (reason: string) => void): Promise<void> {
+    try {
+      await operation();
+      this.refusals.delete(key);
+    } catch (error) {
+      if (!isRefusal(error)) throw error;
+      const times = (this.refusals.get(key) ?? 0) + 1;
+      this.log('github_refused', { key, operation: error.operation, status: error.status, times });
+      this.refusals.set(key, times);
+      if (times < refusalsBeforeGivingUp) return;
+      this.refusals.delete(key);
+      giveUp('GitHub refused to ' + error.operation + ' (HTTP ' + error.status + '), several times in a row.');
+    }
+  }
+
   private async githubGuard(operation: () => Promise<void>): Promise<boolean> {
     if (this.now() < this.githubAvailableAt) return false;
     try {
@@ -384,6 +412,10 @@ export class Controller {
       return true;
     } catch (error) {
       if (!(error instanceof GitHubTransportError)) throw error;
+      if (isRefusal(error)) {
+        this.log('github_refused', { operation: error.operation, status: error.status });
+        return false;
+      }
       this.githubAvailableAt = error instanceof GitHubRateLimitError
         ? Math.max(this.now() + 5000, error.retryAt)
         : this.now() + minute;
@@ -1221,8 +1253,8 @@ export class Controller {
       });
       if (failed && (deskEffects.has(effect.type) || ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(effect.type))) {
         this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.', 'effect');
-      } else if (failed && isAutonomous(this.project(run.repoId))) {
-        // What this comment announced or carried out may never happen, and nobody watches the issue.
+      } else if (failed) {
+        // What this comment announced, asked or carried out may never happen, and the issue does not show it.
         this.mailEffect(run, 'failed-' + effect.actionKey, '#' + run.issueNumber + ' needs you',
           'GitHub did not take `' + effect.actionKey + '` of run ' + run.runId + '. Neon does not try it again.');
       }

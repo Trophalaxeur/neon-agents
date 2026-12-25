@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import {
-  GitHubConflictError, GitHubTransportError, checkBranch, checkIssue, checkIssueDraft, checkLabel, checkRepositoryDraft, checkWorkBranch,
+  GitHubConflictError, GitHubTransportError, checkBranch, checkIssue, checkIssueDraft, checkLabel, checkRepositoryDraft, checkWorkBranch, deletedIssue,
   integrationBranch, markerPresent, orderedComments, pushArguments, renderedBody, repoPath, type Comment, type GitAuthor, type GitHubPort, type Issue,
   type IssueDraft, type IssuePatch, type ListedIssue, type MergeRequest, type OpenedIssue, type Pull, type PullDraft, type PullState, type Repo,
   type RepositoryDraft,
@@ -78,6 +78,9 @@ interface SimDocument {
   counters: SimCounters;
   faults: SimFault[];
   acknowledged?: number[];
+  /** Issues the maintainer deleted, and those GitHub refuses to show. */
+  deleted?: number[];
+  refused?: number[];
 }
 
 export interface SimSnapshot {
@@ -192,8 +195,11 @@ export class SimulatedGithub implements GitHubPort {
 
   async issue(repo: Repo, number: number): Promise<Issue> {
     checkIssue(number);
-    const issue = this.read(repo).issues.find((item) => item.number === number);
+    const { issues, deleted, refused } = this.read(repo);
+    if (refused?.includes(number)) throw new GitHubTransportError('read issue', 403);
+    const issue = issues.find((item) => item.number === number);
     if (!issue) throw new GitHubTransportError('read issue', 404);
+    if (deleted?.includes(number)) return deletedIssue(repo, number);
     return {
       number, state: issue.state, body: issue.body, title: issue.title, isPullRequest: issue.isPullRequest,
       url: this.url(repo, 'issues/' + number),
@@ -466,6 +472,14 @@ export class SimulatedGithub implements GitHubPort {
       const pull = document.pulls.find((item) => item.number === number);
       if (pull) pull.state = 'closed';
     });
+  }
+
+  deleteIssue(number: number): void {
+    this.mutate((document) => { document.deleted = [...document.deleted ?? [], number]; });
+  }
+
+  refuseIssue(number: number): void {
+    this.mutate((document) => { document.refused = [...document.refused ?? [], number]; });
   }
 
   /** Reopens an issue, or a pull request closed without a merge. */

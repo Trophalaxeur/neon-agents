@@ -2,7 +2,7 @@
 // Paths are repository paths: an entry ending with `/` covers a directory, any other entry one file.
 import type { ChangeStat } from './candidate.js';
 import type { Check, RepoContractV2 } from './config.js';
-import { keepsScripts, lockFile } from './packages.js';
+import { changedRuns, lockFile, scriptsOf } from './packages.js';
 import type { LotStory } from './state.js';
 
 export type Profile = 'prepare-backlog' | 'fix' | 'story';
@@ -89,19 +89,54 @@ function namesPath(text: string, path: string): boolean {
   return new RegExp('(?:^|[^\\w./-])(?:\\./)?' + path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w/-]|\\.\\w)').test(text);
 }
 
-/** What says which tests and which rules the checks apply, read by a tool on its own. */
-const settingsFile = new RegExp('(?:^|/)(?:' + [
-  '(?:GNU)?[Mm]akefile', '(?:vitest|vite|jest|mocha|ava|playwright|karma|eslint|stylelint|biome)\\.config\\.(?:[cm]?[jt]s|json)', '\\.(?:mocharc|eslintrc|stylelintrc)(?:\\.[a-z]+)?',
-  '\\.eslintignore', 'biome\\.jsonc?', 'tsconfig[\\w.-]*\\.json', 'pyproject\\.toml', 'pytest\\.ini', 'tox\\.ini', 'setup\\.cfg', 'conftest\\.py', '\\.?ruff\\.toml',
-].join('|') + ')$');
+/** A file before and after the change. */
+type Versions = (path: string) => [before: string | undefined, after: string | undefined];
+
+const testCode = /\.(?:[cm]?[jt]sx?|py)$/;
+const silencer = /\b(?:process|sys)\.exit\s*\(|\.(?:only|skip|todo)\s*\(|\bmark\.skip|\b[xf](?:it|test|describe)\s*\(|\{\s*(?:only|skip|todo)\s*:/g;
+const replacer = /\b(?:vi|jest)\.(?:do)?mock\s*\(|\bmock\.module\s*\(/g;
 
 /**
- * Settings of the checks a change touches without the story saying so, new files included: `npm test` proves nothing once
- * the change says what it runs. `versions` gives a file before and after the change.
+ * Test files where added lines stop or skip tests, or put something else in the place of the code an existing file tests:
+ * the tests stay green and prove nothing. A new file may replace what it needs, and nothing more.
  */
-export function changedSettings(changes: ChangeStat[], announced: string, versions: (path: string) => [before: string | undefined, after: string | undefined]): string[] {
-  return changes.map(({ path }) => path).filter((path) => !namesPath(announced, path)
-    && (settingsFile.test(path) || (/(?:^|\/)package\.json$/.test(path) && !keepsScripts(...versions(path)))));
+export function silencedTests(changes: ChangeStat[], announced: string, versions: Versions): string[] {
+  const count = (text: string | undefined, pattern: RegExp) => text?.match(pattern)?.length ?? 0;
+  return changes.map(({ path }) => path).filter((path) => {
+    if (!testFile.test(path) || !testCode.test(path) || namesPath(announced, path)) return false;
+    const [before, after] = versions(path);
+    return count(after, silencer) > count(before, silencer) || (before !== undefined && count(after, replacer) > count(before, replacer));
+  });
+}
+
+/** What says which tests and which rules the checks apply, read by a tool on its own. */
+const settingsFile = new RegExp('(?:^|/)(?:' + [
+  '(?:GNU)?[Mm]akefile', '[\\w.-]+\\.mk', '(?:vitest|vite|jest|mocha|ava|playwright|eslint|stylelint|biome|babel|prettier)\\.config\\.(?:[cm]?[jt]s|json)', 'karma\\.conf(?:ig)?\\.[cm]?[jt]s', 'vitest\\.workspace\\.\\w+',
+  '\\.(?:mocharc|eslintrc|stylelintrc|babelrc|nycrc|c8rc|prettierrc)(?:\\.[a-z]+)?', '\\.(?:eslint|prettier)ignore', 'biome\\.jsonc?', 'tsconfig[\\w.-]*\\.json',
+  'pyproject\\.toml', 'pytest\\.ini', 'tox\\.ini', 'setup\\.cfg', 'conftest\\.py', '\\.?ruff\\.toml',
+].join('|') + ')$');
+
+/** The commands a check runs, through the scripts of the manifest it calls. */
+function commandsOf(run: string, scripts: Record<string, string>, seen = new Set<string>()): string[] {
+  const called = [...run.matchAll(/\b(?:npm|pnpm|yarn)\s+(?:run(?:-script)?\s+)?([\w:.-]+)/g)].map(([, name]) => name === 't' ? 'test' : name!);
+  return [run, ...called.flatMap((name) => ['pre' + name, name, 'post' + name]).flatMap((name) => {
+    const command = scripts[name];
+    if (command === undefined || seen.has(name)) return [];
+    seen.add(name);
+    return commandsOf(command, scripts, seen);
+  })];
+}
+
+/**
+ * What a change touches of the checks without the story saying so, new files included: `npm test` proves nothing once the
+ * change says what it runs. A manifest is named with the entry, as `package.json#scripts.test`: a story that adds a
+ * package names the file, and announces nothing about its scripts.
+ */
+export function changedSettings(changes: ChangeStat[], announced: string, versions: Versions, checks: Check[]): string[] {
+  const scripts = scriptsOf(versions('package.json')[0]);
+  const called = new Set(checkFiles(checks.flatMap((check) => commandsOf(check.run, scripts).map((run) => ({ ...check, run })))));
+  return changes.flatMap(({ path }) => /(?:^|\/)package\.json$/.test(path) ? changedRuns(...versions(path)).map((entry) => path + '#' + entry)
+    : settingsFile.test(path) || called.has(path) ? [path] : []).filter((name) => !namesPath(announced, name));
 }
 
 const lockFiles = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum)$/;

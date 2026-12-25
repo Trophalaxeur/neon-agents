@@ -58,6 +58,11 @@ export interface FlowContext {
   /** A heads-up mail with a link to the issue, sent once per key. */
   mail(run: Run, key: string, subject: string, body: string): void;
   hypotheses(run: Run, attempt: Attempt, hypotheses: Hypothesis[]): void;
+  /**
+   * Runs what concerns one request only: a refusal of GitHub holds that request, not the others, and `giveUp` gets the
+   * reason once it came back for several passes. An outage goes through.
+   */
+  contained(key: string, operation: () => Promise<void>, giveUp: (reason: string) => void): Promise<void>;
   /** Handles a failure of the state itself (freeze and alert); false for any other error. */
   storageFailed(error: unknown): Promise<boolean>;
 }

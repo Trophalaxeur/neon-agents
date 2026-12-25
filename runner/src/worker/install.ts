@@ -7,6 +7,9 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync } from 'node:
 import { join } from 'node:path';
 
 interface Entry {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
   resolved?: string;
   integrity?: string;
   link?: boolean;
@@ -46,6 +49,10 @@ for (const name of [manifest, lock]) if (existsSync(join(from, name))) copyFileS
 if (before) npm('install', '--package-lock-only', '--before=' + before);
 const { packages } = JSON.parse(readFileSync(join(work, lock), 'utf8')) as { packages?: Record<string, Entry> };
 if (!packages) stop(lock + ' has an old format: npm 7 or later must write it.', refused);
+// `"mocha": "npm:something-else"`: the name says one package, the project runs another one.
+const { dependencies, devDependencies, optionalDependencies } = packages[''] ?? {};
+const aliases = Object.entries({ ...dependencies, ...devDependencies, ...optionalDependencies }).filter(([, wanted]) => wanted.startsWith('npm:')).map(([name]) => name);
+if (aliases.length) stop('A package goes by its own name, not under the one of another: ' + aliases.join(', '), refused);
 const entries = Object.entries(packages).filter(([path, { inBundle }]) => path && !inBundle);
 const foreign = entries.filter(([, entry]) => entry.link || !entry.resolved?.startsWith(registry) || !entry.integrity).map(([path]) => path);
 if (foreign.length) stop('Only packages of the npm registry can be installed, not: ' + foreign.join(', '), refused);

@@ -127,6 +127,9 @@ const stepSchema = z.union([
     issue: issueNumber, title: z.string().min(1).optional(), replace: z.strictObject({ from: z.string().min(1), to: z.string() }).optional(),
   }) }),
   z.strictObject({ close: z.union([issueNumber, z.strictObject({ issue: issueNumber, project: projectKey })]) }),
+  /** The maintainer deletes an issue, or GitHub no longer lets Neon read it. */
+  z.strictObject({ delete: issueNumber }),
+  z.strictObject({ refuse: issueNumber }),
   /** The operator runs `neon admin note`. */
   z.strictObject({ note: z.string().min(1) }),
   /** The maintainer gives the App the right to create repositories, or takes it back. */
@@ -397,7 +400,9 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
       } else if ('close' in step) {
         if (typeof step.close === 'number') primary.gh.closeIssue(step.close);
         else byKey(step.close.project).gh.closeIssue(step.close.issue);
-      } else if ('note' in step) state.appendEvent({ type: 'intervention.recorded', at: time, actor: 'operator', repoId: primary.repo.id, data: { reason: step.note } });
+      } else if ('delete' in step) primary.gh.deleteIssue(step.delete);
+      else if ('refuse' in step) primary.gh.refuseIssue(step.refuse);
+      else if ('note' in step) state.appendEvent({ type: 'intervention.recorded', at: time, actor: 'operator', repoId: primary.repo.id, data: { reason: step.note } });
       else if ('reopen' in step) primary.gh.reopenIssue(step.reopen);
       else if ('commit' in step) primary.gh.commitFile(step.commit.branch, step.commit.path, step.commit.content);
       else if ('mergeBranch' in step) primary.gh.mergeBranch(step.mergeBranch.from, step.mergeBranch.into);

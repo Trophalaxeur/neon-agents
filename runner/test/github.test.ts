@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import {
-  Github, GitHubConflictError, GitHubRateLimitError, GitHubTransportError, integrationBranch, pushArguments,
+  Github, GitHubConflictError, GitHubRateLimitError, GitHubTransportError, integrationBranch, isRefusal, pushArguments,
 } from "../src/github.js";
 
 const { privateKey } = generateKeyPairSync("rsa", {
@@ -131,6 +131,17 @@ test("queries all pull states and only adopts a matching bot, marker and reposit
   });
   foreignOwner = true;
   await assert.rejects(github.getOrOpenPull(repo, pull, true), GitHubConflictError);
+});
+
+test("a deleted issue reads as a closed one, any other refusal is told from an outage", async () => {
+  let status = 410;
+  const github = mockGithub(() => response({ message: "No" }, { status }));
+  const { state, body } = await github.issue(repo, 9);
+  assert.deepEqual([state, body], ["closed", ""]);
+  status = 404;
+  await assert.rejects(github.issue(repo, 9), (error) => isRefusal(error));
+  status = 503;
+  await assert.rejects(github.issue(repo, 9), (error) => error instanceof GitHubTransportError && !isRefusal(error));
 });
 
 test("pauses requests when GitHub returns Retry-After", async () => {

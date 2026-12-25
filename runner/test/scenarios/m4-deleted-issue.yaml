@@ -1,0 +1,21 @@
+id: m4-deleted-issue
+title: Deleting the issue of a story drops it like closing it, while its pull request waits for the maintainer
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check: { runs: { "1": { status: pr_open } } }
+  - delete: 2
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval } }
+  commented: { "1": ["- US1 (#2): the issue is closed, the story leaves the lot."] }
+  pulls: { "5": open }
+  heartbeat: up
