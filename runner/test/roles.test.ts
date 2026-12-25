@@ -118,11 +118,11 @@ test('built-in roles load with their persona and a project role only adds guidan
   assert.equal(roles.get('planner')!.header.access, 'read')
 
   const plain = resolveRole(roles, 'planner')
-  assert.equal(plain.version, 'planner@1.3.1')
+  assert.equal(plain.version, 'planner@1.4.0')
   const extended = resolveRole(roles, 'planner', {
     text: '---\nname: planner\nversion: 1.1.0\n---\nKeep every story under one CLI command.\n', policySha: 'b'.repeat(40),
   })
-  assert.equal(extended.version, 'planner@1.3.1+project@1.1.0')
+  assert.equal(extended.version, 'planner@1.4.0+project@1.1.0')
   assert.equal(extended.header.access, 'read')
   assert.throws(() => resolveRole(roles, 'planner', {
     text: '---\nname: planner\nversion: 1.1.0\naccess: write\n---\nWrite.\n', policySha: 'b'.repeat(40),
@@ -135,7 +135,7 @@ test('built-in roles load with their persona and a project role only adds guidan
   assert.match(prompt, /cannot do: reach the Internet/)
   assert.match(prompt, /Project guidance \(planner 1\.1\.0\)/)
   const brief = JSON.parse(prompt.split('\n').at(-1)!)
-  assert.deepEqual(brief, { role: 'planner', roleVersion: 'planner@1.3.1+project@1.1.0', request: { title: 'Stats' } })
+  assert.deepEqual(brief, { role: 'planner', roleVersion: 'planner@1.4.0+project@1.1.0', request: { title: 'Stats' } })
   assert.throws(() => parseRole('no header', 'x'), /YAML header/)
 })
 

@@ -42,6 +42,13 @@ for (const kind of projectKinds) {
   });
 }
 
+test('the outside data of a new project go in its contract, and only an application shows some', () => {
+  const marks = { name: 'morpion', title: 'Morpion', description: 'Un jeu.', owner: 'Example', year: '2026' };
+  const contract = repoContractV2Schema.parse(JSON.parse(templateFiles('web', marks, ['neon-journal'])['.neon/config.json']!));
+  assert.deepEqual([contract.app?.sources, contract.app?.data, contract.packages], [['neon-journal'], 'data/', 'npm']);
+  assert.throws(() => templateFiles('command', marks, ['neon-journal']), /shows no outside data/);
+});
+
 test('the specification keeps the request word for word, and marks what was added', () => {
   const text = specificationText(spec, request, source, 'Josiane');
   assert.match(text, /^# Morpion\n\nUn jeu pour deux\.\n\n## The request, word for word\n\n> Un morpion\n>\n> Style médiéval\.\n>\n> À deux joueurs\./);
@@ -61,8 +68,8 @@ test('the request opens the work in its project, with the way back to the desk',
 
 test('the hand-over says where the work goes on, what was settled and what is left to the maintainer', () => {
   const shared = { intake: 'Monique (front desk)', spec: 'Josiane (specifications)', reason: 'No project plays games.', project: { owner: 'Example', name: 'morpion' }, issue: 1 };
-  const created = handOverBody({ ...shared, autonomous: true, created: { added: addedRules(spec), open: spec.open, address: 'https://morpion.example.org' } });
-  for (const part of ['created the private repository [`morpion`]', '[morpion #1]', '  - La croix commence.', '- Le nom du site ?', 'https://morpion.example.org', 'only a critical decision comes to you']) {
+  const created = handOverBody({ ...shared, autonomous: true, created: { added: addedRules(spec), open: spec.open, sources: ['neon-journal'], address: 'https://morpion.example.org' } });
+  for (const part of ['created the private repository [`morpion`]', '[morpion #1]', '  - La croix commence.', '- Le nom du site ?', 'never write them: `neon-journal`.', 'https://morpion.example.org', 'only a critical decision comes to you']) {
     assert.ok(created.includes(part), part + '\n' + created);
   }
   const existing = handOverBody({ ...shared, autonomous: false });

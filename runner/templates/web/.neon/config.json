@@ -6,6 +6,7 @@
     { "name": "lint", "run": "node scripts/lint.mjs" },
     { "name": "test", "run": "node --test" }
   ],
-  "writePaths": ["src/", "public/", "test/", "README.md"],
+  "writePaths": ["src/", "public/", "test/", "package.json", "README.md"],
+  "packages": "npm",
   "app": { "start": "node src/server.js", "port": 3000, "data": "data/" }
 }

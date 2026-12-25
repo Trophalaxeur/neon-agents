@@ -21,9 +21,9 @@ expect:
     runs: { "1": { status: waiting_approval } }
     lots: { lot-pilote: { stories: 3, status: proposed, issuesLinked: true }, alerts: null }
     counters: { issueCreates: 3, issueUpdates: 0 }
-    roleVersions: { planner: planner@1.3.1+project@1.1.0 }
+    roleVersions: { planner: planner@1.4.0+project@1.1.0 }
   - project: pantry
     runs: { "3": { status: waiting_approval } }
     lots: { alerts: { stories: 3, status: proposed, issuesLinked: true }, lot-pilote: null }
     counters: { issueCreates: 1, issueUpdates: 1 }
-    roleVersions: { planner: planner@1.3.1 }
+    roleVersions: { planner: planner@1.4.0 }

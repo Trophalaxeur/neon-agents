@@ -9,7 +9,7 @@ import {
   type TriageOutput, type UserOutput,
 } from './outputs.js';
 import type { Artifact, Lot, NeonEvent, Question, Run } from './state.js';
-import { repoUrl, type Deployment } from './story.js';
+import { repoUrl, type Deployment, type StoryReport } from './story.js';
 import { findings } from './voices.js';
 
 /** Where a fact is told; a `step` only helps the story. */
@@ -168,11 +168,16 @@ export function factsOf(history: History): Fact[] {
       }
       case 'dev@1': {
         const { outcome: result, message } = artifact.content as { outcome: string; message: string };
-        if (result === 'needs_input') return;
+        if (result === 'needs_input' || result === 'install') return;
         const again = written.has(run.runId);
         written.add(run.runId);
         if (result === 'candidate') add(event, 'step', persona('dev'), (again ? 'corrects ' : 'writes ') + about + '. ' + message);
         else add(event, 'failure', persona('dev'), 'gives up on ' + about + '. ' + message);
+        return;
+      }
+      case 'story-outcome@1': {
+        const { report } = artifact.content as { report?: StoryReport };
+        if (report?.packages) add(event, 'choice', persona('dev'), 'builds ' + about + ' with software made by others, from the npm registry: ' + report.packages.join(', ') + '.');
         return;
       }
       case 'check@1': {
@@ -297,7 +302,7 @@ export function factsOf(history: History): Fact[] {
 
   const grouped = (events: NeonEvent[], text: string) => facts.push({ at: events[0]!.at, kind: 'failure', who: marcel, text, events: events.map(({ eventId }) => eventId) });
   for (const [step, events] of lostTurns) {
-    grouped(events, 'has ' + persona(step.startsWith('check:') || step === 'play' ? 'verifier' : step) + ' start ' + (events.length > 1 ? events.length + ' turns' : 'a turn') + ' again: the first try was cut short or gave nothing usable.');
+    grouped(events, 'has ' + persona(step.startsWith('check:') || step === 'play' || step === 'install' ? 'verifier' : step) + ' start ' + (events.length > 1 ? events.length + ' turns' : 'a turn') + ' again: the first try was cut short or gave nothing usable.');
   }
   if (unsure.length) {
     grouped(unsure, 'does not get the answer of GitHub to ' + (unsure.length > 1 ? unsure.length + ' writes' : 'one write') + ', and looks there for what was written before trying again, so that nothing is there twice.');

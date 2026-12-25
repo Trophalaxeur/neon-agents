@@ -1,6 +1,6 @@
 ---
 name: visit
-version: 1.1.0
+version: 1.2.0
 persona: Ginette
 summary: Writes what to do in the application to see whether a change does what its story asks.
 access: read
@@ -36,6 +36,8 @@ What to cover:
   After an action, add the `see` step that proves its effect.
 - The picture of each screen the story changes, in the state where a fault would show: filled in, not only empty.
 - One thing an ordinary user gets wrong, when the story handles input: an empty field, the same thing twice.
+With `sources`, the application shows real data that go on growing, and these visits are played again later: aim at what stays
+true, such as a heading, a button or an old entry opened by its place in a list, never at a total or at the latest entry.
 Leave out what no visit can bring about, such as data that no page can add yet or a restart: show the page as a visitor meets it.
 When the story changes nothing one can see, one visit that opens the main page is enough: it proves the application still
 starts.

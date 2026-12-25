@@ -91,6 +91,8 @@ export const intakeOutput = z.strictObject({
   name: text(36),
   description: text(300),
   kind: z.enum([...projectKinds, 'none']),
+  /** Outside data a `new` project shows. */
+  sources: z.array(text(32).min(1)).max(5),
   reason: text(1000).min(1),
   question: text(2000),
 }).refine((value) => value.destination !== 'needs_input' || value.question.length > 0, 'needs_input goes with a question')
@@ -202,7 +204,7 @@ export const outputJsonSchemas: Record<ReadOutputId, JsonSchema> = {
   }) } }),
   'look@1': strict({ verdict: oneOf(['pass', 'concerns', 'unclear']), notes: str }),
   'intake@1': strict({
-    destination: oneOf(['new', 'existing', 'needs_input']), project: str, name: str, description: str, kind: oneOf([...projectKinds, 'none']), reason: str, question: str,
+    destination: oneOf(['new', 'existing', 'needs_input']), project: str, name: str, description: str, kind: oneOf([...projectKinds, 'none']), sources: strings, reason: str, question: str,
   }),
   'spec@1': strict({
     title: str, summary: str,

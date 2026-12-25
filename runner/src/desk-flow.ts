@@ -26,7 +26,7 @@ const maxLooks = 5;
 
 type DeskOutcome =
   | { kind: 'existing'; repoId: number; reason: string }
-  | { kind: 'new'; name: string; template: ProjectKind; description: string; reason: string; spec: SpecOutput }
+  | { kind: 'new'; name: string; template: ProjectKind; description: string; sources: string[]; reason: string; spec: SpecOutput }
   | { kind: 'needs_input'; question: string }
   | { kind: 'blocked'; stage: string; reason: string };
 
@@ -167,31 +167,36 @@ export class DeskFlow extends GraphFlow {
   }
 
   protected async drive(desk: Project, run: Run, thread: Attempt): Promise<void> {
-    const material: RoleMaterial = { contract: { models: {} }, projectRoles: {} };
+    // What the templates allow holds for a project that does not exist yet.
+    const material = (sources: string[] = []): RoleMaterial => ({ contract: { models: {}, packages: 'npm', ...(sources.length ? { app: { sources } } : {}) }, projectRoles: {} });
     const answers = this.answers(run);
     const request = { number: run.issueNumber, ...run.brief };
     const shared = { request, answers, ...(run.feedback ? { previousAttemptStopped: run.feedback } : {}) };
     const inputs = [{ type: 'issue', ref: '#' + run.issueNumber }, ...answers.map(({ questionId }) => ({ type: 'answer', ref: questionId }))];
     const known = this.destinations();
-    const asked = await this.roleTurn(desk, run, thread, material, {
-      name: 'intake', key: 'intake', input: { ...shared, projects: known.map(({ seen }) => seen), kinds: kindGuide }, inputs,
+    const { sources: offered } = this.ctx.cfg;
+    const asked = await this.roleTurn(desk, run, thread, material(), {
+      name: 'intake', key: 'intake', input: { ...shared, projects: known.map(({ seen }) => seen), kinds: kindGuide, ...(offered.length ? { outsideData: offered } : {}) }, inputs,
       refuse: (content) => {
-        const { destination, project } = content as IntakeOutput;
-        return destination === 'existing' && !known.some(({ seen }) => seen.name === project) ? 'There is no project ' + JSON.stringify(project) + ' in the list.' : undefined;
+        const { destination, project, kind, sources } = content as IntakeOutput;
+        if (destination === 'existing' && !known.some(({ seen }) => seen.name === project)) return 'There is no project ' + JSON.stringify(project) + ' in the list.';
+        const wrong = sources.filter((name, index) => sources.indexOf(name) !== index || !offered.some((source) => source.name === name));
+        if (wrong.length) return 'There is no such outside data, or it is named twice: ' + wrong.join(', ') + '.';
+        return sources.length && kind !== 'web' ? 'Outside data only reach a new project of the kind web.' : undefined;
       },
     });
     if (asked.kind === 'blocked') return this.record(desk, run.runId, thread, { kind: 'blocked', stage: 'intake', reason: asked.reason });
-    const { destination, project, name, description, kind, reason, question } = asked.content as IntakeOutput;
+    const { destination, project, name, description, kind, sources, reason, question } = asked.content as IntakeOutput;
     if (destination === 'needs_input') return this.record(desk, run.runId, thread, { kind: 'needs_input', question });
     if (destination === 'existing') {
       return this.record(desk, run.runId, thread, { kind: 'existing', repoId: known.find(({ seen }) => seen.name === project)!.project.id, reason });
     }
     if (kind === 'none') throw new Error('A new project without a kind passed the output schema');
-    const specified = await this.roleTurn(desk, run, thread, material, {
+    const specified = await this.roleTurn(desk, run, thread, material(sources), {
       name: 'spec', key: 'spec', input: { ...shared, project: { name, description, kind: kindGuide[kind] } }, inputs: [...inputs, ...this.given(run.runId, 'intake')],
     });
     if (specified.kind === 'blocked') return this.record(desk, run.runId, thread, { kind: 'blocked', stage: 'spec', reason: specified.reason });
-    this.record(desk, run.runId, thread, { kind: 'new', name, template: kind, description: plainText(description, 300), reason, spec: specified.content as SpecOutput });
+    this.record(desk, run.runId, thread, { kind: 'new', name, template: kind, description: plainText(description, 300), sources, reason, spec: specified.content as SpecOutput });
   }
 
   /** Records what the agents say once, with the first write it leads to. */
@@ -286,9 +291,10 @@ export class DeskFlow extends GraphFlow {
   private async sendSeed(desk: Project, run: Run, { payload }: Effect, { beforeWrite, done }: Sending): Promise<Sent> {
     const { state, gh, work } = this.ctx;
     const repo: Repo = { owner: String(payload.owner), name: String(payload.name), id: Number(payload.id) };
-    const { spec, template, description } = this.newProject(run);
+    const { spec, template, description, sources } = this.newProject(run);
+    const marks = { name: repo.name, title: plainText(spec.title, 100), description, owner: repo.owner, year: String(new Date(run.createdAt).getUTCFullYear()) };
     const files: Files = {
-      ...templateFiles(template, { name: repo.name, title: plainText(spec.title, 100), description, owner: repo.owner, year: String(new Date(run.createdAt).getUTCFullYear()) }),
+      ...templateFiles(template, marks, sources),
       [specificationPath]: specificationText(spec, run.brief, { repo: desk, issue: run.issueNumber }, this.persona('spec')),
     };
     const contract = repoContractV2Schema.parse(JSON.parse(files['.neon/config.json'] ?? '{}'));
@@ -337,7 +343,7 @@ export class DeskFlow extends GraphFlow {
     return handOverBody({
       intake: this.speaker('intake'), spec: this.speaker('spec'), reason: outcome.reason, project, issue, autonomous: isAutonomous(project),
       ...(outcome.kind === 'new' ? { created: {
-        added: addedRules(outcome.spec), open: outcome.spec.open,
+        added: addedRules(outcome.spec), open: outcome.spec.open, sources: outcome.sources,
         ...(apps && outcome.template === 'web' ? { address: 'https://' + appNameOf(project) + '.' + apps.domain } : {}),
       } } : {}),
     });

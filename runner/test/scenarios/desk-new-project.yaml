@@ -27,7 +27,7 @@ expect:
     mailed: [Medieval board is done]
     events:
       1: [run.admitted, step.started, effect.intent, run.finished, effect.confirmed]
-    roleVersions: { intake: intake@1.0.0, spec: spec@1.0.0, report: report@1.0.0 }
+    roleVersions: { intake: intake@1.1.0, spec: spec@1.1.0, report: report@1.0.0 }
   - project: medieval-board
     givenBy: { triage: [intake, spec], planner: [intake, spec, triage], dev: [planner], qa: [dev], visit: [dev], look: [browser, dev] }
     lots: { lot-1: { status: done, stories: 3 } }

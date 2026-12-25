@@ -62,7 +62,7 @@ export interface HandOver {
   project: { owner: string; name: string };
   issue: number;
   /** Set for a project created for the request. */
-  created?: { added: string[]; open: string[]; address?: string };
+  created?: { added: string[]; open: string[]; sources: string[]; address?: string };
   autonomous: boolean;
 }
 
@@ -77,6 +77,7 @@ export function handOverBody({ intake, spec, reason, project, issue, created, au
     ...(created ? ['- ' + spec + ' wrote [the specification](' + url + '/blob/main/' + specificationPath + ').'
       + (created.added.length ? ' The request does not say this, so it is settled there:' : ' It adds nothing to the request.'),
     ...created.added.map((rule) => '  - ' + rule)] : []),
+    ...(created?.sources.length ? ['- It may read these data of yours, and never write them: ' + created.sources.map((name) => '`' + name + '`').join(', ') + '.'] : []),
     ...(created?.open.length ? ['', 'Only you can settle this, and the work may stop on it:', ...created.open.map((item) => '- ' + line(item, 600))] : []), '',
     '**Next**: ' + (autonomous ? 'nothing to do. The project is autonomous: only a critical decision comes to you, by mail.'
       : 'the project is supervised: approve each step on its issue.')

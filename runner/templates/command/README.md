@@ -4,7 +4,7 @@
 
 ## Run it
 
-It needs Node 24.2 or later, and nothing else.
+It needs Node 24.2 or later. `npm ci` installs the packages it uses, once there is a `package-lock.json`.
 
 ```sh
 node src/main.js --help

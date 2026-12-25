@@ -290,14 +290,14 @@ function intakeTurn(brief: RoleBrief): Record<string, unknown> {
   const body = String(brief.request?.body ?? '');
   const answer = String((brief.answers ?? []).at(-1)?.answer ?? '');
   const asks = /^neon-sim: *which *$/m.test(body);
-  const none = { project: '', name: '', description: '', kind: 'none', question: '' };
+  const none = { project: '', name: '', description: '', kind: 'none', sources: [], question: '' };
   if (asks && !answer) return { ...none, destination: 'needs_input', reason: 'Two projects fit.', question: 'Which project is it about?' };
   const named = /^neon-sim: *project ([a-z0-9-]+) *$/m.exec(body)?.[1] ?? (brief.projects ?? []).map(({ name }) => String(name)).find((name) => answer.includes(name));
   if (named) return { ...none, destination: 'existing', project: named, reason: 'The request extends ' + named + '.' };
   const title = String(brief.request?.title ?? '');
   return {
     ...none, destination: 'new', name: title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), description: 'A synthetic project about ' + title + '.',
-    kind: /^neon-sim: *command *$/m.test(body) ? 'command' : 'web', reason: 'Nothing like it exists yet.',
+    kind: /^neon-sim: *command *$/m.test(body) ? 'command' : 'web', sources: [.../^neon-sim: *reads ([a-z-]+) *$/m.exec(body)?.slice(1) ?? []], reason: 'Nothing like it exists yet.',
   };
 }
 
