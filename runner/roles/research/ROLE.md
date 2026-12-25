@@ -1,13 +1,13 @@
 ---
 name: research
-version: 1.0.0
+version: 1.0.1
 persona: Colette
 summary: Looks up facts on the web, each with the page that states it.
 access: read
 search: true
 output: research@1
 model:
-  default: { provider: codex, effort: medium }
+  default: { provider: codex, model: gpt-6.2-sol, effort: medium }
   escalation:
     - { when: retry, effort: high }
 budget: { timeoutMs: 900000 }

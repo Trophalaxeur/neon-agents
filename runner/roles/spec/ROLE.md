@@ -1,12 +1,12 @@
 ---
 name: spec
-version: 1.2.0
+version: 1.2.1
 persona: Josiane
 summary: Turns a request into the short specification a new project starts from.
 access: read
 output: spec@1
 model:
-  default: { provider: codex, effort: high }
+  default: { provider: codex, model: gpt-6.3-astra, effort: high }
   escalation:
     - { when: retry, effort: xhigh }
 budget: { timeoutMs: 1200000 }

@@ -43,11 +43,18 @@ one: dev lists what it lacks among its choices, or asks the maintainer. An outco
 The questions would then come from an agent that has read the repository, so what may leave the house needs a stricter look. **When a story
 stops for a fact the web has.**
 
-## Starting a server where dev works
+## Dev often cannot run the tests
 
-Dev cannot open a port in its sandbox (`EPERM`), so a test that starts the server fails there and passes on the test bench. Dev says so in every
-summary, and the told report repeats it as something that went wrong. To try: a permission profile of Codex that allows the local address and
-nothing else. **When dev loses a turn on it.**
+In the sandbox of the dev agent `/tmp` is read-only, a Node program cannot start another one and read its output, and no port opens (`EPERM`).
+A test that does one of these fails there and passes on the test bench. It has been so since the first version, whatever the model: in the
+recorded cases of 2026-12-25, dev said so in 26 turns of 66, and the told report repeats it as something that went wrong. His own mistakes then
+wait for the bench, or for nobody when no test covers them.
+- Simple part: a temporary directory he may write in, not `/tmp` itself, which is the home directory in that container.
+- To try: a permission profile of Codex that allows local processes and the local address and nothing else. The filter that refuses them comes
+  with the closed network, and opening the network to his commands is not an option.
+- Meanwhile `node --test --test-isolation=none` with a temporary directory in the checkout works for tests that start nothing: his text could say it.
+
+**Before Tin.**
 
 ## Facts that grow old
 
@@ -111,10 +118,12 @@ starts, when its branch is an ancestor of the base, and say so when it is not. *
 Each story leaves its `neon/<lot>/…` branch on GitHub: fourteen were removed by hand on 2026-12-24. Neon could delete its own once the
 journal entry is written. **When the list gets in the way.**
 
-## Recorded cases for the other roles
+## The word `contract` in a plan is not defined
 
-`user`, `visit`, `look` and `qa` have their cases, played by `neon eval`. The roles of the front desk (`intake`, `spec`) and `report` have
-none: they were tried by hand on 2026-12-24 on five requests, one game and the facts of a real request. `src/bench.ts` already builds a candidate from a case. **Before changing one of these texts or its model.**
+A story can announce a `dependency`, a `service` or a `contract` (`introduces`). The role of the planner never says what a contract is, so it
+marks nearly every new command as one, and each mark sends the plan to the proportionality review for nothing (seen in the recorded cases of
+2026-12-25). Either define it (a format or an interface another program relies on) or remove it. The cases of `planner` only check the other two
+for now. **At the next change of the planner's text.**
 
 ## Take an application down
 

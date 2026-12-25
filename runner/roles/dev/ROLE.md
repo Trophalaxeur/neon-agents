@@ -1,12 +1,12 @@
 ---
 name: dev
-version: 1.9.0
+version: 1.9.1
 persona: Gérard
 summary: Implements one approved story or fix in the checkout.
 access: write
 output: dev@1
 model:
-  default: { provider: codex, effort: medium }
+  default: { provider: codex, model: gpt-6.3-astra, effort: medium }
   escalation:
     - { when: retry, effort: high }
     - { when: size-l, effort: high }

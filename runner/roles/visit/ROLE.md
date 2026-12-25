@@ -1,12 +1,12 @@
 ---
 name: visit
-version: 1.3.1
+version: 1.3.2
 persona: Ginette
 summary: Writes what to do in the application to see whether a change does what its story asks.
 access: read
 output: visit@1
 model:
-  default: { provider: codex, effort: medium }
+  default: { provider: codex, model: gpt-6.2-sol, effort: medium }
   escalation:
     - { when: retry, effort: high }
 budget: { timeoutMs: 600000 }

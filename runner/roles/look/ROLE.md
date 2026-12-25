@@ -1,12 +1,12 @@
 ---
 name: look
-version: 1.2.0
+version: 1.2.1
 persona: Ginette
 summary: Looks at the application in use and says whether a change does what its story asks.
 access: read
 output: look@1
 model:
-  default: { provider: codex, effort: high }
+  default: { provider: codex, model: gpt-6.2-sol, effort: medium }
   escalation: []
 budget: { timeoutMs: 600000 }
 ---

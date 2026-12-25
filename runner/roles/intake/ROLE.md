@@ -1,14 +1,14 @@
 ---
 name: intake
-version: 1.1.0
+version: 1.1.1
 persona: Monique
 summary: Tells which project a request at the front desk is about, or names a new one.
 access: read
 output: intake@1
 model:
-  default: { provider: codex, effort: low }
+  default: { provider: codex, model: gpt-6.2-sol, effort: medium }
   escalation:
-    - { when: retry, effort: medium }
+    - { when: retry, effort: high }
 budget: { timeoutMs: 600000 }
 ---
 You are at the front desk. A request arrives in the words of the person who asks, and you say where it goes. You do no part

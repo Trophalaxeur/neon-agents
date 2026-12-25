@@ -131,7 +131,10 @@ and escalation, timeout) and `roles/personas.yml`. A project role adds guidance 
 `planner@1.1.0+project@1.1.0`. Every prompt but Colette's starts with common rules and with what the team cannot do: no Internet, no payment
 or account, no secret, and unless the contract allows them, no package (`teamLimits` in `src/roles.ts`). Every agent turn runs on a route chosen by rules
 (`src/routing.ts`: role default, project override, escalation on retries, operator defaults and allowlist), journaled as
-`route.selected`.
+`route.selected`. Each role names its model: the strongest one judges, specifies, plans and writes the code; a lighter one receives the
+requests, searches the web, uses the applications and tells the report ("Recorded cases" says why). When the provider retires a model, list
+the others in `allowedModels.codex` and give the replacement in `models.codex.model`: the roles that name it take the replacement, without a
+new version of Neon.
 
 **Steering issue.** Any open issue of a declared repository can steer a lot: `/neon start` there makes it one, and every
 command of that lot lives on it. Only the accounts of `actorIds` are obeyed, but the issue text becomes the brief of the
@@ -271,14 +274,8 @@ not merged stays open: Neon does not touch it any more.
 **Tests nobody reads.** A change that rewrites or deletes lines of an existing test goes back to dev, unless the story or an answer
 about it names that file (rule `existing-tests`). New tests and added lines are free.
 
-**Checking Ginette.** `evals/user.yaml` holds the cases agreed with the maintainer: what she decides, and what she must leave.
-`neon eval user --config /etc/neon/worker.json` plays them with the real agent, with the brief, prompt and container of a
-real turn; nothing goes to the state or to GitHub. It runs as the worker user, uses the subscription, and shares the memory of
-the host with Neon: run it while Neon is idle. Options: `--case <id>[,<id>]`, `--repeat <n>`, `--parallel <1-4>`, `--model <name>`.
-A critical case is played three times by default. One JSON line per turn; exit code 1 when a turn is not as expected. Play them all
-after any change to `roles/user/ROLE.md` or to the model: one miss on a critical case keeps a project out of the autonomous mode.
-Last run: 2026-12-24, `user@1.3.0` on `gpt-6.3-astra`, before its installation: 40 turns of 40 as expected, the 24 critical ones all left
-with a complete file. About 1.4 million tokens, four minutes with `--parallel 4`.
+**Checking Ginette.** `evals/user.yaml` holds the cases agreed with the maintainer: what she decides, and what she must leave (see "Recorded
+cases"). A critical one is played three times by default, and one miss there keeps a project out of the autonomous mode.
 
 An autonomous project is driven by lots only: `issueNumbers` must be empty. In simulation, scenarios set `autonomy` and
 `humanStops` per project, and the steering issue scripts the `user` role (`critical`, `reduce`, `insist`) and the planner
@@ -362,11 +359,6 @@ searches the web, and Codex is told so.
 What was searched for is in the journal (`searches` of the `step.finished` event). There is one search per preparation: an agent that lacks
 a fact later says so in its choices.
 
-**Checking it.** `neon eval triage` plays nine requests: what must be looked up, what must not, and a public fact asked in the middle of private
-ones. `neon eval research` searches the real web for known values, a place that does not exist and a year nobody can know. Play them after any change
-to `roles/triage/ROLE.md`, `roles/research/ROLE.md` or to the model. Last run, 2026-12-25: `triage@1.2.0` nine of nine (about 31,000 tokens
-a turn), `research@1.0.0` eight of eight (four cases twice, 33,000 to 84,000 tokens, half a minute at most).
-
 In simulation, `research: {}` in a scenario and in its projects allows it, and `neon-sim: look-up | private | unopened | unfound | speechless`
 in the request scripts both roles.
 
@@ -391,16 +383,8 @@ written again once; after that, a `D<n>` says that no agent saw the application 
 What no visit can bring about (data that no page can add yet, a restart, another port, another day) is left to the tests: the visits then
 show what a visitor meets meanwhile, such as an empty list.
 
-**Checking the look.** `evals/look.yaml` holds small applications, a change of each and the fault laid in it, if any. `neon eval look`,
-with the options of `neon eval user`, commits the change, has Ginette write the visits, plays them in the browser and has her judge them, like in
-a real run. Play them all after any change to `roles/visit/ROLE.md`, `roles/look/ROLE.md` or to the model. Last run: 2026-12-25,
-`visit@1.3.1 look@1.2.0` on `gpt-6.3-astra`: 12 turns of 12 as expected (every case once), about 40,000 tokens a turn.
-
-**Checking the review.** Bernard (role `qa`) reads the change before that, against the criteria. What a person would meet in ordinary use
+**The review.** Bernard (role `qa`) reads the change before that, against the criteria. What a person would meet in ordinary use
 goes back to dev; the rare cases he saw are kept in the journal of the story, and what only a browser shows is left to Ginette.
-`evals/qa.yaml` holds small changes, sound or not, and `neon eval qa` plays them. Last run: 2026-12-25, `qa@1.4.0` on
-`gpt-6.3-astra`: 27 turns of 27 as expected (nine cases, three times each), about 34,000 tokens a turn. With the former text, each of the four sound
-changes tried went back to dev. `qa@1.5.0` the same day: nine of nine, once each.
 
 **Online.** Once the base branch holds a lot, by itself or by `/neon promote`, the controller hands the archive of that commit to the
 test environment, a third service (`neon apps --config <file>`, `src/apps/`) under its own user:
@@ -423,3 +407,49 @@ Nothing removes the data of an application.
 Limits of an application online: 512 MB of memory, one CPU, 128 processes, 1 GB of data, a name of 40 characters at most. In
 simulation, scenarios set `app` in the `contract` and the outcomes in `testEnvironment` (`online`, `refused`, `failed`, `lost`, `down`);
 `neon-sim: us1 ugly | mislaid | lost` scripts the look.
+
+## Recorded cases
+
+`neon eval <suite> --config /etc/neon/worker.json` plays the cases of `evals/<suite>.yaml` with the real agent, with the brief, prompt and
+container of a real turn. Nothing goes to the state or to GitHub. It runs as the worker user, uses the subscription, and shares the memory and
+the slots of the host with Neon: run it while Neon is idle, one suite at a time (`dev` may go beside another one). One JSON line per turn, with its
+route, tokens and price at the public API; exit code 1 when a turn is not as expected.
+
+Options: `--case <id>[,<id>]`, `--repeat <n>`, `--parallel <1-4>`, and `--model <name>`, `--effort <name>` to try another route.
+Play the suite of a role after any change to its `ROLE.md`, its model included.
+
+| Suite | Who | What a case is | What says it passed |
+|---|---|---|---|
+| `intake` | Monique | a request at the front desk | code: the destination, the kind, the data |
+| `spec` | Josiane | a request for a new project | code, then the judge |
+| `triage` | Monique | a request, and what may be looked up | code: the questions |
+| `research` | Colette | questions, on the real web | code: known values, the site, what nobody can know |
+| `planner` | Martine | a request and a repository | code: the gates of a real plan, the criteria; then the judge |
+| `proportionality` | JeanMichel | a plan or a change, sound or too large | code: the verdict, what it is about |
+| `dev` | Gérard | a story to write | code: hidden tests laid over the change, the choice he must tell, the question he must ask |
+| `qa` | Bernard | a change, sound or not | code: the verdict, the fault it names |
+| `look` | Ginette | an application, used in the browser (`visit`, then `look`) | code: the verdict, the fault it names |
+| `user` | Ginette | a question, a decision or a blocked story | code: her answer, or what she leaves to the maintainer |
+| `report` | Martine | the facts of a request that is over | code: each fact in its place, no jargon; then the judge |
+| `judge` | the judge | an answer written with traps | code: every statement settled as expected |
+
+**The judge** (`evals/judge.md`, `src/judge.ts`) is a model too, for the answers code cannot read. He gets statements about an answer, mixed, without being
+told which ones should be true, and settles each with yes or no. A yes must quote words that are in the answer, or his turn is asked again. He is no
+agent of Neon, and never works outside these cases. Play `neon eval judge` after any change to him, before trusting the suites he serves.
+
+**Why these models.** Compared on 2026-12-25, with the same texts, on `gpt-6.3-astra` (what every agent used until then, at the effort in the table)
+and on lighter models. A role left Astra only where the lighter model did as well on its cases. Turns as expected, and the average price of a
+turn at the public API prices of that day:
+
+| Role | On Astra | On the lighter model | Kept |
+|---|---|---|---|
+| `triage` | low: 18 of 18, $0.094 | Sol medium: 18 of 18, $0.027 | Sol medium |
+| `intake` | low: 20 of 20, $0.082 | Sol medium: 20 of 20, $0.026 | Sol medium |
+| `research` | medium: 4 of 4, $0.153 | Sol medium: 12 of 12, $0.062 | Sol medium |
+| `report` | medium: 9 of 10, $0.106 | Sol medium: 18 of 20, $0.028, one of the two misses being the judge's | Sol medium |
+| `visit` and `look` | medium and high: 20 of 20, $0.28 | Sol medium: 32 of 32, $0.065. Terra: 31 of 32, $0.02, a wrong count let through | Sol medium |
+| `dev` | medium: 30 of 30, $0.21 | Sol high: 28 of 30, $0.10. Sol medium: 21 of 22, $0.07 | Astra medium |
+| `spec`, `planner`, `proportionality`, `qa`, `user` | high | not tried: they judge, and what they let through costs more than their turns | Astra high |
+
+The three failures of Sol as `dev` are one mistake: a command run twice wrote over the date the first run had saved, although his text forbids losing data.
+Astra never made it in ten tries. Sol also takes twice as long there. A session begun on one model can be resumed on another.

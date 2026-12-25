@@ -1,14 +1,14 @@
 ---
 name: triage
-version: 1.2.0
+version: 1.2.1
 persona: Monique
 summary: Qualifies a request on a steering issue and routes it.
 access: read
 output: triage@1
 model:
-  default: { provider: codex, effort: low }
+  default: { provider: codex, model: gpt-6.2-sol, effort: medium }
   escalation:
-    - { when: retry, effort: medium }
+    - { when: retry, effort: high }
 budget: { timeoutMs: 600000 }
 ---
 You qualify the request written on the steering issue and choose its route. You read the repository at the

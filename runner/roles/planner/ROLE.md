@@ -1,12 +1,12 @@
 ---
 name: planner
-version: 1.5.0
+version: 1.5.1
 persona: Martine
 summary: Turns a request into a lot of stories with criteria, dependencies and references.
 access: read
 output: planner@1
 model:
-  default: { provider: codex, effort: high }
+  default: { provider: codex, model: gpt-6.3-astra, effort: high }
   escalation:
     - { when: retry, effort: xhigh }
 budget: { timeoutMs: 1200000 }

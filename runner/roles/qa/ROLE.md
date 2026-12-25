@@ -1,12 +1,12 @@
 ---
 name: qa
-version: 1.5.0
+version: 1.5.1
 persona: Bernard
 summary: Examines a candidate against its criteria.
 access: read
 output: qa@1
 model:
-  default: { provider: codex, effort: high }
+  default: { provider: codex, model: gpt-6.3-astra, effort: high }
   escalation: []
 budget: { timeoutMs: 900000 }
 ---

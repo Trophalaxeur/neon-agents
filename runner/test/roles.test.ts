@@ -118,11 +118,11 @@ test('built-in roles load with their persona and a project role only adds guidan
   assert.equal(roles.get('planner')!.header.access, 'read')
 
   const plain = resolveRole(roles, 'planner')
-  assert.equal(plain.version, 'planner@1.5.0')
+  assert.equal(plain.version, 'planner@1.5.1')
   const extended = resolveRole(roles, 'planner', {
     text: '---\nname: planner\nversion: 1.1.0\n---\nKeep every story under one CLI command.\n', policySha: 'b'.repeat(40),
   })
-  assert.equal(extended.version, 'planner@1.5.0+project@1.1.0')
+  assert.equal(extended.version, 'planner@1.5.1+project@1.1.0')
   assert.equal(extended.header.access, 'read')
   assert.throws(() => resolveRole(roles, 'planner', {
     text: '---\nname: planner\nversion: 1.1.0\naccess: write\n---\nWrite.\n', policySha: 'b'.repeat(40),
@@ -136,7 +136,7 @@ test('built-in roles load with their persona and a project role only adds guidan
   assert.doesNotMatch(prompt, /`lookedUp`.*colleague found/)
   assert.match(prompt, /Project guidance \(planner 1\.1\.0\)/)
   const brief = JSON.parse(prompt.split('\n').at(-1)!)
-  assert.deepEqual(brief, { role: 'planner', roleVersion: 'planner@1.5.0+project@1.1.0', request: { title: 'Stats' } })
+  assert.deepEqual(brief, { role: 'planner', roleVersion: 'planner@1.5.1+project@1.1.0', request: { title: 'Stats' } })
   assert.match(buildPrompt(extended, { lookedUp: { facts: [] } }, { research: true }), /cannot do: reach the Internet, so.*all there will be.*what a colleague found on the web/s)
   assert.throws(() => parseRole('no header', 'x'), /YAML header/)
 })
@@ -158,10 +158,16 @@ test('routes come from rules: role default, project override, escalation, operat
     privateKeyPath: '/key', projects: [{ owner: 'o', name: 'n', id: 1, baseRef: 'main', policySha: 'a'.repeat(40), issueNumbers: [1], actorIds: [1] }],
     models: { codex: { model: 'gpt-main' } }, allowedModels: { codex: ['gpt-main', 'gpt-fast'] },
   })
+  const free = { ...operator, allowedModels: undefined }
+  assert.deepEqual(selectRoute(triage, { retries: 0 }, free),
+    { provider: 'codex', model: 'gpt-6.2-sol', effort: 'medium', rule: 'role-default' })
+  assert.deepEqual(selectRoute(dev, { retries: 1, size: 'S' }, free),
+    { provider: 'codex', model: 'gpt-6.3-astra', effort: 'high', rule: 'role-default+escalation:retry' })
+  // A model the operator does not allow, one the provider retired for instance, gives way to theirs.
   assert.deepEqual(selectRoute(triage, { retries: 0 }, operator),
-    { provider: 'codex', model: 'gpt-main', effort: 'low', rule: 'role-default+operator-model' })
+    { provider: 'codex', model: 'gpt-main', effort: 'medium', rule: 'role-default+operator-allowlist' })
   assert.deepEqual(selectRoute(triage, { retries: 1 }, operator, { model: 'gpt-fast' }),
-    { provider: 'codex', model: 'gpt-fast', effort: 'medium', rule: 'project-override+escalation:retry' })
+    { provider: 'codex', model: 'gpt-fast', effort: 'high', rule: 'project-override+escalation:retry' })
   assert.deepEqual(selectRoute(dev, { retries: 0, size: 'L' }, operator, { model: 'gpt-huge' }),
     { provider: 'codex', model: 'gpt-main', effort: 'high', rule: 'project-override+escalation:size-l+operator-allowlist' })
   assert.deepEqual(selectRoute(dev, { retries: 0 }, operator, { provider: 'claude', model: 'claude-x' }),

@@ -12,7 +12,7 @@ steps:
   - settle: true
   - check:
       runs: { 1: { status: waiting_approval } }
-      roleVersions: { research: research@1.0.0 }
+      roleVersions: { research: research@1.0.1 }
       commented:
         1:
           - "**Colette** (research): looked this up on the web:"

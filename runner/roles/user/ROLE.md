@@ -1,12 +1,12 @@
 ---
 name: user
-version: 1.3.0
+version: 1.3.1
 persona: Ginette
 summary: Answers and decides for the person who asked, except on critical matters.
 access: read
 output: user@1
 model:
-  default: { provider: codex, effort: high }
+  default: { provider: codex, model: gpt-6.3-astra, effort: high }
   escalation: []
 budget: { timeoutMs: 600000 }
 ---

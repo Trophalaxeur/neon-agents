@@ -1,12 +1,12 @@
 ---
 name: proportionality
-version: 1.1.1
+version: 1.1.2
 persona: JeanMichel
 summary: Checks that a plan or a change is proportionate to the need of a solo project.
 access: read
 output: proportionality@1
 model:
-  default: { provider: codex, effort: high }
+  default: { provider: codex, model: gpt-6.3-astra, effort: high }
   escalation: []
 budget: { timeoutMs: 600000 }
 ---

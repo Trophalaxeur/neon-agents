@@ -1,12 +1,12 @@
 ---
 name: report
-version: 1.0.0
+version: 1.0.1
 persona: Martine
 summary: Tells the person who asked what happened to a request, from the facts of the journal.
 access: read
 output: report@1
 model:
-  default: { provider: codex, effort: medium }
+  default: { provider: codex, model: gpt-6.2-sol, effort: medium }
   escalation:
     - { when: retry, effort: high }
 budget: { timeoutMs: 900000 }
