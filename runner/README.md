@@ -362,9 +362,8 @@ show what a visitor meets meanwhile, such as an empty list.
 
 **Checking the look.** `evals/look.yaml` holds small applications, a change of each and the fault laid in it, if any. `neon eval look`,
 with the options of `neon eval user`, commits the change, has Ginette write the visits, plays them in the browser and has her judge them, like in
-a real run. Play them all after any change to `roles/visit/ROLE.md`, `roles/look/ROLE.md` or to the model. Last run: 2026-12-24,
-`visit@1.1.0 look@1.1.0` on `gpt-6.3-astra`: 19 turns of 19 as expected (every case once, three of
-them three more times), about 40,000 tokens a turn.
+a real run. Play them all after any change to `roles/visit/ROLE.md`, `roles/look/ROLE.md` or to the model. Last run: 2026-12-25,
+`visit@1.3.1 look@1.2.0` on `gpt-6.3-astra`: 12 turns of 12 as expected (every case once), about 40,000 tokens a turn.
 
 **Checking the review.** Bernard (role `qa`) reads the change before that, against the criteria. What a person would meet in ordinary use
 goes back to dev; the rare cases he saw are kept in the journal of the story, and what only a browser shows is left to Ginette.
