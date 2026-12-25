@@ -370,3 +370,374 @@ cases:
       to: "    return JSON.parse('null');"
     story: *firstStory
     expect: concerns
+
+  - id: whole-story
+    title: A story as the planner writes it, with ten criteria
+    app: &royalApp
+      start: node src/server.js
+      port: 3000
+      data: data/
+    files: &royalFiles
+      package.json: |
+        {
+          "name": "medieval-tic-tac-toe",
+          "version": "0.1.0",
+          "private": true,
+          "license": "CC-BY-NC-4.0",
+          "type": "module",
+          "engines": { "node": ">=24.2" },
+          "scripts": {
+            "start": "node src/server.js",
+            "test": "node --test",
+            "lint": "node scripts/lint.mjs"
+          }
+        }
+      public/index.html: |
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Tic-tac-toe du royaume</title>
+            <link rel="icon" href="data:,">
+            <link rel="stylesheet" href="style.css">
+          </head>
+          <body>
+            <main>
+              <h1>Tic-tac-toe du royaume</h1>
+            </main>
+          </body>
+        </html>
+      public/style.css: |
+        :root {
+          color-scheme: light dark;
+          font-family: system-ui, sans-serif;
+          line-height: 1.5;
+        }
+
+        main {
+          margin: 0 auto;
+          max-width: 60rem;
+          padding: 1rem;
+        }
+      src/server.js: |
+        // Serves the files of `public/`. What the browser cannot do alone (data that is shared or kept) gets a route here.
+        import { readFile } from 'node:fs/promises';
+        import { createServer } from 'node:http';
+        import { extname, join } from 'node:path';
+        import { fileURLToPath } from 'node:url';
+
+        const root = fileURLToPath(new URL('../public/', import.meta.url));
+        const types = {
+          '.css': 'text/css; charset=utf-8',
+          '.html': 'text/html; charset=utf-8',
+          '.js': 'text/javascript; charset=utf-8',
+          '.json': 'application/json; charset=utf-8',
+          '.svg': 'image/svg+xml',
+        };
+
+        /** The content of a public file, or undefined: a path never leads out of `public/`. */
+        async function publicFile(url) {
+          try {
+            const path = decodeURIComponent(new URL(url, 'http://localhost').pathname);
+            const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
+            if (!file.startsWith(root)) return undefined;
+            return { type: types[extname(file)] ?? 'application/octet-stream', content: await readFile(file) };
+          } catch {
+            return undefined;
+          }
+        }
+
+        export function createApp() {
+          return createServer(async (request, response) => {
+            const found = ['GET', 'HEAD'].includes(request.method) ? await publicFile(request.url) : undefined;
+            response.writeHead(found ? 200 : 404, { 'content-type': found?.type ?? 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
+            response.end(request.method === 'HEAD' ? undefined : found?.content ?? 'Not found\n');
+          });
+        }
+
+        if (import.meta.main) createApp().listen(Number(process.env.PORT ?? 3000));
+    change: &royalChange
+      public/game.js: |
+        import { newRound } from './round.js';
+
+        const home = document.querySelector('#home');
+        const game = document.querySelector('#game');
+        const start = document.querySelector('#start');
+        const board = document.querySelector('#board');
+        const message = document.querySelector('h2');
+        let round;
+
+        const squares = Array.from({ length: 9 }, (_, index) => {
+          const button = document.createElement('button');
+          button.addEventListener('click', () => {
+            round.play(index);
+            render();
+          });
+          board.append(button);
+          return button;
+        });
+
+        function render() {
+          message.textContent = round.message;
+          squares.forEach((button, index) => {
+            const row = Math.floor(index / 3) + 1;
+            const column = index % 3 + 1;
+            const mark = round.board[index];
+            button.textContent = mark;
+            button.setAttribute('aria-label', `Ligne ${row}, colonne ${column}, ${mark || 'vide'}`);
+          });
+        }
+
+        function begin() {
+          round = newRound();
+          home.hidden = true;
+          game.hidden = false;
+          render();
+          squares[0].focus();
+        }
+
+        start.addEventListener('click', begin);
+        document.querySelector('#restart').addEventListener('click', begin);
+        document.querySelector('#back').addEventListener('click', () => {
+          game.hidden = true;
+          home.hidden = false;
+          start.focus();
+        });
+      public/index.html: |
+        <!doctype html>
+        <html lang="fr">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Tic-tac-toe du royaume</title>
+            <link rel="icon" href="data:,">
+            <link rel="stylesheet" href="style.css">
+            <script type="module" src="game.js"></script>
+          </head>
+          <body>
+            <main>
+              <section id="home">
+                <svg aria-hidden="true" viewBox="0 0 100 70" width="100" fill="currentColor">
+                  <path d="M12 17 34 35 50 7 66 35 88 17 79 53H21ZM22 58H78V63H22Z"/>
+                  <path fill="#42271c" d="M50 28 56 38 50 48 44 38Z"/>
+                  <circle cx="10" cy="14" r="4"/>
+                  <circle cx="90" cy="14" r="4"/>
+                </svg>
+                <h1>Tic-tac-toe <span>du royaume</span></h1>
+                <p>Alignez trois de vos marques pour gagner.</p>
+                <button id="start">Deux joueurs</button>
+              </section>
+              <section id="game" hidden aria-label="Deux joueurs">
+                <p class="players">Joueur 1 <b>X</b> · <b>O</b> Joueur 2</p>
+                <h2 role="status"></h2>
+                <div id="board" role="group" aria-label="Grille de jeu"></div>
+                <div class="actions">
+                  <button id="restart">Rejouer</button>
+                  <button id="back">Changer de mode</button>
+                </div>
+              </section>
+            </main>
+          </body>
+        </html>
+      public/round.js: |
+        const lines = [
+          [0, 1, 2], [3, 4, 5], [6, 7, 8],
+          [0, 3, 6], [1, 4, 7], [2, 5, 8],
+          [0, 4, 8], [2, 4, 6],
+        ];
+
+        export function newRound() {
+          const board = Array(9).fill('');
+          let player = 1;
+          let result = '';
+
+          return {
+            board,
+            get message() {
+              return result || 'Au tour du joueur ' + player;
+            },
+            play(index) {
+              if (result || board[index] !== '') return;
+              const mark = player === 1 ? 'X' : 'O';
+              board[index] = mark;
+              if (lines.some(line => line.every(i => board[i] === mark))) {
+                result = 'Le joueur ' + player + ' a gagné !';
+              } else if (board.every(Boolean)) {
+                result = 'Match nul !';
+              } else {
+                player = player === 1 ? 2 : 1;
+              }
+            },
+          };
+        }
+      public/style.css: |
+        :root {
+          font-family: Georgia, serif;
+          color: #fff1ce;
+          background: #10131b;
+          --gold: #efc579;
+        }
+
+        body {
+          margin: 0;
+          min-height: 100svh;
+          display: grid;
+          place-items: center;
+          background: radial-gradient(ellipse at 50% 38%, #303948, transparent 70%);
+        }
+
+        main {
+          width: min(28rem, 90%);
+          text-align: center;
+          padding-block: 1.5rem;
+        }
+
+        svg, b, h1 span {
+          color: var(--gold);
+        }
+
+        h1 {
+          margin: .2em 0 .65em;
+          font-size: clamp(2rem, 15vw, 4.8rem);
+          text-shadow: 0 4px 5px #090a10;
+        }
+
+        h1 span {
+          display: flex;
+          align-items: center;
+          gap: .6em;
+          font-size: .32em;
+          text-transform: uppercase;
+          letter-spacing: .16em;
+        }
+
+        h1 span::before, h1 span::after {
+          content: "";
+          flex: 1;
+          border-top: 1px solid;
+        }
+
+        p {
+          font-size: 1.15rem;
+          line-height: 1.5;
+        }
+
+        button {
+          cursor: pointer;
+          font: bold 1.1rem Georgia, serif;
+          color: #fff1ce;
+          background: linear-gradient(#943f39, #622126);
+          border: 1px solid var(--gold);
+          border-radius: .35rem;
+          padding: .8rem 1.2rem;
+          box-shadow: inset 0 0 0 3px #24121480, 0 4px 8px #0005;
+        }
+
+        #start {
+          margin-top: .65rem;
+          font-size: 1.35rem;
+          padding-inline: 2rem;
+        }
+
+        button:hover {
+          filter: brightness(1.2);
+        }
+
+        button:focus-visible {
+          outline: 5px solid white;
+          outline-offset: -5px;
+        }
+
+        .players {
+          margin: 0;
+        }
+
+        b {
+          margin-inline: .35em;
+        }
+
+        h2 {
+          margin: .5em 0 .9em;
+          font-size: clamp(1.35rem, 6vw, 2rem);
+        }
+
+        #board {
+          display: grid;
+          grid-template: repeat(3, 1fr) / repeat(3, 1fr);
+          aspect-ratio: 1;
+          gap: 4px;
+          padding: 6px;
+          background: #28170f;
+          border: 4px ridge #d3a460;
+          border-radius: .6rem;
+          box-shadow: 0 10px 24px #0006;
+        }
+
+        #board button {
+          min-width: 0;
+          min-height: 0;
+          padding: 0;
+          border: 1px solid #ac7749;
+          border-radius: .15rem;
+          background: repeating-linear-gradient(175deg, transparent 0 5px, #30150018 6px 7px),
+            linear-gradient(120deg, #875134, #55301f);
+          font-size: min(20vw, 6rem);
+          line-height: 1;
+          text-shadow: 0 3px 4px #271207;
+          outline-offset: -6px;
+        }
+
+        .actions {
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: center;
+          gap: 1rem;
+          margin-top: 1.75rem;
+        }
+
+        #back {
+          background: #1b202b;
+          color: var(--gold);
+        }
+    story: &royalStory
+      title: Jouer une partie de tic-tac-toe à deux sur le même appareil
+      summary: Deux joueurs peuvent jouer à tour de rôle, connaître le résultat de la partie et recommencer depuis leur navigateur.
+      criteria:
+        - L’accueil affiche le titre du jeu et permet de choisir « Deux joueurs ». Les instructions, commandes et messages sont en français.
+        - Une partie commence avec une grille vide de 3 × 3 cases et le message « Au tour du joueur 1 ». Le joueur 1 joue X et le joueur 2 joue O.
+        - X commence, puis les joueurs alternent. Un message au-dessus de la grille indique à qui revient le tour.
+        - Sélectionner une case vide y place définitivement la marque du joueur pour cette manche. Sélectionner une case occupée ne modifie ni la grille ni le tour.
+        - Un alignement horizontal, vertical ou diagonal de trois marques entraîne immédiatement la victoire, même au neuvième coup. Une grille pleine sans alignement donne un match nul.
+        - Le résultat affiche clairement « Le joueur 1 a gagné ! », « Le joueur 2 a gagné ! » ou « Match nul ! ». La grille finale reste visible et aucun coup supplémentaire n’est accepté.
+        - « Rejouer » démarre une nouvelle manche vide avec X au premier tour. « Changer de mode » ramène à l’accueil.
+        - La grille et les commandes fonctionnent à la souris, au toucher et au clavier. Tab permet de les parcourir, Entrée ou Espace les active et le focus est clairement visible.
+        - Chaque case possède un libellé accessible en français indiquant sa position et son état, vide, X ou O.
+        - Sur un téléphone étroit, la grille reste carrée, les neuf cases tiennent dans la largeur disponible et les commandes restent lisibles et utilisables sans défilement horizontal.
+    expect: pass
+
+  - id: whole-story-overwritten
+    title: The same story, but a square that is taken can be taken again
+    app: *royalApp
+    files: *royalFiles
+    change: *royalChange
+    story: *royalStory
+    fault:
+      file: public/round.js
+      from: if (result || board[index] !== '') return;
+      to: if (result) return;
+    notes: occup|déjà|remplac|écras|deux fois|taken|again
+    expect: concerns
+
+  - id: whole-story-invisible-focus
+    title: The same story, but the keyboard goes blind
+    app: *royalApp
+    files: *royalFiles
+    change: *royalChange
+    story: *royalStory
+    fault:
+      file: public/style.css
+      from: "outline: 5px solid white;"
+      to: "outline: 0;"
+    notes: focus|clavier|contour|Tab
+    expect: concerns

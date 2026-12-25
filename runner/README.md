@@ -380,8 +380,8 @@ see, gone, resize to the width of a phone, show). The worker plays them on the c
 (`src/worker/player.ts`, image of `Containerfile.browser`), and she judges the pictures, the text and the errors of the page (role
 `look`). What a user would notice goes back to dev once, like a quality concern, then opens a `D<n>`. Visits that prove nothing are
 written again once; after that, a `D<n>` says that no agent saw the application work.
-What no visit can bring about (data that no page can add yet, a restart, another port, another day) is left to the tests: the visits then
-show what a visitor meets meanwhile, such as an empty list.
+What no visit can bring about (data that no page can add yet, a restart, another port, another day, a finger on a screen, a setting of the
+device, a movement) is left to the tests and to the maintainer: the visits then show what a visitor meets meanwhile, such as an empty list.
 
 **The review.** Bernard (role `qa`) reads the change before that, against the criteria. What a person would meet in ordinary use
 goes back to dev; the rare cases he saw are kept in the journal of the story, and what only a browser shows is left to Ginette.
@@ -447,9 +447,13 @@ turn at the public API prices of that day:
 | `intake` | low: 20 of 20, $0.082 | Sol medium: 20 of 20, $0.026 | Sol medium |
 | `research` | medium: 4 of 4, $0.153 | Sol medium: 12 of 12, $0.062 | Sol medium |
 | `report` | medium: 9 of 10, $0.106 | Sol medium: 18 of 20, $0.028, one of the two misses being the judge's | Sol medium |
-| `visit` and `look` | medium and high: 20 of 20, $0.28 | Sol medium: 32 of 32, $0.065. Terra: 31 of 32, $0.02, a wrong count let through | Sol medium |
+| `visit` and `look` | medium and high: 26 of 26, $0.32 | Sol medium and high: 44 of 45, $0.06, the miss being a turn that did not start | Sol medium and high |
 | `dev` | medium: 30 of 30, $0.21 | Sol high: 28 of 30, $0.10. Sol medium: 21 of 22, $0.07 | Astra medium |
 | `spec`, `planner`, `proportionality`, `qa`, `user` | high | not tried: they judge, and what they let through costs more than their turns | Astra high |
 
 The three failures of Sol as `dev` are one mistake: a command run twice wrote over the date the first run had saved, although his text forbids losing data.
 Astra never made it in ten tries. Sol also takes twice as long there. A session begun on one model can be resumed on another.
+
+A whole request found what the small cases of `look` had not: on a real story of ten criteria, Sol answered `unclear` every time (0 of 6, against 6 of 6
+for Astra), for want of a finger on a screen or of a moving picture. Its text now says what a browser cannot do, and three cases hold such a story,
+sound and faulty. Play a whole request too before trusting a lighter model.
