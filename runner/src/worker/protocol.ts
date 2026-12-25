@@ -3,6 +3,7 @@ import { appSchema, commandLine, playReport, shotFile, sourcesSchema, visitsSche
 import { readOutputs } from "../outputs.js";
 import { packagesKey } from "../packages.js";
 import { maxHypotheses } from "../providers/protocol.js";
+import { maxPageUrl, maxQuery, maxSearches, searchModes } from "../research.js";
 
 export const identifier = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/);
 export const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -50,7 +51,11 @@ export const requestSchema = z.discriminatedUnion("op", [
     /** What a finished `installStart` attempt installed: `node_modules/` of the checkout. */
     packages: packagesKey.optional(),
     sources: sourcesSchema.optional(),
-  }).refine((value) => value.output === undefined || (!value.quotaFixture && value.resumeId === undefined),
+    /** Lets the agent search the web. It then sees nothing of the run: an empty directory, and its prompt. */
+    search: z.enum(searchModes).optional(),
+  }).refine((value) => value.search === undefined || (value.provider === "codex" && value.output !== undefined && !value.pictures && !value.packages && !value.sources),
+    "Only a read-only Codex attempt searches the web, with nothing of the project")
+    .refine((value) => value.output === undefined || (!value.quotaFixture && value.resumeId === undefined),
     "A read-only attempt starts a fresh session without the quota fixture")
     .refine((value) => value.pictures === undefined || value.output !== undefined, "Only a read-only attempt receives pictures"),
   z.strictObject({ op: z.literal("verifyStart"), ...attempt, sha }),
@@ -77,6 +82,7 @@ export const providerResultSchema = z.strictObject({
   sessionId: z.string().min(1).max(128).optional(),
   resetAt: z.number().int().positive().optional(),
   usage: usageSchema.optional(),
+  searched: z.strictObject({ queries: z.array(z.string().max(maxQuery)).max(maxSearches), pages: z.array(z.string().max(maxPageUrl)).max(maxSearches) }).optional(),
   hypotheses: z.array(z.strictObject({
     choice: z.string().max(300), reason: z.string().max(500), alternatives: z.array(z.string().max(200)).max(3),
   })).max(maxHypotheses).optional(),

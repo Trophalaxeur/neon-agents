@@ -1,0 +1,18 @@
+id: research-not-found
+title: What the web does not say, or a search that fails, holds nothing up and is told in the report
+research: {}
+frontDesk: {}
+testEnvironment: [online]
+steps:
+  - issue: { title: Loan reminders, body: "A page that says when a loan ends.\n\nneon-sim: speechless" }
+  - settle: true
+  - issue: { title: Loan calendar, body: "A page that shows the loans.\n\nneon-sim: unfound" }
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed }, 2: { status: closed } }
+    commented:
+      1: ["Colette brings no usable answer from the web to: How many days may a book be borrowed"]
+      2: ["Colette does not find on the web: How many days may a book be borrowed", "The library has no page about it."]
+  - project: loan-reminders
+    lots: { lot-1: { status: done, stories: 3 } }

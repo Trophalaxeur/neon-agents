@@ -7,7 +7,8 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 import type { App } from './look.js';
 import { isReadOutput, parseOutput } from './outputs.js';
-import { buildPrompt, loadRoles, resolveRole } from './roles.js';
+import type { Searched } from './research.js';
+import { buildPrompt, loadRoles, resolveRole, type TeamMeans } from './roles.js';
 import { execute, gitEnvironment } from './worker/exec.js';
 import type { ResolvedWorkerConfig, Result } from './worker/protocol.js';
 import { WorkerRunner } from './worker/runner.js';
@@ -119,13 +120,18 @@ export async function settled(context: PlayContext, attemptId: string, request: 
 }
 
 /** One turn of a role on its own route, and its validated answer. */
-export async function agentTurn(context: PlayContext, name: string, attemptId: string, baseSha: string, brief: Record<string, unknown>, more: { pictures?: string } = {}): Promise<unknown> {
+export async function agentTurn(context: PlayContext, name: string, attemptId: string, baseSha: string, brief: Record<string, unknown>, more: {
+  pictures?: string; means?: TeamMeans;
+  /** Why the controller would refuse the answer. */
+  refuse?(answer: unknown, searched?: Searched): string | undefined;
+} = {}): Promise<unknown> {
   const role = resolveRole(loadRoles(), name);
   const { model: { default: route }, output, budget } = role.header;
   if (!isReadOutput(output)) throw new Error(name + ' writes in the repository: it has no answer to judge');
   const { model } = context;
   const result = await settled(context, attemptId, {
-    op: 'start', baseSha, provider: route.provider, prompt: buildPrompt(role, brief), output, timeoutMs: budget.timeoutMs, ...more,
+    op: 'start', baseSha, provider: route.provider, prompt: buildPrompt(role, brief, more.means), output, timeoutMs: budget.timeoutMs,
+    ...(more.pictures ? { pictures: more.pictures } : {}), ...(role.header.search ? { search: 'live' as const } : {}),
     ...(model ? { model } : {}), ...(route.effort ? { effort: route.effort } : {}),
   });
   const usage = 'usage' in result ? result.usage : undefined;
@@ -134,5 +140,7 @@ export async function agentTurn(context: PlayContext, name: string, attemptId: s
   if (result.outcome !== 'output') throw new Error(attemptId + ': ' + result.outcome);
   const parsed = parseOutput(output, result.output);
   if (!parsed.ok) throw new Error(attemptId + ': ' + parsed.error);
+  const refused = more.refuse?.(parsed.value, 'searched' in result ? result.searched : undefined);
+  if (refused) throw new Error(attemptId + ': ' + refused);
   return parsed.value;
 }

@@ -3,6 +3,7 @@
 // oversized plan is parsed, counted and refused with its count rather than rejected as malformed.
 import { z } from 'zod';
 import { stepActions, visitsSchema } from './look.js';
+import { maxLookups, withoutLinks } from './research.js';
 
 const text = (max: number) => z.string().trim().max(max);
 const ref = z.string().trim().min(1).max(300);
@@ -12,8 +13,25 @@ export const triageOutput = z.strictObject({
   reason: text(1000).min(1),
   refs: z.array(ref).max(30),
   question: text(2000),
+  /** What to look up on the web before anybody plans. */
+  research: z.array(text(400).min(1)).max(maxLookups).default([]),
 }).refine((value) => (value.route === 'needs_input') === (value.question.length > 0),
   'A question goes with needs_input, and only with it');
+
+/** Words that come from the web. */
+const plainWords = (max: number) => text(max).transform(withoutLinks);
+
+/** What the web says, question by question; each fact names the page that states it. */
+export const researchOutput = z.strictObject({
+  answers: z.array(z.strictObject({
+    question: text(400).min(1),
+    facts: z.array(z.strictObject({
+      text: plainWords(600).pipe(z.string().min(1)), url: text(1000).min(1), quote: plainWords(500).pipe(z.string().min(1)), published: z.string().trim().regex(/^(?:\d{4}(?:-\d{2}){0,2})?$/),
+    })).max(5),
+    /** What could not be found. */
+    missing: plainWords(1000),
+  })).min(1).max(maxLookups),
+});
 
 export const storyDraft = z.strictObject({
   key: z.string().regex(/^US[1-9]\d{0,3}$/),
@@ -131,6 +149,7 @@ export const reportOutput = z.strictObject({
 });
 
 export type TriageOutput = z.infer<typeof triageOutput>;
+export type ResearchOutput = z.infer<typeof researchOutput>;
 export type StoryDraft = z.infer<typeof storyDraft>;
 export type PlannerOutput = z.infer<typeof plannerOutput>;
 export type ProportionalityOutput = z.infer<typeof proportionalityOutput>;
@@ -146,6 +165,7 @@ export type ProjectKind = typeof projectKinds[number];
 
 export const readOutputs = {
   'triage@1': triageOutput,
+  'research@1': researchOutput,
   'planner@1': plannerOutput,
   'proportionality@1': proportionalityOutput,
   'qa@1': qaOutput,
@@ -174,8 +194,11 @@ const oneOf = (values: readonly string[]): JsonSchema => ({ type: 'string', enum
 /** Strict structured-output schemas: every property required, nothing else allowed. */
 export const outputJsonSchemas: Record<ReadOutputId, JsonSchema> = {
   'triage@1': strict({
-    route: oneOf(['prepare-backlog', 'fix', 'story', 'needs_input']), reason: str, refs: strings, question: str,
+    route: oneOf(['prepare-backlog', 'fix', 'story', 'needs_input']), reason: str, refs: strings, question: str, research: strings,
   }),
+  'research@1': strict({ answers: { type: 'array', items: strict({
+    question: str, facts: { type: 'array', items: strict({ text: str, url: str, quote: str, published: str }) }, missing: str,
+  }) } }),
   'planner@1': strict({
     outcome: oneOf(['plan', 'needs_input', 'blocked']),
     message: str,

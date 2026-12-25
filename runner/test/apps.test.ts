@@ -119,8 +119,8 @@ function setup(t: TestContext, name: string) {
     rmSync(root, { recursive: true, force: true });
   });
 
-  /** Leaves an archive as the controller does; the port differs between versions, which overlap here. */
-  let port = 20_000 + Math.floor(Math.random() * 20_000);
+  /** Leaves an archive as the controller does; the port differs between versions, which overlap here, and stays below those the system hands out. */
+  let port = 20_000 + Math.floor(Math.random() * 12_000);
   const request = (letter: string, code: string, target = 'Shelf'): Extract<AppsRequest, { op: 'deploy' }> => {
     const sha = letter.repeat(40);
     const tree = join(root, 'tree-' + letter);
@@ -221,7 +221,7 @@ describe('the test environment', { concurrency: true }, () => {
 
   test('a restarted service puts everything back online, also after a switch that never ended', async (t) => {
     const { root, config, pid, request, deploy, page } = setup(t, 'garden');
-    await deploy(request('a', source('1')));
+    assert.equal((await deploy(request('a', source('1')))).outcome, 'online');
     await page('/visit');
     process.kill(-pid(), 'SIGKILL');
     await new AppHost(config).watch();

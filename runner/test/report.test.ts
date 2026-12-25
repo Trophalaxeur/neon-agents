@@ -21,6 +21,7 @@ const told: ReportOutput = {
 };
 const record: RequestRecord = {
   request: { title: 'A game', body: 'A game.' }, issue: 3, project: { owner: 'neon-sim', name: 'game' }, created: true, outcome: 'done', facts,
+  sources: [{ id: 'W1', question: 'How long is a loan?', text: 'A loan lasts 21 days.', quote: '<i>21 days</i>', source: 'https://www.library.example.org/loans?for=(books)', readOn: '2027-01-04' }],
   online: { url: 'https://game.apps.example.test', outcome: 'online' },
   figures: { askedAt: at, endedAt: at + 95 * minute, workedMs: 40 * minute, turns: 12, tokens: 1234567, stories: 2, corrections: 1 },
   pictures: [{ file: '1.png', story: 'US1', visit: 'Play', about: 'the end of the visit' }, { file: '2.png', story: 'US2', visit: 'Win', about: 'lost since' }],
@@ -44,6 +45,8 @@ test('the comment tells the story, or gives the facts when there is none', () =>
   assert.match(body, /- De la demande à la fin : 1 h 35 min\n- Temps de travail des agents : 40 min\n/);
   assert.match(body, /- Jetons utilisés : 1 234 567\n/);
   assert.match(body, /— Martine$/);
+  assert.match(body, /### D’où viennent les informations\n\n- A loan lasts 21 days\. — \[library\.example\.org\]\(https:\/\/www\.library\.example\.org\/loans\?for=%28books%29\), lu le 2027-01-04\n/);
+  assert.doesNotMatch(reportBody({ ...record, sources: [] }, told, 'Martine'), /D’où viennent/);
 
   const plain = reportBody(record, undefined, 'Martine');
   assert.match(plain, /^## A game\n/);
@@ -112,6 +115,7 @@ test('a request that is over has its page, with its pictures and without markup 
   assert.match(page, /Un jeu &lt;b&gt;sage&lt;\/b&gt;/);
   assert.match(page, /Gérard a pris le bleu\.<sup><a href="#F3">F3<\/a><\/sup>/);
   assert.match(page, /<tr id="F3">/);
+  assert.match(page, /A loan lasts 21 days\. <a href="[^"]+" rel="noreferrer">www\.library\.example\.org<\/a>, lu le 2027-01-04<br><q class="muted">&lt;i&gt;21 days/);
   assert.match(page, /src="\.\.\/pictures\/report-1\/1\.png"/);
   assert.doesNotMatch(page, /2\.png|<script/, 'a picture that is gone is left out');
   assert.equal(readFileSync(join(out, 'pictures', run.runId, '1.png'), 'utf8'), 'picture');

@@ -12,6 +12,7 @@ import { Github, type GitHubPort } from './github.js';
 import { SimulatedAccount, SimulatedGithub } from './github-sim.js';
 import { maxShots, maxVisits } from './look.js';
 import { runProvider } from './providers/index.js';
+import { searchModes } from './research.js';
 import { alertsFrom } from './alerts.js';
 import { adminCommand, traceCommand } from './ops.js';
 import { repositoriesOf } from './projects.js';
@@ -41,6 +42,7 @@ const providerInput = z.strictObject({
   model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/).optional(),
   effort: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/).optional(),
   output: outputId.optional(),
+  search: z.enum(searchModes).optional(),
   pictures: z.array(picturePath).max(maxVisits * maxShots).optional(),
   timeoutMs: z.number().int().positive().optional(),
 });

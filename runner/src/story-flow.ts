@@ -19,6 +19,7 @@ import type { LookOutput, ProportionalityOutput, QaOutput, VisitOutput } from '.
 import { directPackages, lockFile, manifestFile } from './packages.js';
 import { mayWrite, reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
+import { hasFindings } from './research.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
   changeReply, checksLeft, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, leftToCheck, logEnd, lotDoneBody, lotDoneMail, lotLabel, mergedEarlyBody,
@@ -804,7 +805,8 @@ export class StoryFlow extends GraphFlow {
       key: story.key, title: story.title, issue: story.issue, size: story.size, criteria: story.criteria, refs: story.refs, text: run.brief.body,
     };
     const inputs = [{ type: 'issue', ref: '#' + story.issue }, { type: 'base', ref: run.baseSha! }, { type: 'contract', ref: project.policySha }];
-    const shared = { story: subject, base: run.baseSha!, specification: contract.refs, answers };
+    const lookedUp = this.prepare.findings(run);
+    const shared = { story: subject, base: run.baseSha!, specification: contract.refs, answers, ...(hasFindings(lookedUp) ? { lookedUp } : {}) };
     const changed = (sha: string) => this.ctx.work.stats(run.runId, run.baseSha!, sha);
     const installs = new Map<string, Promise<string | undefined>>();
     /** The installed packages of a commit; what runs in parallel on it shares one installation. */
@@ -831,7 +833,7 @@ export class StoryFlow extends GraphFlow {
               ...shared, writePaths: rights.write, neverWrite: rights.excluded, checks: contract.checks.map(({ name, run: command }) => ({ name, command })), ...(contract.app ? { app: contract.app } : {}),
               ...(mayInstall ? { packages: contract.packages } : {}), ...(install ? { install } : {}), feedback,
             },
-            inputs: [...inputs, ...answers.map((item) => ({ type: 'answer', ref: item.questionId })), ...this.given(this.target(run).lot.runId, 'planner'),
+            inputs: [...inputs, ...answers.map((item) => ({ type: 'answer', ref: item.questionId })), ...this.given(this.target(run).lot.runId, 'planner', 'research'),
               ...(feedback.length ? [{ type: 'feedback', ref: feedback.length + ' items' }, ...this.given(run.runId, ...feedback.flatMap(blamed))] : []),
               ...(install ? this.given(run.runId, 'install') : [])],
           });

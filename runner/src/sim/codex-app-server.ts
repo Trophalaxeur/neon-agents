@@ -4,7 +4,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
-import { scriptedRole, scriptedTurn } from './script.js';
+import { scriptedRole, scriptedSearch, scriptedTurn } from './script.js';
 
 const threadId = 'sim-thread';
 let turns = 0;
@@ -40,6 +40,9 @@ function turn(id: unknown, params: Record<string, unknown>): void {
   }
   const turnId = 'sim-turn-' + ++turns;
   emit({ id, result: { turn: { id: turnId } } });
+  const { queries, pages } = scriptedSearch(text);
+  const searched = [...queries.map((query) => ({ action: { type: 'search', query, queries: [query] }, results: [] })), ...(queries.length ? [{ action: { type: 'openPage' }, results: pages.map((url) => ({ url })) }] : [])];
+  for (const item of searched) emit({ method: 'item/completed', params: { threadId, turnId, item: { type: 'webSearch', ...item } } });
   emit({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', phase: 'final_answer', text: JSON.stringify(final) } } });
   emit({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
 }

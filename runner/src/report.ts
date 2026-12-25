@@ -5,9 +5,10 @@ import type { AppsResult } from './apps/protocol.js';
 import { addedRules, specificationPath } from './desk.js';
 import { block, line } from './lot.js';
 import {
-  reportSections, type IntakeOutput, type LookOutput, type PlannerOutput, type ProportionalityOutput, type QaOutput, type ReportOutput, type ReportSection, type SpecOutput,
-  type TriageOutput, type UserOutput,
+  reportSections, type IntakeOutput, type LookOutput, type PlannerOutput, type ProportionalityOutput, type QaOutput, type ReportOutput, type ReportSection, type ResearchOutput,
+  type SpecOutput, type TriageOutput, type UserOutput,
 } from './outputs.js';
+import { sourceLink, type FoundFact } from './research.js';
 import type { Artifact, Lot, NeonEvent, Question, Run } from './state.js';
 import { repoUrl, type Deployment, type StoryReport } from './story.js';
 import { findings } from './voices.js';
@@ -86,6 +87,8 @@ export interface RequestRecord {
   outcome: Outcome;
   online?: { url: string; outcome: AppsResult['outcome'] };
   facts: Fact[];
+  /** What was looked up on the web, each with its page. */
+  sources: FoundFact[];
   figures: Figures;
   pictures: Picture[];
 }
@@ -149,6 +152,14 @@ export function factsOf(history: History): Fact[] {
       case 'triage@1': {
         const { route, reason } = artifact.content as TriageOutput;
         if (route !== 'needs_input') add(event, 'step', persona('triage'), 'passes the request on as ' + (route === 'fix' ? 'a correction' : route === 'story' ? 'one small change' : 'work to plan') + '. ' + reason);
+        return;
+      }
+      case 'research@1': {
+        const { answers } = artifact.content as ResearchOutput;
+        const found = answers.flatMap((answer) => answer.facts.map(({ text }) => text));
+        const doubts = answers.flatMap(({ facts: given, missing }) => given.length && missing ? [missing] : []);
+        if (found.length) add(event, 'milestone', persona('research'), 'looks up on the web what the work depends on: ' + found.join(' / ') + (doubts.length ? ' With a doubt: ' + doubts.join(' / ') : ''));
+        for (const { question, facts: given, missing } of answers) if (!given.length) add(event, 'failure', persona('research'), 'does not find on the web: ' + question + ' ' + missing);
         return;
       }
       case 'planner@1': {
@@ -258,6 +269,7 @@ export function factsOf(history: History): Fact[] {
         break;
       case 'decision.recorded':
         if (data.decision === 'other-name') add(event, 'step', marcel, 'finds that the name ' + String(data.name) + ' is taken, and tries the next one.');
+        else if (data.decision === 'not-looked-up') add(event, 'failure', persona('research'), 'brings no usable answer from the web to: ' + String(data.reason));
         else if (data.decision === 'change' && byMaintainer) add(event, 'intervention', maintainer, 'asks for a change of ' + about + ': ' + String(data.reason));
         else if (data.decision === 'promote' && byMaintainer) add(event, 'intervention', maintainer, 'has the finished work delivered.');
         break;
@@ -354,6 +366,9 @@ interface Labels {
   nobody: string;
   figures: string;
   facts: string;
+  sources: string;
+  /** Before the day a page was read. */
+  readOn: string;
   pictures: string;
   online: string;
   repository: string;
@@ -364,13 +379,13 @@ interface Labels {
 export const labels: Record<Language, Labels> = {
   fr: {
     sections: { choices: 'Ce que l’équipe a choisi sans demander', failures: 'Ce qui a coincé, et la suite', interventions: 'Qui est intervenu', left: 'Ce qui reste à faire ou à vérifier' },
-    nobody: 'Personne : l’équipe est allée seule de la demande à la fin.', figures: 'En chiffres', facts: 'Les faits du journal', pictures: 'En images',
+    nobody: 'Personne : l’équipe est allée seule de la demande à la fin.', figures: 'En chiffres', facts: 'Les faits du journal', sources: 'D’où viennent les informations', readOn: 'lu le', pictures: 'En images',
     online: 'Ouvrir l’application', repository: 'Le dépôt', page: 'Les captures et les faits, un par un',
     figure: { elapsed: 'De la demande à la fin', worked: 'Temps de travail des agents', stories: 'Étapes livrées', corrections: 'Corrections en cours de route', turns: 'Tours d’agents', tokens: 'Jetons utilisés' },
   },
   en: {
     sections: { choices: 'What the team chose without asking', failures: 'What went wrong, and what came of it', interventions: 'Who stepped in', left: 'What is left to do or to check' },
-    nobody: 'Nobody: the team went from the request to the end on its own.', figures: 'In figures', facts: 'The facts of the journal', pictures: 'In pictures',
+    nobody: 'Nobody: the team went from the request to the end on its own.', figures: 'In figures', facts: 'The facts of the journal', sources: 'Where the information comes from', readOn: 'read on', pictures: 'In pictures',
     online: 'Open the application', repository: 'The repository', page: 'The pictures and the facts, one by one',
     figure: { elapsed: 'From the request to the end', worked: 'Time the agents worked', stories: 'Steps delivered', corrections: 'Corrections on the way', turns: 'Agent turns', tokens: 'Tokens used' },
   },
@@ -400,7 +415,7 @@ export function reportPage(dashboardUrl: string, issue: number): string {
 export function reportBody(record: RequestRecord, told: ReportOutput | undefined, by: string, dashboardUrl?: string): string {
   const language = told?.language ?? 'en';
   const words = labels[language];
-  const { online, project, issue, facts, figures } = record;
+  const { online, project, issue, facts, sources, figures } = record;
   const list = (entries: { text: string }[]) => entries.map(({ text }) => '- ' + line(text, 2000));
   const links = [
     ...(online?.outcome === 'online' ? ['[' + words.online + '](' + online.url + ')'] : []),
@@ -416,6 +431,7 @@ export function reportBody(record: RequestRecord, told: ReportOutput | undefined
   }) : [];
   return [
     '## ' + line(told?.title ?? record.request.title, 200), '', links, '', ...story, ...sections,
+    ...(sources.length ? ['### ' + words.sources, '', ...sources.map(({ text, source, readOn }) => '- ' + line(text, 500) + ' — ' + sourceLink(source) + ', ' + words.readOn + ' ' + readOn), ''] : []),
     '### ' + words.figures, '', ...figureLines(figures, language).map(([name, value]) => '- ' + name + (language === 'fr' ? ' : ' : ': ') + value), '',
     ...(told ? ['— ' + by] : []),
   ].join('\n').trim();

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { z } from 'zod';
 import { outputJsonSchemas, type ReadOutputId } from '../outputs.js';
+import type { Searched, SearchMode } from '../research.js';
 
 export type ProviderRequest = {
   provider: 'codex' | 'claude';
@@ -14,6 +15,8 @@ export type ProviderRequest = {
   timeoutMs?: number;
   /** Read-only role: no write sandbox, and its structured output instead of the dev envelope. */
   output?: ReadOutputId;
+  /** Lets the agent search the web, at the provider; it then has no other tool. */
+  search?: SearchMode;
   /** Pictures to look at, by absolute path, in the order the prompt lists them. */
   pictures?: string[];
 };
@@ -45,6 +48,8 @@ export type ProviderResult = {
   hypotheses?: Hypothesis[];
   /** Structured output of a read-only role, validated by the controller against the role's schema. */
   output?: JsonObject;
+  /** Set for an agent that may search the web. */
+  searched?: Searched;
 };
 
 export function count(value: unknown): number | undefined {

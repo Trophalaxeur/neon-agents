@@ -6,13 +6,14 @@ import { dirname } from 'node:path';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import type { AppsRequest, AppsResponse } from './apps/protocol.js';
 import type { CandidateWork, ReadMaterial } from './candidate.js';
-import { isAutonomous, sha, steeringLot, type ControlConfig, type Project } from './config.js';
+import { isAutonomous, mayResearch, sha, steeringLot, type ControlConfig, type Project } from './config.js';
 import { GitHubTransportError, integrationBranch, type GitHubPort } from './github.js';
 import type { GateDecision } from './guards.js';
 import type { App } from './look.js';
 import { parseOutput, type ReadOutputId } from './outputs.js';
 import type { Hypothesis, ProviderResult } from './providers/index.js';
 import { redact } from './redact.js';
+import type { Searched } from './research.js';
 import { buildPrompt, personaOf, resolveRole, type Role } from './roles.js';
 import { selectRoute, type RouteFacts } from './routing.js';
 import { promptPath, type Attempt, type EventInput, type EventType, type Provider, type Run, type RunStatus, type SlotKind, type State } from './state.js';
@@ -135,8 +136,8 @@ export interface RoleCall {
   facts?: Omit<RouteFacts, 'retries'>;
   /** Earlier rounds of the same work: they count as retries for the route. */
   rounds?: number;
-  /** Why a well-formed output cannot be used: the turn then runs again, like after a malformed one. */
-  refuse?(content: unknown): string | undefined;
+  /** Why a well-formed output cannot be used: the turn then runs again, like after a malformed one. `searched`: for a role that searches the web. */
+  refuse?(content: unknown, searched?: Searched): string | undefined;
   /** Attempt that used the application: its pictures go with the prompt. */
   pictures?: string;
   /** Installed packages the agent finds in its checkout. */
@@ -505,7 +506,7 @@ export abstract class GraphFlow {
         if (until && until > this.ctx.now()) throw new ProviderHeld(route.provider, until);
         // A turn that failed may have broken its session: the retry starts a fresh one on the same checkout.
         const resumeId = !failures && call.resume?.provider === route.provider ? call.resume.sessionId : undefined;
-        const prompt = buildPrompt(role, refused === undefined ? call.input : { ...call.input, previousAnswerRefused: refused }, { packages: packages !== undefined, sources: known });
+        const prompt = buildPrompt(role, refused === undefined ? call.input : { ...call.input, previousAnswerRefused: refused }, { packages: packages !== undefined, sources: known, research: mayResearch(this.ctx.cfg, project) });
         if (prompt.length > maxPrompt) return { blocked: 'The ' + name + ' brief exceeds the prompt limit (' + prompt.length + ' characters).' };
         return {
           provider: route.provider,
@@ -519,6 +520,7 @@ export abstract class GraphFlow {
           ],
           request: {
             op: 'start', runId: run.runId, attemptId, provider: route.provider, baseSha: run.baseSha!, prompt, timeoutMs: role.header.budget.timeoutMs,
+            ...(role.header.search ? { search: this.ctx.cfg.research?.mode } : {}),
             ...(call.packages ? { packages: call.packages } : {}), ...(known.length ? { sources: known.map(({ name }) => name) } : {}),
             ...(output ? { output } : {}), ...(call.pictures ? { pictures: call.pictures } : {}), ...(resumeId ? { resumeId } : {}),
             ...(route.model ? { model: route.model } : {}), ...(route.effort ? { effort: route.effort } : {}),
@@ -538,9 +540,11 @@ export abstract class GraphFlow {
         }
         if (result.outcome !== 'output') return { outcome: result.outcome, data: message };
         const parsed = parseOutput(output, result.output);
-        const error = parsed.ok ? call.refuse?.(parsed.value) : parsed.error;
+        const error = parsed.ok ? call.refuse?.(parsed.value, result.searched) : parsed.error;
         refused = error;
-        return parsed.ok && error === undefined ? { outcome: 'output', content: parsed.value } : { outcome: 'invalid_output', data: { error } };
+        // What left the house stays in the journal.
+        const asked = result.searched ? { searches: result.searched.queries } : {};
+        return parsed.ok && error === undefined ? { outcome: 'output', content: parsed.value, data: asked } : { outcome: 'invalid_output', data: { error, ...asked } };
       },
       ...(output ? {} : { recorded: (attempt: Attempt, content: unknown) =>
         this.ctx.hypotheses(run, attempt, (content as { hypotheses: Hypothesis[] }).hypotheses) }),

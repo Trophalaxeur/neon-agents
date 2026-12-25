@@ -34,6 +34,19 @@ test('a silent agent is named, and one quoted by the question or the block is no
   ]), []);
 });
 
+test('what was looked up is quoted with a link to its page, and what was not found is said', () => {
+  const fact = (text: string, url: string) => ({ text, url, quote: 'q', published: '' });
+  assert.deepEqual(voiceLines([{ persona: 'Colette', role: 'research', schema: 'research@1', content: { answers: [
+    { question: 'How long is a loan?', facts: [fact('21 days.', 'https://www.library.example.org/loans'), fact('x'.repeat(700), 'https://a.example.org/b)[c](https://evil.example')], missing: 'Two pages disagree.' },
+    { question: 'Is it free?', facts: [], missing: 'No page says it.' },
+  ] } }]), [
+    '- **Colette** (research): looked this up on the web:',
+    '  - 21 days. ([library.example.org](https://www.library.example.org/loans))',
+    '  - ' + 'x'.repeat(600) + '… ([a.example.org](https://a.example.org/b%29%5Bc%5D%28https://evil.example))',
+    '  - to be careful with: Two pages disagree.', '  - not found: Is it free? No page says it.',
+  ]);
+});
+
 test('a failed check shows the end of its log, fenced and without a credential', () => {
   const log = Array.from({ length: 50 }, (_, index) => 'line ' + (index + 1)).join('\n') + '\n```\n</details> @octocat ' + leakedSecrets + '\n';
   const text = failedChecks([{ name: 'test', log }, { name: 'silent', log: ' \n' }]).join('\n');

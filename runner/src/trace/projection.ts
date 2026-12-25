@@ -9,7 +9,7 @@ export const traceSchemaVersion = 1;
 export const personas: Record<string, string> = {
   dev: 'Gérard', verifier: 'Banc d’essai', controller: 'Marcel', installer: 'Marcel', maintainer: 'Patron',
   triage: 'Monique', planner: 'Martine', proportionality: 'JeanMichel', qa: 'Bernard', user: 'Ginette', visit: 'Ginette', look: 'Ginette',
-  intake: 'Monique', spec: 'Josiane', report: 'Martine',
+  intake: 'Monique', spec: 'Josiane', report: 'Martine', research: 'Colette',
   'prepare-graph': 'Marcel', 'story-graph': 'Marcel', 'user-graph': 'Marcel', 'desk-graph': 'Marcel', 'report-graph': 'Marcel',
 };
 const plannedSteps: Record<string, string[]> = {

@@ -383,7 +383,8 @@ export class WorkerRunner {
         "--entrypoint", "/bin/sh", config.image, "-e", "-c", verifier,
       );
     } else {
-      const checkout = await ensureCheckout(config, runId, request.baseSha);
+      // Who searches the web has nothing of the project to give away.
+      const checkout = request.search ? undefined : await ensureCheckout(config, runId, request.baseSha);
       const fixture = request.quotaFixture === true;
       const image = fixture ? config.quotaFixtureImage : config.image;
       if (!image || (fixture && (request.provider !== "codex" || request.resumeId))) {
@@ -391,15 +392,15 @@ export class WorkerRunner {
       }
       if (output) {
         await mkdir(attempt.out, { mode: 0o700 });
-        args.push("--volume", `${checkout}:/workspace:ro`, "--volume", `${attempt.out}:/out:rw`);
-      } else {
+        args.push(...(checkout ? ["--volume", `${checkout}:/workspace:ro`] : ["--tmpfs", "/workspace:rw,nosuid,nodev,size=16m,mode=0700,U"]), "--volume", `${attempt.out}:/out:rw`);
+      } else if (checkout) {
         args.push("--volume", `${checkout}:/workspace:rw`, "--volume", `${join(checkout, ".git")}:/workspace/.git:ro`);
       }
       args.push(
         "--volume", `${attempt.request}:/run/neon-request.json:ro`,
         "--workdir", "/workspace",
       );
-      if (request.packages) {
+      if (request.packages && checkout) {
         const installed = await this.#installed(request.packages);
         // Podman makes no directory in a checkout it mounts read-only.
         await mkdir(join(checkout, "node_modules"), { recursive: true });
@@ -418,7 +419,7 @@ export class WorkerRunner {
       );
       await atomicJSON(attempt.request, {
         provider: request.provider, cwd: "/workspace", prompt: request.prompt, resumeId: request.resumeId,
-        model: request.model, effort: request.effort, output,
+        model: request.model, effort: request.effort, output, search: request.search,
         ...(pictures ? { pictures: pictures.files.map((file) => `/shots/${file}`) } : {}),
         // The provider stops a little before its container, so that a timeout still leaves a usable result.
         ...(request.timeoutMs === undefined ? {} : { timeoutMs: Math.max(5000, timeoutMs - 15_000) }),

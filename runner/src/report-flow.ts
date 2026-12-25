@@ -120,6 +120,7 @@ export class ReportFlow extends GraphFlow {
     const attempts = runs.flatMap(({ runId }) => state.listAttempts(runId));
     const record: RequestRecord = {
       request: deskRun.brief, issue: deskRun.issueNumber, project: { owner: project.owner, name: project.name }, outcome: history.outcome, pictures, facts: factsOf(history),
+      sources: this.prepare.findings(first).facts,
       created: state.listProjects().some(({ runId }) => ids.has(runId)),
       ...(deployment ? { online: { url: deployment.url, outcome: deployment.result.outcome } } : {}),
       figures: {

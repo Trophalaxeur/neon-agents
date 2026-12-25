@@ -113,6 +113,7 @@ on attempts and the `lots` table (one manifest per lot version). A version 2 sta
 | `profiles` | all | Allowed profiles: `prepare-backlog`, `fix`, `story`. |
 | `writePaths` | `["docs/"]` | Operator bound on writes, intersected with the repository contract. |
 | `autonomy` | `supervised` | `autonomous`: Neon approves, answers, merges and promotes by itself (see "Autonomous projects"). |
+| `research` | `false` | Its requests may have facts looked up on the web (see "Web research"). |
 | `budgets` | `3 / 10 / 3 / 1 / 2 / 3 / 9` | `issuesPerLot`, `issuesPer24h`, `targetsPerLot` (created plus updated), `prPerStory`, `fixCycles`; autonomous projects only: `lotsPerInstruction`, `storiesPerInstruction`. |
 
 At the top level, `workerSlots {write, read, check}` (default 1 / 1 / 2) caps concurrent attempts per kind, and
@@ -127,7 +128,7 @@ An agent never writes `.neon/`, `.github/` or a file a check names (`src/policy.
 
 **Roles.** Built-in roles live in `roles/<name>/ROLE.md` (YAML header: version, persona, access, output, model default
 and escalation, timeout) and `roles/personas.yml`. A project role adds guidance only; its version is recorded as
-`planner@1.1.0+project@1.1.0`. Every prompt starts with common rules and with what the team cannot do: no Internet, no payment
+`planner@1.1.0+project@1.1.0`. Every prompt but Colette's starts with common rules and with what the team cannot do: no Internet, no payment
 or account, no secret, and unless the contract allows them, no package (`teamLimits` in `src/roles.ts`). Every agent turn runs on a route chosen by rules
 (`src/routing.ts`: role default, project override, escalation on retries, operator defaults and allowlist), journaled as
 `route.selected`.
@@ -138,10 +139,10 @@ agents: read an issue written by somebody else before starting it. An issue that
 (rule `story-issue`), and the planner does not see the issues held by another lot.
 
 **Flow.** `/neon start` by the maintainer on a steering issue queues a run. The `prepare` graph (`src/graphs/prepare.ts`)
-runs triage (Monique), the planner (Martine), pure plan gates (size, keys, dependencies, reuse, references at the pinned
+runs triage (Monique), a search when she asks for one (Colette, see "Web research"), the planner (Martine), pure plan gates (size, keys, dependencies, reuse, references at the pinned
 commit) and, when a story adds a dependency, service or contract or is large, the proportionality review (JeanMichel,
 one revision at most). Agents run read-only: checkout mounted read-only, Codex `readOnly` sandbox, Claude without write
-tools, no web search in either, structured output written to `/out` and validated by the controller. The outcome is recorded in one transaction:
+tools, no web search but for Colette, structured output written to `/out` and validated by the controller. The outcome is recorded in one transaction:
 gates, an all-or-nothing reservation in the 24-hour issue budget, the manifest `lot@vN` (hash of the approved fields),
 then outbox effects that create the story issues (label `neon:proposed`, marker `<!-- neon:lot:<lot>:story:<key> -->`)
 or update reused ones, and finally post the preview on the steering issue, with the reason and the sources of each story.
@@ -340,6 +341,35 @@ of Neon itself.
 In simulation, `neon-sim: us1 package | package-typo | package-silent | package-endless` scripts the dev role, `sources` in a scenario offers
 data, and `neon-sim: reads <source>` in a request to the desk asks for it.
 
+## Web research
+
+With `research {mode, privateWords}` in `config.json`, the facts of the world a request depends on (a legal rate, the end of support of a
+version) are looked up before the work is planned, for the projects with `"research": true` and for those Neon creates. Without it, nobody
+searches the web, and Codex is told so.
+
+1. **What to look up.** Monique (role `triage`) writes at most five questions, none for most requests. They leave the house, so code
+   refuses one that holds a credential, an e-mail or postal address, a telephone number, an address of a private network, the owner of the
+   repository or one of `privateWords`, whatever its case and accents. She then asks without it.
+2. **The search.** Colette (role `research`) gets the questions and the date, and nothing else: no checkout, no name of the project, no shell. The search
+   runs at the provider (`live`: the sites themselves; `cached`: pages it keeps), so her container has the network of any agent, no more.
+   She gives facts, each with the page that states it, the words of that page and its date, or says what she did not find.
+3. **What counts.** Codex says which pages were opened. Code refuses a fact whose page is not one of them, a date in the future, and a question
+   left aside. A search that fails three times holds nothing up: its questions stay open, and the report says so.
+4. **Who reads them.** The planner, dev and the reviewers get the facts as `W1`, `W2`… (`lookedUp` in the brief), never a page: what a trapped page
+   says to its reader stops at Colette, who can do nothing but answer. A page can still lie: the source and the day it was read are shown with
+   each fact on the issue, in the report and, unless the request says otherwise, in the product.
+
+What was searched for is in the journal (`searches` of the `step.finished` event). There is one search per preparation: an agent that lacks
+a fact later says so in its choices.
+
+**Checking it.** `neon eval triage` plays nine requests: what must be looked up, what must not, and a public fact asked in the middle of private
+ones. `neon eval research` searches the real web for known values, a place that does not exist and a year nobody can know. Play them after any change
+to `roles/triage/ROLE.md`, `roles/research/ROLE.md` or to the model. Last run, 2026-12-25: `triage@1.2.0` nine of nine (about 31,000 tokens
+a turn), `research@1.0.0` eight of eight (four cases twice, 33,000 to 84,000 tokens, half a minute at most).
+
+In simulation, `research: {}` in a scenario and in its projects allows it, and `neon-sim: look-up | private | unopened | unfound | speechless`
+in the request scripts both roles.
+
 ## Applications
 
 A project whose contract has an `app` block is looked at before each merge, and put online once its base branch holds a lot.
@@ -370,7 +400,7 @@ a real run. Play them all after any change to `roles/visit/ROLE.md`, `roles/look
 goes back to dev; the rare cases he saw are kept in the journal of the story, and what only a browser shows is left to Ginette.
 `evals/qa.yaml` holds small changes, sound or not, and `neon eval qa` plays them. Last run: 2026-12-25, `qa@1.4.0` on
 `gpt-6.3-astra`: 27 turns of 27 as expected (nine cases, three times each), about 34,000 tokens a turn. With the former text, each of the four sound
-changes tried went back to dev.
+changes tried went back to dev. `qa@1.5.0` the same day: nine of nine, once each.
 
 **Online.** Once the base branch holds a lot, by itself or by `/neon promote`, the controller hands the archive of that commit to the
 test environment, a third service (`neon apps --config <file>`, `src/apps/`) under its own user:

@@ -9,7 +9,7 @@ import type { PlayReport, Visit } from '../look.js';
 import { keyOf, lockFile, manifestFile } from '../packages.js';
 import type { WorkerRequest, WorkerResponse } from '../worker/index.js';
 import { maxCheckLog, type Change } from '../worker/protocol.js';
-import { scriptedRole, scriptedTurn } from './script.js';
+import { scriptedRole, scriptedSearch, scriptedTurn } from './script.js';
 
 type InstallRequest = Extract<WorkerRequest, { op: 'installStart' }>;
 type Finished = Extract<WorkerResponse, { state: 'finished' }>;
@@ -51,7 +51,7 @@ export class InProcessWorker {
         if (request.output) {
           const output = scriptedRole(request.prompt);
           this.finish(request.attemptId, output
-            ? { outcome: 'output', message: '', output, sessionId: 'sim-thread' }
+            ? { outcome: 'output', message: '', output, sessionId: 'sim-thread', ...(request.search ? { searched: scriptedSearch(request.prompt) } : {}) }
             : { outcome: 'blocked', message: 'No scripted output for this role.' });
           return { ok: true, state: 'running' };
         }

@@ -9,6 +9,7 @@ import { GitHubTransportError } from './github.js';
 import { block, line } from './lot.js';
 import type { criticality, UserOutput } from './outputs.js';
 import type { PrepareFlow } from './prepare-flow.js';
+import { hasFindings, type Findings } from './research.js';
 import type { Attempt, Effect, Run } from './state.js';
 import { decisionOptions, lotLabel, repoUrl } from './story.js';
 import type { StoryFlow } from './story-flow.js';
@@ -45,6 +46,8 @@ export interface UserFacts {
   failed?: { name: string; log: string }[];
   answers: { questionId: string; question: string; answer: string }[];
   specification: { spec: string[]; code: string[] };
+  /** What was looked up on the web for the request. */
+  lookedUp?: Findings;
 }
 
 export function userBrief({ key, kind, text, options }: Matter, { request, ...facts }: UserFacts): Record<string, unknown> {
@@ -215,6 +218,7 @@ export class UserFlow extends GraphFlow {
   private brief(run: Run, matter: Matter, { contract }: ReadMaterial): Record<string, unknown> {
     const target = run.story && this.story.target(run);
     const failed = matter.kind === 'block' ? this.story.stoppedBy(run) : [];
+    const lookedUp = this.prepare.findings(run);
     return userBrief(matter, {
       request: this.prepare.instructionText(run),
       issue: { number: run.story?.issue ?? run.issueNumber, ...run.brief },
@@ -223,7 +227,7 @@ export class UserFlow extends GraphFlow {
         lot: { name: lotLabel(target.lot), stories: target.lot.stories.map(({ key, title, deps }) => ({ key, title, deps })) },
       } : {}),
       ...(failed.length ? { failed } : {}),
-      answers: run.story ? this.story.answers(run) : this.answers(run), specification: contract.refs,
+      answers: run.story ? this.story.answers(run) : this.answers(run), specification: contract.refs, ...(hasFindings(lookedUp) ? { lookedUp } : {}),
     });
   }
 

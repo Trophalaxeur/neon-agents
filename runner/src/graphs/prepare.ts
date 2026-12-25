@@ -1,4 +1,4 @@
-// Prepare compute graph: triage → planner → plan gates → proportionality? → typed outcome.
+// Prepare compute graph: triage → research? → planner → plan gates → proportionality? → typed outcome.
 // Like the story graph it never waits for a human and never writes to GitHub: a question, a refusal or a plan
 // is an outcome the lifecycle records. Role nodes call agents through the ports; the gates node is pure.
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
@@ -6,6 +6,7 @@ import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import type { Project, RepoContractV2 } from '../config.js';
 import type { GateDecision } from '../guards.js';
 import { planGates } from '../lot.js';
+import type { Findings } from '../research.js';
 import type { PlannerOutput, ProportionalityOutput, StoryDraft, TriageOutput } from '../outputs.js';
 
 export interface SnapshotIssue {
@@ -28,6 +29,10 @@ export interface PrepareBrief {
   budgets: Project['budgets'];
   /** Why the preparation this one replaces was blocked. */
   stopped?: string;
+  /** What earlier preparations of the request found on the web. */
+  lookedUp?: Findings;
+  /** Set when questions may be looked up on the web. */
+  lookUp?: { questions: number };
 }
 
 export type RoleResult<T> = { kind: 'output'; value: T } | { kind: 'blocked'; reason: string };
@@ -35,6 +40,8 @@ export type RoleResult<T> = { kind: 'output'; value: T } | { kind: 'blocked'; re
 export interface PreparePorts {
   /** One agent turn; `call` is unique within the thread (`planner:2` is the second planning round). */
   triage(call: string, input: Record<string, unknown>): Promise<RoleResult<TriageOutput>>;
+  /** Everything found on the web for the request, this search included. One that fails finds nothing, and says so. */
+  research(call: string, questions: string[]): Promise<Findings>;
   planner(call: string, input: Record<string, unknown>): Promise<RoleResult<PlannerOutput>>;
   proportionality(call: string, input: Record<string, unknown>): Promise<RoleResult<ProportionalityOutput>>;
   pathExists(path: string): boolean;
@@ -58,6 +65,7 @@ const PrepareState = Annotation.Root({
   brief: Annotation<PrepareBrief>(),
   // Channel names differ from node names, as LangGraph requires.
   triaged: Annotation<TriageOutput | undefined>({ reducer: last, default: () => undefined }),
+  found: Annotation<Findings | undefined>({ reducer: last, default: () => undefined }),
   draft: Annotation<PlannerOutput | undefined>({ reducer: last, default: () => undefined }),
   verdict: Annotation<ProportionalityOutput | undefined>({ reducer: last, default: () => undefined }),
   decisions: Annotation<GateDecision[]>({ reducer: last, default: () => [] }),
@@ -72,8 +80,8 @@ export function needsReview(stories: StoryDraft[]): boolean {
   return stories.some((story) => story.introduces.length > 0 || story.size === 'L');
 }
 
-function request(brief: PrepareBrief) {
-  return { lot: brief.lot, steering: brief.steering, answers: brief.answers, ...(brief.stopped ? { previousAttemptStopped: brief.stopped } : {}) };
+function request(brief: PrepareBrief, lookedUp = brief.lookedUp) {
+  return { lot: brief.lot, steering: brief.steering, answers: brief.answers, ...(lookedUp ? { lookedUp } : {}), ...(brief.stopped ? { previousAttemptStopped: brief.stopped } : {}) };
 }
 
 function required<T>(value: T | undefined, what: string): T {
@@ -85,19 +93,24 @@ export function buildPrepareGraph(ports: PreparePorts, checkpointer: BaseCheckpo
   return new StateGraph(PrepareState)
     .addNode('triage', async (state: Prepare): Promise<Partial<Prepare>> => {
       const { brief } = state;
-      const result = await ports.triage('triage', { ...request(brief), stories: brief.stories, refs: brief.refs, issues: brief.issues });
+      const result = await ports.triage('triage', { ...request(brief), stories: brief.stories, refs: brief.refs, issues: brief.issues, ...(brief.lookUp ? { lookUp: brief.lookUp } : {}) });
       if (result.kind === 'blocked') return { outcome: { kind: 'blocked', reason: result.reason, stage: 'triage' } };
       const triage = result.value;
       if (triage.route === 'needs_input') return { triaged: triage, outcome: { kind: 'needs_input', question: triage.question, stage: 'triage' } };
-      if (triage.route !== 'prepare-backlog') return { triaged: triage, outcome: { kind: 'single', triage } };
+      if (triage.route !== 'prepare-backlog' && !triage.research.length) return { triaged: triage, outcome: { kind: 'single', triage } };
       return { triaged: triage };
+    })
+    .addNode('research', async (state: Prepare): Promise<Partial<Prepare>> => {
+      const triage = required(state.triaged, 'triage');
+      const found = await ports.research('research', triage.research);
+      return triage.route === 'prepare-backlog' ? { found } : { found, outcome: { kind: 'single', triage } };
     })
     .addNode('planner', async (state: Prepare): Promise<Partial<Prepare>> => {
       const { brief } = state;
       const round = state.round + 1;
       const feedback = state.verdict ? { criterion: state.verdict.criterion, alternative: state.verdict.alternative, reason: state.verdict.reason } : undefined;
       const result = await ports.planner('planner:' + round, {
-        ...request(brief), triage: state.triaged, stories: brief.stories, refs: brief.refs, issues: brief.issues,
+        ...request(brief, state.found), triage: state.triaged, stories: brief.stories, refs: brief.refs, issues: brief.issues,
         limits: { issuesPerLot: brief.budgets.issuesPerLot, targetsPerLot: brief.budgets.targetsPerLot }, ...(feedback ? { feedback } : {}),
       });
       if (result.kind === 'blocked') return { round, outcome: { kind: 'blocked', reason: result.reason, stage: 'planner' } };
@@ -118,7 +131,7 @@ export function buildPrepareGraph(ports: PreparePorts, checkpointer: BaseCheckpo
     .addNode('proportionality', async (state: Prepare): Promise<Partial<Prepare>> => {
       const plan = required(state.draft, 'plan');
       const result = await ports.proportionality('proportionality:' + state.round, {
-        ...request(state.brief), plan: { stories: plan.stories, justification: plan.justification },
+        ...request(state.brief, state.found), plan: { stories: plan.stories, justification: plan.justification },
       });
       if (result.kind === 'blocked') return { outcome: { kind: 'blocked', reason: result.reason, stage: 'proportionality' } };
       const review = result.value;
@@ -135,7 +148,8 @@ export function buildPrepareGraph(ports: PreparePorts, checkpointer: BaseCheckpo
       kind: 'plan', triage: required(state.triaged, 'triage'), plan: required(state.draft, 'plan'), gates: state.decisions, rounds: state.round,
     } }))
     .addEdge(START, 'triage')
-    .addConditionalEdges('triage', (state: Prepare) => state.outcome ? END : 'planner', ['planner', END])
+    .addConditionalEdges('triage', (state: Prepare) => state.outcome ? END : state.triaged?.research.length ? 'research' : 'planner', ['research', 'planner', END])
+    .addConditionalEdges('research', (state: Prepare) => state.outcome ? END : 'planner', ['planner', END])
     .addConditionalEdges('planner', (state: Prepare) => state.outcome ? END : 'gates', ['gates', END])
     .addConditionalEdges('gates', (state: Prepare) => {
       if (state.outcome) return END;

@@ -1,7 +1,8 @@
 // What the agents of a pass say for themselves in the comment that ends it. Marcel (the controller) writes the
 // comment; each agent is quoted under its own name, from the output it returned, redacted and defused.
 import { line } from './lot.js';
-import type { IntakeOutput, LookOutput, PlannerOutput, ProportionalityOutput, QaOutput, SpecOutput, TriageOutput } from './outputs.js';
+import type { IntakeOutput, LookOutput, PlannerOutput, ProportionalityOutput, QaOutput, ResearchOutput, SpecOutput, TriageOutput } from './outputs.js';
+import { sourceLink } from './research.js';
 
 const maxFindings = 10;
 const maxLine = 600;
@@ -19,14 +20,22 @@ export function findings(notes: string): string[] {
   return notes.split('\n').map((item) => item.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean);
 }
 
+/** What an agent says, or a fact with the page it comes from. */
+type Said = string | { text: string; url: string };
+
 /** The first line of what an agent says, then its findings; undefined when its words are the comment itself. */
-function speech({ schema, content }: Voice): string[] | undefined {
+function speech({ schema, content }: Voice): [string, ...Said[]] | undefined {
   switch (schema) {
     case undefined:
       return ['no usable answer.'];
     case 'triage@1': {
       const { route, reason } = content as TriageOutput;
       return route === 'needs_input' ? undefined : ['route `' + route + '`. ' + reason];
+    }
+    case 'research@1': {
+      const { answers } = content as ResearchOutput;
+      return ['looked this up on the web:', ...answers.flatMap(({ question, facts, missing }): Said[] => [
+        ...facts, ...(missing ? [facts.length ? 'to be careful with: ' + missing : 'not found: ' + question + ' ' + missing] : [])])];
     }
     case 'planner@1': {
       const { outcome, justification } = content as PlannerOutput;
@@ -64,9 +73,10 @@ function speech({ schema, content }: Voice): string[] | undefined {
   }
 }
 
-function quoted(text: string): string {
-  const short = line(text, maxLine);
-  return short.length < line(text, Infinity).length ? short + '…' : short;
+function quoted(said: Said): string {
+  if (typeof said !== 'string') return quoted(said.text) + ' (' + sourceLink(said.url) + ')';
+  const short = line(said, maxLine);
+  return short.length < line(said, Infinity).length ? short + '…' : short;
 }
 
 /** One list entry per agent. An agent that asked a question or gave up is quoted by that comment already. */

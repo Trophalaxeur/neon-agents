@@ -103,6 +103,7 @@ function assertRestrictedSession(event: JsonObject): void {
 }
 
 export async function runClaude(request: ProviderRequest): Promise<ProviderResult> {
+  if (request.search) return { outcome: 'blocked', message: 'The Claude adapter does not search the web.' };
   if (request.pictures?.length) return { outcome: 'blocked', message: 'The Claude adapter does not send pictures.' };
   try {
     await assertNativeLogin();

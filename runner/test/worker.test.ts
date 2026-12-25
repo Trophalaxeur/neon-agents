@@ -212,6 +212,21 @@ test("a check runs its command offline on the staged candidate and returns the e
   assert.equal(create.at(-1), check.command, "the command stays one argument");
 });
 
+test("an agent that searches the web gets its questions and nothing of the run", async (t) => {
+  const { config, runner, calls } = await withFakePodman(t, "run-6");
+  const start = { op: "start", runId: "run-6", attemptId: "research-1", baseSha: "a".repeat(40), provider: "codex", prompt: "Look it up.", output: "research@1", search: "live" } as const;
+  await runner.handle(start);
+  const create = (await calls()).find(([command]) => command === "create")!;
+  assert.ok(create.some((argument) => argument.startsWith("/workspace:rw") && create[create.indexOf(argument) - 1] === "--tmpfs"));
+  assert.ok(!create.some((argument) => argument.includes(config.workRoot) && argument.includes(":/workspace")), "no checkout");
+  const request = create.find((argument) => argument.endsWith(":/run/neon-request.json:ro"))!.split(":")[0]!;
+  assert.equal((JSON.parse(await readFile(request, "utf8")) as { search?: string }).search, "live");
+  for (const more of [{ provider: "claude" as const }, { output: undefined }, { sources: ["journal"] }, { pictures: "play-1" }, { packages: "b".repeat(64) }]) {
+    assert.equal(requestSchema.safeParse({ ...start, attemptId: "research-2", ...more }).success, false, JSON.stringify(more));
+  }
+  assert.ok(requestSchema.safeParse(start).success);
+});
+
 test("the browser uses the staged candidate offline, and its pictures go to the agent that judges them", async (t) => {
   const { root, config, runner, calls } = await withFakePodman(t, "run-5", { browserImage: "localhost/neon-browser:test" });
   const play = {

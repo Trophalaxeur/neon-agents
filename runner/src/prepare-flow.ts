@@ -4,8 +4,8 @@
 // the preview is proposed again as its next version.
 import { randomUUID } from 'node:crypto';
 import type { ReadMaterial } from './candidate.js';
-import { isAutonomous, type Project } from './config.js';
-import { GraphFlow, plainText, type FlowContext, type LotBase } from './graph-flow.js';
+import { isAutonomous, mayResearch, type Project } from './config.js';
+import { GraphFlow, plainText, type FlowContext, type LotBase, type RoleCall } from './graph-flow.js';
 import {
   buildPrepareGraph, prepareThreadStarted, runPrepare,
   type PrepareBrief, type PrepareOutcome, type PreparePorts, type RoleResult,
@@ -13,9 +13,11 @@ import {
 import { GitHubTransportError, type Issue } from './github.js';
 import { unattendedGate, type GateDecision } from './guards.js';
 import { planLot, previewBody, singleLot, type IssueTexts } from './lot.js';
+import type { ResearchOutput, TriageOutput } from './outputs.js';
+import { dayOf, findingsOf, hasFindings, maxLookups, unusableFindings, unusableQuestions, type Findings } from './research.js';
 import type { Attempt, Effect, Lot, LotStatus, LotStory, Run } from './state.js';
 
-type ReadRole = 'triage' | 'planner' | 'proportionality';
+type ReadRole = 'triage' | 'research' | 'planner' | 'proportionality';
 
 export const prepareProfile = 'prepare';
 const day = 24 * 60 * 60_000;
@@ -59,6 +61,14 @@ export class PrepareFlow extends GraphFlow {
     const id = this.instruction(run);
     const first = this.requireRun(id);
     return this.ctx.state.listRunsForIssue(run.repoId, first.issueNumber).filter((item) => item.profile === prepareProfile && this.instruction(item) === id).at(-1)!.brief;
+  }
+
+  /** What was looked up on the web for the request of a run, over all its preparations. */
+  findings(run: Run): Findings {
+    const id = this.instruction(run);
+    return findingsOf(this.ctx.state.listRuns().filter((item) => item.repoId === run.repoId && item.profile === prepareProfile && this.instruction(item) === id)
+      .sort((a, b) => a.createdAt - b.createdAt).flatMap(({ runId }) => this.ctx.state.listArtifacts(runId)).filter(({ schema }) => schema === 'research@1')
+      .map(({ content, createdAt }) => ({ content: content as ResearchOutput, readOn: dayOf(createdAt) })));
   }
 
   /** Every version of the lots of a request, by lot name, oldest first. */
@@ -112,6 +122,7 @@ export class PrepareFlow extends GraphFlow {
 
   private async brief(project: Project, run: Run, material: ReadMaterial): Promise<PrepareBrief> {
     const steering = this.steering(project, run.issueNumber)!;
+    const lookedUp = this.findings(run);
     const { stories, refs } = material.contract;
     const listed = stories.source === 'issues' ? await this.ctx.gh.listIssuesByLabel(project, stories.label) : [];
     const taken = new Set(this.ctx.state.lotsHoldingIssues(project.id).filter((lot) => lot.steeringIssue !== run.issueNumber)
@@ -121,13 +132,24 @@ export class PrepareFlow extends GraphFlow {
     return {
       runId: run.runId, lot: steering.lot, steering: { number: run.issueNumber, title: run.brief.title, body: run.brief.body },
       answers: this.answers(run), stories, refs, issues, budgets: project.budgets,
-      ...(run.feedback ? { stopped: run.feedback } : {}),
+      ...(run.feedback ? { stopped: run.feedback } : {}), ...(hasFindings(lookedUp) ? { lookedUp } : {}),
+      ...(mayResearch(this.ctx.cfg, project) ? { lookUp: { questions: maxLookups } } : {}),
     };
   }
 
+  /** A search that failed holds nothing up: the questions stay open, for this preparation and for the stories that follow. */
+  private unanswered(run: Run, thread: Attempt, questions: string[]): void {
+    const { state } = this.ctx;
+    const answers = questions.map((question) => ({ question, facts: [], missing: 'The search gave no usable answer.' }));
+    state.tx(() => {
+      state.addArtifact({ runId: run.runId, stepId: 'research', role: 'controller', roleVersion: run.promptVersion!, schema: 'research@1', createdAt: this.ctx.now(), content: { answers } });
+      this.ctx.event('decision.recorded', run, { stepId: 'research', sourceKey: 'unanswered:' + thread.attemptId, data: { decision: 'not-looked-up', reason: questions.join(' / ') } });
+    });
+  }
+
   private ports(project: Project, run: Run, thread: Attempt, material: ReadMaterial): PreparePorts {
-    const call = async <T>(name: ReadRole, key: string, input: Record<string, unknown>, ...from: string[]): Promise<RoleResult<T>> => {
-      const result = await this.roleTurn(project, run, thread, material, { name, key: key.replace(':', '-'), input, inputs: [
+    const call = async <T>(name: ReadRole, key: string, input: Record<string, unknown>, from: string[] = [], refuse?: RoleCall['refuse']): Promise<RoleResult<T>> => {
+      const result = await this.roleTurn(project, run, thread, material, { name, key: key.replace(':', '-'), input, ...(refuse ? { refuse } : {}), inputs: [
         { type: 'steering', ref: '#' + run.issueNumber }, { type: 'base', ref: String(run.baseSha) }, { type: 'contract', ref: project.policySha },
         ...this.answers(run).map((item) => ({ type: 'answer', ref: item.questionId })),
         ...this.given(run.runId, ...from), ...(run.requestedBy ? this.given(run.requestedBy.runId, 'intake', 'spec') : []),
@@ -136,9 +158,19 @@ export class PrepareFlow extends GraphFlow {
       return result.kind === 'done' ? { kind: 'output', value: result.content as T } : result;
     };
     return {
-      triage: (key, input) => call('triage', key, input),
-      planner: (key, input) => call('planner', key, input, 'triage', ...(input.feedback ? ['proportionality'] : [])),
-      proportionality: (key, input) => call('proportionality', key, input, 'planner'),
+      triage: (key, input) => call('triage', key, input, [], (content) => unusableQuestions((content as TriageOutput).research, mayResearch(this.ctx.cfg, project),
+        [project.owner, ...this.ctx.cfg.research?.privateWords ?? []])),
+      research: async (key, questions) => {
+        const today = dayOf(this.ctx.now());
+        const result = await this.roleTurn(project, run, thread, { contract: { models: {} }, projectRoles: {} }, {
+          name: 'research', key, input: { today, questions }, inputs: this.given(run.runId, 'triage'),
+          refuse: (content, searched) => unusableFindings(questions, content as ResearchOutput, searched?.pages ?? [], today),
+        });
+        if (result.kind !== 'done') this.unanswered(run, thread, questions);
+        return this.findings(run);
+      },
+      planner: (key, input) => call('planner', key, input, ['triage', ...(input.lookedUp ? ['research'] : []), ...(input.feedback ? ['proportionality'] : [])]),
+      proportionality: (key, input) => call('proportionality', key, input, ['planner']),
       pathExists: (path) => this.ctx.work.pathExists(run.runId, run.baseSha!, path),
     };
   }

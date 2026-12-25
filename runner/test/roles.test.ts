@@ -113,16 +113,16 @@ test('any issue steers its own lot, except beside POC issues where only the name
 
 test('built-in roles load with their persona and a project role only adds guidance', () => {
   const roles = loadRoles()
-  assert.deepEqual([...roles.keys()], ['dev', 'intake', 'look', 'planner', 'proportionality', 'qa', 'report', 'spec', 'triage', 'user', 'visit'])
+  assert.deepEqual([...roles.keys()], ['dev', 'intake', 'look', 'planner', 'proportionality', 'qa', 'report', 'research', 'spec', 'triage', 'user', 'visit'])
   assert.equal(roles.get('triage')!.header.persona, 'Monique')
   assert.equal(roles.get('planner')!.header.access, 'read')
 
   const plain = resolveRole(roles, 'planner')
-  assert.equal(plain.version, 'planner@1.4.0')
+  assert.equal(plain.version, 'planner@1.5.0')
   const extended = resolveRole(roles, 'planner', {
     text: '---\nname: planner\nversion: 1.1.0\n---\nKeep every story under one CLI command.\n', policySha: 'b'.repeat(40),
   })
-  assert.equal(extended.version, 'planner@1.4.0+project@1.1.0')
+  assert.equal(extended.version, 'planner@1.5.0+project@1.1.0')
   assert.equal(extended.header.access, 'read')
   assert.throws(() => resolveRole(roles, 'planner', {
     text: '---\nname: planner\nversion: 1.1.0\naccess: write\n---\nWrite.\n', policySha: 'b'.repeat(40),
@@ -132,11 +132,21 @@ test('built-in roles load with their persona and a project role only adds guidan
 
   const prompt = buildPrompt(extended, { request: { title: 'Stats' } })
   assert.match(prompt, /read-only/)
-  assert.match(prompt, /cannot do: reach the Internet/)
+  assert.match(prompt, /cannot do: reach the Internet or search the web/)
+  assert.doesNotMatch(prompt, /`lookedUp`.*colleague found/)
   assert.match(prompt, /Project guidance \(planner 1\.1\.0\)/)
   const brief = JSON.parse(prompt.split('\n').at(-1)!)
-  assert.deepEqual(brief, { role: 'planner', roleVersion: 'planner@1.4.0+project@1.1.0', request: { title: 'Stats' } })
+  assert.deepEqual(brief, { role: 'planner', roleVersion: 'planner@1.5.0+project@1.1.0', request: { title: 'Stats' } })
+  assert.match(buildPrompt(extended, { lookedUp: { facts: [] } }, { research: true }), /cannot do: reach the Internet, so.*all there will be.*what a colleague found on the web/s)
   assert.throws(() => parseRole('no header', 'x'), /YAML header/)
+})
+
+test('who searches the web is told nothing of the team, and may write nothing', () => {
+  const research = resolveRole(loadRoles(), 'research')
+  assert.deepEqual([research.header.persona, research.header.access, research.header.search], ['Colette', 'read', true])
+  assert.doesNotMatch(buildPrompt(research, { questions: ['How long is a loan?'] }), /cannot do/)
+  const writer = '---\nname: research\nversion: 1.0.0\npersona: Colette\nsummary: s\naccess: write\nsearch: true\noutput: research@1\nmodel:\n  default: { provider: codex }\nbudget: { timeoutMs: 60000 }\n---\nx\n'
+  assert.throws(() => parseRole(writer, 'x'), /writes nothing/)
 })
 
 test('routes come from rules: role default, project override, escalation, operator defaults and allowlist', () => {

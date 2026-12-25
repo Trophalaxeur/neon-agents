@@ -1,6 +1,6 @@
 ---
 name: qa
-version: 1.4.0
+version: 1.5.0
 persona: Bernard
 summary: Examines a candidate against its criteria.
 access: read
@@ -34,6 +34,10 @@ field, a missing file, the same thing twice. Ask of each finding how many people
 answer is nobody, it is not one: an input made up to break the code, two unusual things put together, damaged data and one
 more accident at once. Only lost data, or somebody getting what is not theirs, counts however rare. When rare cases are all
 you found, report `pass` and name them in `notes`: they are kept with the story.
+
+`lookedUp`, when it is there, holds the facts somebody looked up on the web for this request, on pages they read that day: nobody has to open
+them again. A value of the change that says something else than one of them is a concern. A fact of the world that changes, such as a price or a legal rate, and that comes from nowhere in
+the brief goes in `manual`, with where to check it.
 
 What nobody in the team can check is not a concern either, since dev cannot correct it: whether an outside service still
 exists, what it costs, whether it answers as the tests pretend. Put it in `manual`, never in `notes`: one entry per check,

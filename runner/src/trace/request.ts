@@ -15,7 +15,7 @@ figure img { width: 100%; border: 1px solid var(--line); border-radius: 6px; } f
 export function renderRequestHtml(record: RequestRecord, told: ReportOutput | undefined, options: { backHref: string; runsHref: string; picturesHref: string }): string {
   const language = told?.language ?? 'en';
   const words = labels[language];
-  const { online, project, facts, figures, pictures } = record;
+  const { online, project, facts, figures, pictures, sources } = record;
   const cited = ({ text, facts: ids }: ReportOutput['story'][number]) => e(text) + ids.map((id) => '<sup><a href="#' + e(id) + '">' + e(id) + '</a></sup>').join('');
   const section = (title: string, content: string) => '<section><h2>' + e(title) + '</h2>' + content + '</section>';
   const sections = told ? (['choices', 'failures', 'interventions', 'left'] as const).map((name) => told[name].length
@@ -29,6 +29,8 @@ export function renderRequestHtml(record: RequestRecord, told: ReportOutput | un
     + '<main>' + (told ? told.story.map((entry) => '<p>' + cited(entry) + '</p>').join('') : '<p>' + e(untold) + '</p>') + sections + '</main>'
     + (pictures.length ? section(words.pictures, '<div class="pictures">' + pictures.map(({ file, story, visit, about }) => '<figure><img loading="lazy" src="' + e(options.picturesHref + file) + '" alt="' + e(about)
       + '"><figcaption>' + e(story + ' · ' + visit + ' · ' + about) + '</figcaption></figure>').join('') + '</div>') : '')
+    + (sources.length ? section(words.sources, '<ul>' + sources.map(({ text, quote, source, readOn }) => '<li>' + e(text) + ' <a href="' + e(source) + '" rel="noreferrer">' + e(new URL(source).hostname) + '</a>, ' + e(words.readOn + ' ' + readOn)
+      + '<br><q class="muted">' + e(quote) + '</q></li>').join('') + '</ul>') : '')
     + section(words.figures, '<div class="metrics">' + figureLines(figures, language).map(([name, value]) => '<div class="metric"><span class="muted">' + e(name) + '</span><b>' + e(value) + '</b></div>').join('') + '</div>')
     // Code writes the facts, in English whatever the language of the story.
     + section(words.facts, '<table lang="en"><thead><tr><th></th><th>At</th><th>Who</th><th>What</th><th></th></tr></thead><tbody>' + facts.map(({ id, at, who, text, runId }) => '<tr id="' + e(id) + '"><td>' + e(id)

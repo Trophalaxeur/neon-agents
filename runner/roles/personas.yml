@@ -22,6 +22,9 @@ personas:
   Ginette:
     post: Regular customer, stands in for the user
     skills: [user, visit, look]
+  Colette:
+    post: Documentation, looks things up
+    skills: [research]
   Marcel:
     post: Caretaker (controller and guards, code only, never a model)
     skills: []

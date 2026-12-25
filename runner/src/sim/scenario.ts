@@ -165,6 +165,8 @@ const simProjectSchema = z.strictObject({
   contract: z.strictObject({
     humanStops: z.array(z.string()).optional(), calibration: z.number().optional(), app: appSchema.optional(), packages: z.literal('npm').optional(), writePaths: z.array(z.string()).optional(),
   }).optional(),
+  /** Requests of the project may have facts looked up on the web. */
+  research: z.boolean().default(false),
   /** Operator bound on what the project's stories may write. */
   writePaths: z.array(z.string()).default(['src/', 'test/', 'docs/']),
 });
@@ -181,6 +183,8 @@ export const scenarioSchema = z.strictObject({
   frontDesk: z.strictObject({ projectsPer24h: z.number().optional() }).optional(),
   /** Outside data the operator offers to projects. */
   sources: z.array(z.string().min(1)).default([]),
+  /** Neon searches the web, and these words never leave the house. */
+  research: z.strictObject({ privateWords: z.array(z.string()).default([]) }).optional(),
   /** Gives Neon a test environment, and says what comes of each deployment; the last one stands for those after it. */
   testEnvironment: z.array(z.enum(appOutcomes)).min(1).optional(),
   steps: z.array(stepSchema).min(1),
@@ -237,7 +241,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   const now = () => time;
   const accountDir = join(root, 'github');
   const account = new SimulatedAccount(accountDir, now);
-  const declared = scenario.projects ?? (scenario.frontDesk ? [] : [{ key: 'shelf', seed: scenario.seed, issueNumbers: scenario.issueNumbers, steeringIssues: [], writePaths: ['docs/'], autonomy: 'supervised' as const }]);
+  const declared = scenario.projects ?? (scenario.frontDesk ? [] : [{ key: 'shelf', seed: scenario.seed, issueNumbers: scenario.issueNumbers, steeringIssues: [], writePaths: ['docs/'], autonomy: 'supervised' as const, research: false }]);
   const projects: SimProject[] = declared.map((item, index) => {
     const repo = { owner: 'neon-sim', name: item.key, id: 4242 + index };
     const dir = join(accountDir, item.key);
@@ -263,10 +267,11 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     workspacePath: join(root, 'workspace'), workerSocket: join(root, 'worker.sock'), pollMs,
     ...(scenario.testEnvironment ? { apps: { socket: join(root, 'apps.sock'), spoolPath: join(root, 'apps'), domain: 'apps.example.test' } } : {}),
     ...(scenario.frontDesk ? { frontDesk: { ...primary.repo, actorIds: [maintainerId], ...scenario.frontDesk } } : {}),
+    ...(scenario.research ? { research: scenario.research } : {}),
     sources: scenario.sources.map((name) => ({ name, description: 'Synthetic data named ' + name + '.' })),
     projects: declared.map((item) => ({
       ...byKey(item.key).repo, baseRef: 'main', policySha: byKey(item.key).baseSha, issueNumbers: item.issueNumbers,
-      steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, writePaths: item.writePaths, autonomy: item.autonomy, ...(item.budgets ? { budgets: item.budgets } : {}),
+      steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, writePaths: item.writePaths, autonomy: item.autonomy, research: item.research, ...(item.budgets ? { budgets: item.budgets } : {}),
     })),
   });
   mkdirSync(config.spoolPath, { mode: 0o750 });

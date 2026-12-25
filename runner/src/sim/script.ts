@@ -2,6 +2,7 @@
 // A `neon-sim: <directive>` line in the synthetic issue body selects the behaviour. The in-process
 // worker and the scripted Codex App Server in the worker image share this function, so a scenario
 // behaves the same in `npm test` and on the VM.
+import type { Searched } from '../research.js';
 
 export interface ScriptedTurn {
   outcome: 'candidate' | 'install' | 'needs_input' | 'blocked';
@@ -209,6 +210,10 @@ interface RoleBrief {
   unclear?: unknown;
   /** What the journal holds, for the `report` role. */
   facts?: { id?: unknown; kind?: unknown; who?: unknown; text?: unknown }[];
+  /** Set when the web may be searched, what earlier searches found, and the questions of this one. */
+  lookUp?: unknown;
+  lookedUp?: { facts?: { id?: unknown; text?: unknown }[] };
+  questions?: unknown[];
   /** Why the first answer of this step was refused. */
   previousAnswerRefused?: unknown;
 }
@@ -268,6 +273,8 @@ function plan(brief: RoleBrief, script: Set<string>): ScriptedStory[] {
   const [document] = brief.refs?.spec ?? [];
   // A project Neon created has its own specification, and none of the files of the Shelf.
   if (typeof document === 'string' && document !== 'docs/spec.md') for (const item of stories) item.refs = [document];
+  const [found] = brief.lookedUp?.facts ?? [];
+  if (found) stories[0]!.criteria.push('A loan lasts what ' + String(found.id) + ' says: ' + String(found.text));
   if (script.has('bad-ref')) stories[1]!.refs = ['docs/missing.md'];
   if (script.has('cycle')) stories[0]!.deps = ['US3'];
   if (script.has('overbuilt') && !brief.feedback) {
@@ -352,6 +359,35 @@ function userTurn(brief: RoleBrief): Record<string, unknown> {
   return says((script.has('insist') ? options.find((option) => option !== 'keep') : undefined) ?? 'keep');
 }
 
+const bookQuestion = 'How many days may a book be borrowed from the library of Fictionville?';
+const sourcePage = 'https://library.example.org/loans';
+
+/**
+ * What the scripted front desk wants looked up: `look-up` asks one question, `private` puts a telephone number in it at first,
+ * and `unopened` and `unfound` are passed on to the search in the question itself.
+ */
+function lookUps(brief: RoleBrief, script: Set<string>): string[] {
+  if (script.has('private') && brief.previousAnswerRefused === undefined) return ['Who answers at 01 23 45 67 89?'];
+  const how = ['unopened', 'unfound', 'speechless'].find((word) => script.has(word));
+  return how ? [bookQuestion + ' [' + how + ']'] : script.has('look-up') || script.has('private') ? [bookQuestion] : [];
+}
+
+/** The scripted search: `unopened` first cites a page nobody opened, `unfound` finds nothing, `speechless` never answers what was asked. */
+function researchTurn(brief: RoleBrief): Record<string, unknown> {
+  const answers = (brief.questions ?? []).map(String).map((question) => {
+    if (question.includes('[speechless]')) return { question: 'Something else?', facts: [], missing: 'Nothing.' };
+    if (question.includes('[unfound]')) return { question, facts: [], missing: 'The library has no page about it.' };
+    const url = question.includes('[unopened]') && brief.previousAnswerRefused === undefined ? 'https://elsewhere.example.org/' : sourcePage;
+    return { question, facts: [{ text: 'A book may be borrowed for 21 days.', url, quote: 'Loans last 21 days', published: '2026-01' }], missing: '' };
+  });
+  return { answers };
+}
+
+/** What the scripted search looked for and opened. */
+export function scriptedSearch(prompt: string): Searched {
+  return { queries: ((brief(prompt) as RoleBrief).questions ?? []).map(String), pages: [sourcePage] };
+}
+
 /** Structured output of a scripted read-only role, or undefined when the brief names no such role. */
 export function scriptedRole(prompt: string): Record<string, unknown> | undefined {
   const value = brief(prompt) as RoleBrief;
@@ -363,8 +399,10 @@ export function scriptedRole(prompt: string): Record<string, unknown> | undefine
         return { route: 'needs_input', reason: 'The request leaves the scope open.', refs: [], question: 'Should the statistics cover the current year only?' };
       }
       const route = script.has('fix') ? 'fix' : script.has('story') ? 'story' : 'prepare-backlog';
-      return { route, reason: 'Scripted triage.', refs: ['docs/spec.md'], question: '' };
+      return { route, reason: 'Scripted triage.', refs: ['docs/spec.md'], question: '', research: value.lookUp ? lookUps(value, script) : [] };
     }
+    case 'research':
+      return researchTurn(value);
     case 'planner':
       if (script.has('planner-blocked')) return { outcome: 'blocked', message: 'The scripted planner cannot plan.', stories: [], justification: '' };
       return { outcome: 'plan', message: partOf(value) && (!partOf(value)!.quoted || partOf(value)!.endless) ? 'Show the statistics with shelf stats.' : '', stories: plan(value, script), justification: 'One story per statistic, then the command.' };

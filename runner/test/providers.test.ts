@@ -11,7 +11,8 @@ const codex = `#!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
 if (process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.GITHUB_TOKEN) process.exit(13);
-if (!process.argv.includes('web_search="disabled"')) process.exit(19);
+const searches = fs.readFileSync('codex-case', 'utf8') === 'read-search';
+if (!process.argv.includes('web_search="' + (searches ? 'live' : 'disabled') + '"') || process.argv.includes('shell_tool') !== searches) process.exit(19);
 const profiles = process.argv.filter(argument => argument.startsWith('permissions.'));
 if (profiles.length !== 2 || !profiles.every(profile => /\\/auth\\.json"="deny"/.test(profile) && profile.includes('network={enabled=false}'))) process.exit(20);
 const write = event => process.stdout.write(JSON.stringify(event) + '\\n');
@@ -63,6 +64,13 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       complete('failed', { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } } });
     } else if (scenario === 'read') {
       notice('item/completed', { item: { type: 'agentMessage', text: '{"route":"fix","reason":"One bug.","refs":["src/a.ts"],"question":""}' } });
+      complete('completed', null);
+    } else if (scenario === 'read-search') {
+      const search = item => notice('item/completed', { item: { type: 'webSearch', ...item } });
+      search({ query: 'loans', action: { type: 'search', query: 'loans', queries: ['loans', 'library loans'] }, results: [{ url: 'https://listed.example.org/' }] });
+      search({ query: '', action: { type: 'openPage', url: 'https://asked.example.org/' }, results: [{ url: 'https://opened.example.org/loans', title: 'Loans' }, { title: 'No address' }] });
+      search({ query: '', action: { type: 'other' } });
+      notice('item/completed', { item: { type: 'agentMessage', text: '{"route":"fix"}' } });
       complete('completed', null);
     } else if (scenario === 'read-invalid') {
       notice('item/completed', { item: { type: 'agentMessage', text: '["not an object"]' } });
@@ -181,6 +189,14 @@ test('a read-only role runs Codex in the read-only sandbox and returns its struc
   const invalid = await runProvider({ provider: 'codex', cwd: await fixture(t, 'read-invalid'), prompt: 'Triage.', output: 'triage@1' });
   assert.equal(invalid.outcome, 'retry');
   assert.equal(invalid.output, undefined);
+});
+
+test('an agent that searches the web has no other tool, and only the pages it opened count as read', async t => {
+  const cwd = await fixture(t, 'read-search');
+  const result = await runProvider({ provider: 'codex', cwd, prompt: 'Look it up.', output: 'triage@1', search: 'live' });
+  assert.deepEqual([result.outcome, result.searched], ['output', { queries: ['loans', 'library loans'], pages: ['https://opened.example.org/loans'] }]);
+  providerResultSchema.parse(result);
+  assert.equal((await runProvider({ provider: 'claude', cwd, prompt: 'Look it up.', output: 'triage@1', search: 'live' })).outcome, 'blocked');
 });
 
 for (const [scenario, outcome] of [['quota', 'quota'], ['foreign-quota', 'retry']] as const) {

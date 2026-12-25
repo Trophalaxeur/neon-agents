@@ -8,11 +8,12 @@ import type { PlayContext, Suite } from './bench.js';
 import { lookSuite } from './look-cases.js';
 import { qaSuite } from './qa-cases.js';
 import { loadRoles, resolveRole } from './roles.js';
+import { researchSuite, triageSuite } from './research-cases.js';
 import { userSuite } from './user-cases.js';
 import { workerConfigSchema } from './worker/protocol.js';
 import { WorkerRunner } from './worker/runner.js';
 
-const usage = 'neon eval <user|look|qa> --config <worker config> [--case <id>[,<id>]] [--repeat <n>] [--parallel <1-4>] [--model <name>]';
+const usage = 'neon eval <user|look|qa|triage|research> --config <worker config> [--case <id>[,<id>]] [--repeat <n>] [--parallel <1-4>] [--model <name>]';
 
 export const casesOf = (suite: { file: string }) => fileURLToPath(new URL('../../evals/' + suite.file, import.meta.url));
 
@@ -82,5 +83,7 @@ export async function evalCommand(argv: string[], signal: AbortSignal): Promise<
   if (suite === 'user') return run(userSuite, options, signal);
   if (suite === 'look') return run(lookSuite, options, signal);
   if (suite === 'qa') return run(qaSuite, options, signal);
+  if (suite === 'triage') return run(triageSuite, options, signal);
+  if (suite === 'research') return run(researchSuite, options, signal);
   throw new Error(usage);
 }

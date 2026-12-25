@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { appSchema, commandLine, sourceName } from './look.js';
+import { searchModes } from './research.js';
 
 const path = z.string().refine(isAbsolute, 'Expected an absolute path');
 const positiveId = z.number().int().positive().safe();
@@ -60,6 +61,8 @@ export const projectSchema = z.strictObject({
   profiles: z.array(profileName).min(1).default(['prepare-backlog', 'fix', 'story']),
   /** `autonomous`: Neon approves, answers, merges and promotes by itself, and leaves the critical decisions to the maintainer. */
   autonomy: z.enum(['supervised', 'autonomous']).default('supervised'),
+  /** Requests may have facts looked up on the web, when this Neon searches it (`research`). The questions leave the house. */
+  research: z.boolean().default(false),
   /** Operator bound on what Neon may write in this repository, intersected with the repository contract. */
   writePaths: z.array(repoPath).min(1).max(32).default(['docs/']),
   budgets: budgetsSchema.default(budgetsSchema.parse({})),
@@ -120,6 +123,12 @@ const configSchema = z.strictObject({
   /** Data from outside the repositories that projects may read, at `/sources/<name>`; the services know where each one is. */
   sources: z.array(z.strictObject({ name: sourceName, description: z.string().min(1).max(500) })).max(10)
     .refine((sources) => new Set(sources.map(({ name }) => name)).size === sources.length, 'Source names must be unique').default([]),
+  /** Looking facts up on the web, for the projects that allow it and those Neon creates. */
+  research: z.strictObject({
+    mode: z.enum(searchModes).default('live'),
+    /** Names and words no question may take out of the house, whatever their case and accents. */
+    privateWords: z.array(z.string().trim().min(2).max(100)).max(100).default([]),
+  }).optional(),
   /** Where the dashboard is served, for the links of the reports. */
   dashboardUrl: z.url({ protocol: /^https$/ }).optional(),
   // Uptime Kuma push monitor (the URL holds its token) and msmtp heads-up mails.
@@ -212,6 +221,11 @@ export function usesLots(project: Project): boolean {
 export function steeringLot(project: Project, issueNumber: number): Project['steeringIssues'][number] | undefined {
   const named = project.steeringIssues.find((item) => item.number === issueNumber);
   return named ?? (project.issueNumbers.length === 0 ? { number: issueNumber, lot: defaultLot(issueNumber) } : undefined);
+}
+
+/** Whether a request of a project may have facts looked up on the web. */
+export function mayResearch(cfg: ControlConfig, project: Project): boolean {
+  return cfg.research !== undefined && project.research;
 }
 
 export function isAutonomous(project: Project | undefined): boolean {

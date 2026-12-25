@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { maxPageUrl, maxQuery, maxSearches, type Searched, type SearchMode } from '../research.js';
 import {
   closeProvider, count, decodeObject, failureResult, identifier, jsonEvents, label, launch, object,
   ProtocolFailure, schemaFor, structuredResult, timestampMs,
@@ -25,17 +26,19 @@ function profileArgs(home: string): string[] {
   });
 }
 
-function codexArgs(cwd: string, permissions: string): string[] {
+function codexArgs(cwd: string, permissions: string, search?: SearchMode): string[] {
   return [
     'app-server', '--listen', 'stdio://',
     ...profileArgs(process.env.CODEX_HOME ?? join(homedir(), '.codex')), '-c', `default_permissions="${permissions}"`,
     '-c', 'model_provider="openai"', '-c', 'mcp_servers={}',
     // The search runs at the provider, outside the sandbox: on by default, it sends words of the request to search engines.
-    '-c', 'web_search="disabled"',
+    '-c', `web_search="${search ?? 'disabled'}"`,
     '-c', `projects.${JSON.stringify(cwd)}.trust_level="untrusted"`,
     '--disable', 'apps', '--disable', 'hooks', '--disable', 'plugins',
     '--disable', 'multi_agent', '--disable', 'multi_agent_v2',
     '--disable', 'skill_mcp_dependency_install', '--disable', 'skill_search',
+    // Who reads pages of the web runs nothing.
+    ...(search ? ['--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'view_image'] : []),
   ];
 }
 
@@ -139,8 +142,18 @@ function tokenUsage(params: JsonObject, usage: ProviderUsage): void {
   usage.totalTokens = count(total.totalTokens);
 }
 
+/** A search names its words; the pages it opened are the ones that came back, not the one that was asked for. */
+function noteSearch(item: JsonObject, { queries, pages }: Searched): void {
+  const action = object(item.action);
+  const texts = (value: unknown) => Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : typeof value === 'string' ? [value] : [];
+  if (action?.type === 'search') queries.push(...[...new Set([...texts(action.query), ...texts(action.queries)])].map((query) => query.slice(0, maxQuery)));
+  else if (Array.isArray(item.results)) pages.push(...item.results.flatMap((result) => texts(object(result)?.url)).filter((url) => url.length <= maxPageUrl));
+  queries.splice(maxSearches);
+  pages.splice(maxSearches);
+}
+
 async function codexTurn(client: AppServer, threadId: string, request: ProviderRequest, permissions: string,
-  usage: ProviderUsage, opening: { quota?: QuotaWindow }): Promise<ProviderResult> {
+  usage: ProviderUsage, opening: { quota?: QuotaWindow }, searched: Searched): Promise<ProviderResult> {
   const pending: JsonObject[] = [];
   // Read as the turn begins and never waited for: an account that does not answer must not hold the turn.
   const asked = await client.ask('account/rateLimits/read', {});
@@ -188,6 +201,7 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
       nonRetryingError = params.willRetry === false ? object(params.error)?.codexErrorInfo : undefined;
     } else if (event.method === 'item/completed') {
       const item = object(params.item);
+      if (item?.type === 'webSearch') noteSearch(item, searched);
       if (item?.type === 'agentMessage' && (item.phase == null || item.phase === 'final_answer') && typeof item.text === 'string') {
         finalText = item.text;
       }
@@ -213,11 +227,12 @@ async function quotaWindows(client: AppServer): Promise<QuotaWindow[]> {
 export async function runCodex(request: ProviderRequest): Promise<ProviderResult> {
   const profile = profiles[request.output === undefined ? 'write' : 'read'];
   const permissions = profile.id;
-  const process = launch('codex', codexArgs(request.cwd, permissions), request.cwd, request.timeoutMs);
+  const process = launch('codex', codexArgs(request.cwd, permissions, request.search), request.cwd, request.timeoutMs);
   const client = new AppServer(process);
   let sessionId: string | undefined;
   let result: ProviderResult;
   const usage: ProviderUsage = {};
+  const searched: Searched = { queries: [], pages: [] };
   try {
     // Codex 0.179.0 takes a permission profile from experimental clients only.
     await client.request('initialize', { clientInfo: { name: 'neon-minimal', title: 'Neon minimal', version: '0.1.0' }, capabilities: { experimentalApi: true } });
@@ -246,7 +261,7 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
     usage.model = label(request.model ?? reply.model);
     usage.effort = label(request.effort ?? reply.reasoningEffort);
     const opening: { quota?: QuotaWindow } = {};
-    result = await codexTurn(client, sessionId, request, permissions, usage, opening);
+    result = await codexTurn(client, sessionId, request, permissions, usage, opening, searched);
     const windows = await quotaWindows(client);
     const closing = longest(windows);
     if (closing) usage.quota = { ...closing, ...(opening.quota ? { usedBefore: opening.quota.usedPercent } : {}) };
@@ -267,5 +282,5 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
     return { outcome: 'interrupted', message: 'Codex CLI exited unexpectedly.', ...(sessionId ? { sessionId } : {}) };
   }
   const reported = Object.fromEntries(Object.entries(usage).filter(([, value]) => value !== undefined));
-  return { ...result, ...(sessionId ? { sessionId } : {}), ...(Object.keys(reported).length ? { usage: reported } : {}) };
+  return { ...result, ...(sessionId ? { sessionId } : {}), ...(Object.keys(reported).length ? { usage: reported } : {}), ...(request.search ? { searched } : {}) };
 }

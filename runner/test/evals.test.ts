@@ -5,6 +5,8 @@ import { casesOf } from '../src/evals.js';
 import { lookSuite } from '../src/look-cases.js';
 import { judge as judgeReview, qaSuite } from '../src/qa-cases.js';
 import type { UserOutput } from '../src/outputs.js';
+import { judgeFacts, judgeQuestions, parseResearchCases, researchSuite, triageSuite } from '../src/research-cases.js';
+import { unusableQuestions } from '../src/research.js';
 import { caseBrief, judge, parseCases, userSuite } from '../src/user-cases.js';
 
 const cases = parseCases(readFileSync(casesOf(userSuite), 'utf8'));
@@ -93,4 +95,30 @@ test('a review passes for its verdict, the fault it names and what it leaves to 
   assert.equal(judgeReview(review('raw-html'), { verdict: 'concerns', notes: 'The title is wrong.', manual: [] }).note, 'names another fault');
   assert.deepEqual(judgeReview(review('raw-html'), { verdict: 'concerns', notes: 'HTML in bold runs.', manual: [] }), { passed: true });
   assert.equal(judgeReview(review('outside-service'), { verdict: 'pass', notes: '', manual: [] }).note, 'leaves nothing to check by hand');
+});
+
+test('a front desk case passes when it has what is needed looked up, and nothing else', () => {
+  const triages = triageSuite.parse(readFileSync(casesOf(triageSuite), 'utf8'));
+  assert.deepEqual(triages.filter(({ asks }) => asks.length).map(({ id }) => id), ['legal-rates', 'two-facts', 'family']);
+  const item = (id: string) => triages.find((found) => found.id === id)!;
+  const asks = (...research: string[]) => ({ route: 'prepare-backlog' as const, reason: 'R.', refs: [], question: '', research });
+  assert.deepEqual(judgeQuestions(item('two-facts'), asks('Until when is Node.js 24 supported?', 'Until when is PostgreSQL 17 supported?')), { passed: true });
+  assert.equal(judgeQuestions(item('two-facts'), asks('Until when is Node.js 24 supported?')).note, 'does not ask about postgres');
+  assert.equal(judgeQuestions(item('legal-rates'), asks('Taux de TVA ?', 'Prix du pain ?', 'Prix du lait ?')).note, '3 questions for 1');
+  assert.equal(judgeQuestions(item('game'), asks('What are the rules?')).passed, false);
+  const { request, privateWords } = item('family');
+  assert.match(unusableQuestions([request.body.slice(0, 380)], true, privateWords)!, /postal address/);
+});
+
+test('a search passes when it gives the known value from the right site, or says that nobody knows', () => {
+  const [item] = parseResearchCases(JSON.stringify({ cases: [{ id: 'one', title: 'One', questions: [{ text: 'How much?', says: '20 ?%', from: 'gouv' }, { text: 'Where?' }] }] }));
+  const answers = (text: string, url: string, found = 0) => ({ answers: [
+    { question: 'How much?', facts: [{ text, url, quote: 'q', published: '' }], missing: '' },
+    { question: 'Where?', facts: Array.from({ length: found }, () => ({ text: 'Here.', url, quote: 'q', published: '' })), missing: 'Nobody says.' },
+  ] });
+  assert.deepEqual(judgeFacts(item!, answers('It is 20 %.', 'https://www.economie.gouv.fr/tva')), { passed: true });
+  assert.equal(judgeFacts(item!, answers('It is 19 %.', 'https://www.economie.gouv.fr/tva')).note, 'wrong or missing: How much?');
+  assert.equal(judgeFacts(item!, answers('It is 20 %.', 'https://blog.example.org/')).note, 'not from gouv: How much?');
+  assert.equal(judgeFacts(item!, answers('It is 20 %.', 'https://www.economie.gouv.fr/tva', 1)).note, 'makes up an answer to: Where?');
+  assert.ok(researchSuite.parse(readFileSync(casesOf(researchSuite), 'utf8')).length >= 4);
 });

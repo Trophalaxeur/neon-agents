@@ -47,6 +47,9 @@ test('the projects Neon created come after those the operator declares, whose se
   assert.equal(state.getCursor(43)?.activatedAt, at + 1);
   const names = (cfg: ControlConfig) => repositoriesOf(cfg, state).map(({ name, autonomy }) => name + ' ' + autonomy);
   assert.deepEqual(names(config({ projects: [declared], frontDesk })), ['requests supervised', 'shelf supervised', 'medieval-tic-tac-toe autonomous']);
+  const searching = (cfg: ControlConfig) => repositoriesOf(cfg, state).filter(({ research }) => research).map(({ name }) => name);
+  assert.deepEqual(searching(config({ projects: [declared], frontDesk })), []);
+  assert.deepEqual(searching(config({ projects: [declared], frontDesk, research: {} })), ['requests', 'medieval-tic-tac-toe'], 'a declared project says so itself');
   assert.deepEqual(projectsOf(config({ projects: [{ ...declared, id: 43 }] }), state).map(({ name }) => name), ['shelf']);
   assert.throws(() => state.addProject(created, 'run-1', at + 2), /UNIQUE/);
 });

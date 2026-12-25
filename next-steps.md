@@ -2,6 +2,32 @@
 
 Newest first. Each entry says why it was left out and when it is needed.
 
+## A cap on the share of the quota Neon may take
+
+Neon and the maintainer share one weekly quota. Neon stops when it is used up, never before: a night of work can leave nothing for the
+rest of the week. Wanted: a setting such as 70 %, past which Neon starts no new turn before the window resets, says so on the issue and
+by mail, and goes on alone afterwards. The usage of each turn already gives the share used. Not urgent (maintainer, 2026-12-25). **When Neon
+takes quota the maintainer misses.**
+
+## A search asked for during the work
+
+Facts are looked up once, before the plan, from the questions of the front desk. The planner, dev and the reviewers cannot ask for another
+one: dev lists what it lacks among its choices, or asks the maintainer. An outcome `look_up` could run the same search in the middle of a story.
+The questions would then come from an agent that has read the repository, so what may leave the house needs a stricter look. **When a story
+stops for a fact the web has.**
+
+## Starting a server where dev works
+
+Dev cannot open a port in its sandbox (`EPERM`), so a test that starts the server fails there and passes on the test bench. Dev says so in every
+summary, and the told report repeats it as something that went wrong. To try: a permission profile of Codex that allows the local address and
+nothing else. **When dev loses a turn on it.**
+
+## Facts that grow old
+
+A looked-up value is written in the product with the day it was read. Nothing looks it up again when the law or the price changes. A yearly or
+monthly request could compare each value with its source and open an issue when they differ. **When a product with such values is
+used for more than a few months.**
+
 ## A command that rehearses a request
 
 On 2026-12-25 three requests were played on the host with the real agents, a simulated GitHub and folders of their own, beside the
@@ -77,8 +103,8 @@ A design file or a study instead of code: every trade covered, alternatives comp
 - no check reads a document: broken links, totals that do not add up, a choice without its alternatives, a figure without a source.
 
 What only the owner can give (measurements, professional studies) has to be asked once, in one list; the work goes on with marked
-assumptions. Left out of the autonomy plan of 2026-12-24, which covers code projects first. **After web research with cited
-sources, which it needs.**
+assumptions. Left out of the autonomy plan of 2026-12-24, which covers code projects first. The web research it needs exists since
+2026-12-25, for five questions a request: a study needs many more. **Before the first document project.**
 
 ## BMAD before a large new project
 
