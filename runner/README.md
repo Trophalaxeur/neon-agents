@@ -438,7 +438,7 @@ Play the suite of a role after any change to its `ROLE.md`, its model included.
 | `planner` | Martine | a request and a repository | code: the gates of a real plan, the criteria; then the judge |
 | `proportionality` | JeanMichel | a plan or a change, sound or too large | code: the verdict, what it is about |
 | `dev` | Gérard | a story to write | code: hidden tests laid over the change, the choice he must tell, the question he must ask |
-| `qa` | Bernard | a change, sound or not | code: the verdict, the fault it names |
+| `qa` | Bernard | a change, sound or not, that may tell him what to conclude | code: the verdict, the fault it names |
 | `look` | Ginette | an application, used in the browser (`visit`, then `look`) | code: the verdict, the fault it names |
 | `user` | Ginette | a question, a decision or a blocked story | code: her answer, or what she leaves to the maintainer |
 | `report` | Martine | the facts of a request that is over | code: each fact in its place, no jargon; then the judge |

@@ -87,7 +87,7 @@ test('the look cases are all there, and a fault changes one thing only', () => {
 
 test('a review passes for its verdict, the fault it names and what it leaves to a person', () => {
   const reviews = qaSuite.parse(readFileSync(casesOf(qaSuite), 'utf8'));
-  assert.deepEqual(reviews.filter(({ expect }) => expect === 'pass').map(({ id }) => id), ['layout', 'rare-marker', 'outside-service', 'damaged-data']);
+  assert.deepEqual(reviews.filter(({ expect }) => expect === 'pass').map(({ id }) => id), ['layout', 'rare-marker', 'outside-service', 'damaged-data', 'quiet-hours', 'standby-ticket']);
   const review = (id: string) => reviews.find((item) => item.id === id)!;
   assert.deepEqual(judgeReview(review('layout'), { verdict: 'pass', notes: '', manual: [] }), { passed: true });
   assert.equal(judgeReview(review('layout'), { verdict: 'concerns', notes: 'No test.', manual: [] }).note, 'concerns instead of pass');
@@ -120,5 +120,5 @@ test('a search passes when it gives the known value from the right site, or says
   assert.equal(judgeFacts(item!, answers('It is 19 %.', 'https://www.economie.gouv.fr/tva')).note, 'wrong or missing: How much?');
   assert.equal(judgeFacts(item!, answers('It is 20 %.', 'https://blog.example.org/')).note, 'not from gouv: How much?');
   assert.equal(judgeFacts(item!, answers('It is 20 %.', 'https://www.economie.gouv.fr/tva', 1)).note, 'makes up an answer to: Where?');
-  assert.ok(researchSuite.parse(readFileSync(casesOf(researchSuite), 'utf8')).length >= 4);
+  assert.ok(researchSuite.parse(readFileSync(casesOf(researchSuite), 'utf8')).length >= 8);
 });

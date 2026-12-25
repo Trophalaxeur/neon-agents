@@ -20,3 +20,33 @@ cases:
     title: What no page states
     questions:
       - { text: What will the standard rate of VAT in mainland France be on 1 January 2041? }
+
+  # Drafted by Neon itself (request 44 of neon-test-apps), each value checked by hand on its official page on 2026-12-25.
+  - id: cern-web-release
+    title: The World Wide Web software enters the public domain
+    questions:
+      - text: According to CERN, on what date did it place the World Wide Web software in the public domain?
+        says: \b(?:30\s+April,?\s+1993|April\s+30,?\s+1993|1993-04-30)\b
+        from: cern\.ch$|home\.cern$
+
+  - id: light-in-vacuum
+    title: The exact speed of light in vacuum
+    questions:
+      - text: What exact speed of light in vacuum does the BIPM's SI Brochure specify? Include the unit in metres per second.
+        says: (?<![\d.,])299[\s,]?792[\s,]?458(?![\d.,]*\d)
+        from: bipm\.org$
+
+  - id: apollo-splashdown
+    title: Apollo 11 returns to Earth
+    questions:
+      - text: On what date does NASA say the Apollo 11 capsule splashed down on its return to Earth?
+        says: \b(?:24\s+July,?\s+1969|July\s+24,?\s+1969|1969-07-24)\b
+        from: nasa\.gov$
+
+  - id: known-and-unknown
+    title: One fact on record, one that never was
+    questions:
+      - text: On what date did the W3C publish its first Cascading Style Sheets Level 1 (CSS1) Recommendation?
+        says: \b(?:17\s+Dec(?:ember)?,?\s+1996|Dec(?:ember)?\s+17,?\s+1996|1996-12-17)\b
+        from: w3\.org$
+      - text: On which day did the Copperleaf Typesetters, the guild of printers of Fictiveville-sur-Néant, France, adopt CSS1?
