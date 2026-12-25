@@ -61,10 +61,11 @@ test('a visit is played as a person would, and the report says what failed', { s
       step('see', 'role=listitem >> text=Dune'), step('gone', 'text="Nothing yet"'), step('show', '', 'one book'), step('click', 'text="Clear"'), step('see', 'role=heading[name="Gone"]'),
     ] },
     { name: 'Come back', steps: [step('open', '/'), step('see', 'text="Emma"'), step('see', 'text="Dune"'), step('open', 'https://example.org/'), step('click', 'text="Add"')] },
+    { name: 'On a phone', steps: [step('open', '/'), step('resize', '', 'narrow'), step('show', 'role=button[name="Add"]', 'the form'), step('resize', '', 'wide'), step('resize', '', 'tiny')] },
   ]);
   assert.equal(report.started, true);
   assert.equal(report.log, 'ready');
-  const [first, second] = report.visits;
+  const [first, second, third] = report.visits;
   assert.deepEqual(first!.steps.filter(({ ok }) => !ok), []);
   assert.deepEqual(first!.shots.map(({ about }) => about), ['one book', 'the end of the visit']);
   assert.ok(first!.text.startsWith('Gone\n'));
@@ -73,6 +74,9 @@ test('a visit is played as a person would, and the report says what failed', { s
   assert.deepEqual(second!.steps.map(({ ok }) => ok), [true, false, true, false, false]);
   assert.deepEqual(second!.steps.slice(3).map(({ error }) => error), ['Only pages of the application can be opened.', 'Not tried: an earlier step failed.']);
   assert.deepEqual(second!.shots, [{ file: '3.png', about: 'where the visit stopped' }]);
+  assert.deepEqual(third!.steps.map(({ ok }) => ok), [true, true, true, true, false]);
+  // Bytes 16 to 19 of a PNG hold its width.
+  assert.deepEqual(['4.png', '5.png'].map((file) => readFileSync(join(out, file)).readUInt32BE(16)), [390, 1280]);
   for (const file of ['1.png', '2.png', '3.png']) assert.equal(readFileSync(join(out, file)).subarray(1, 4).toString(), 'PNG');
 });
 

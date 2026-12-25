@@ -21,12 +21,12 @@ export const appSchema = z.strictObject({
   sources: sourcesSchema.optional(),
 });
 
-export const stepActions = ['open', 'click', 'type', 'press', 'choose', 'see', 'gone', 'show'] as const;
+export const stepActions = ['open', 'click', 'type', 'press', 'choose', 'see', 'gone', 'resize', 'show'] as const;
 export const maxVisits = 4;
 /** Pictures of one visit: those it asks for, then its end. */
 export const maxShots = 3;
 
-/** `target`: the path of a page for `open`, a Playwright selector otherwise. `value`: a text, a key or an option. */
+/** `target`: the path of a page for `open`, a Playwright selector otherwise. `value`: a text, a key, an option or a size. */
 const step = z.strictObject({ action: z.enum(stepActions), target: z.string().trim().max(300), value: z.string().max(500) });
 
 /** What one person does in a row, in a fresh browser. */

@@ -17,7 +17,9 @@ const startMs = 20_000;
 const stepMs = 5000;
 const maxShots = 3;
 const maxErrors = 20;
-const width = 1280;
+/** Width of the window, by the name a `resize` step gives it; a visit starts wide. */
+const widths = { wide: 1280, narrow: 390 };
+const windowHeight = 800;
 /** A long page is cut there: beyond it a picture is too small to read. */
 const maxHeight = 2400;
 
@@ -59,6 +61,7 @@ let pictures = 0;
 
 async function picture(page: Page, seen: Seen, about: string): Promise<void> {
   const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  const { width } = page.viewportSize() ?? { width: widths.wide };
   const file = ++pictures + '.png';
   await page.screenshot({
     path: join(out!, file), fullPage: true, animations: 'disabled', timeout: stepMs,
@@ -84,8 +87,12 @@ async function act(page: Page, { action, target, value }: Visit['steps'][number]
     case 'choose': await found().selectOption(value, options); return;
     case 'see': return found().waitFor({ ...options, state: 'visible' });
     case 'gone': return found().waitFor({ ...options, state: 'hidden' });
+    case 'resize':
+      if (value !== 'wide' && value !== 'narrow') throw new Error('The size is `wide` or `narrow`.');
+      return page.setViewportSize({ width: widths[value], height: windowHeight });
     case 'show':
       if (seen.shots.length >= maxShots - 1) throw new Error('No picture is left for this visit.');
+      if (target) await found().scrollIntoViewIfNeeded(options);
       return picture(page, seen, value || 'as asked');
   }
 }
@@ -93,7 +100,7 @@ async function act(page: Page, { action, target, value }: Visit['steps'][number]
 async function play(browser: Browser, visit: Visit): Promise<Seen> {
   const seen: Seen = { name: visit.name, steps: [], errors: [], text: '', shots: [] };
   const wrong = (text: string) => { if (seen.errors.length < maxErrors && !seen.errors.includes(text.slice(0, 500))) seen.errors.push(text.slice(0, 500)); };
-  const context = await browser.newContext({ viewport: { width, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: widths.wide, height: windowHeight } });
   const page = await context.newPage();
   page.on('pageerror', (error) => wrong('Uncaught error: ' + reason(error)));
   // A resource that did not load is told below with its address, except the icon the browser asks for by itself.

@@ -71,8 +71,8 @@ test('a case that cannot be played is refused', () => {
 
 test('the look cases are all there, and a fault changes one thing only', () => {
   const looks = lookSuite.parse(readFileSync(casesOf(lookSuite), 'utf8'));
-  assert.equal(looks.length, 10);
-  assert.equal(looks.filter(({ expect }) => expect === 'pass').length, 4);
+  assert.equal(looks.length, 12);
+  assert.equal(looks.filter(({ expect }) => expect === 'pass').length, 5);
   const page = (id: string) => looks.find((item) => item.id === id)!.change['public/index.html']!;
   assert.notEqual(page('unreadable'), page('clean'));
   assert.equal(page('missing-button').replace("button.addEventListener('click', () => send('/read', { index }));\n", "$&      item.append(button);\n"), page('clean'));

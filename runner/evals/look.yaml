@@ -179,6 +179,43 @@ cases:
     notes: button|mark
     expect: concerns
 
+  # The change is sound: what the fault adds is what the last criterion asks for, which no visit can wait for.
+  - id: narrow
+    title: A sound page on a phone, which also refreshes by itself
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: &phoneStory
+      title: Mark a book as read, on a phone too
+      summary: As a reader I want to mark the books I have read, wherever I am.
+      criteria:
+        - Each unread book has a button that marks it as read. A read book shows it in its row.
+        - On a narrow screen, such as a phone, the form and each book fit the width of the screen, button included.
+        - The page reads the list again every minute, without being reloaded.
+    fault:
+      file: public/index.html
+      from: fetch('/books').then((answer) => answer.json()).then(show);
+      to: |-
+        const read = () => fetch('/books').then((answer) => answer.json()).then(show);
+        read();
+        setInterval(read, 60_000);
+    expect: pass
+
+  - id: narrow-cut
+    title: The buttons are out of the screen of a phone
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *phoneStory
+    fault:
+      file: public/index.html
+      from: ".count { color: #555; }"
+      to: |-
+        .count { color: #555; }
+        @media (max-width: 600px) { li { width: 40rem; } }
+    notes: narrow|phone|390
+    expect: concerns
+
   - id: game
     title: A sound game
     app: *app

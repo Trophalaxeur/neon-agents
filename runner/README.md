@@ -353,7 +353,7 @@ local address, and keeps running. `data` is the one directory it may write, empt
 there is no network and no secret. Nothing is built: the application runs from the files of the repository, and from its packages.
 
 **Before the merge.** Ginette writes one to four visits from the criteria of the story (role `visit`: open, click, type, choose, press,
-see, gone, show). The worker plays them on the candidate, application and browser in one container without network
+see, gone, resize to the width of a phone, show). The worker plays them on the candidate, application and browser in one container without network
 (`src/worker/player.ts`, image of `Containerfile.browser`), and she judges the pictures, the text and the errors of the page (role
 `look`). What a user would notice goes back to dev once, like a quality concern, then opens a `D<n>`. Visits that prove nothing are
 written again once; after that, a `D<n>` says that no agent saw the application work.
