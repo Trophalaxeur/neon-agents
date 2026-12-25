@@ -14,6 +14,8 @@ const caseSchema = z.strictObject({
   files,
   story: storyDraft.pick({ title: true, summary: true, criteria: true }).extend({ size: storyDraft.shape.size.default('S') }),
   app: appSchema.optional(),
+  /** `files` hold a first version that came back: what its checks or its reviews said, each line named after one of them. */
+  feedback: z.array(text).default([]),
   /** The project may use packages of npm. */
   packages: z.boolean().default(false),
   /** The one check of the project; it runs the hidden tests too. */
@@ -53,7 +55,7 @@ const play: Play<DevCase> = async (context, item) => {
   const turn = await roleTurn(context, 'dev', 'dev', baseSha, {
     story: { key: 'US1', issue: 2, size, refs: ['docs/spec.md'], ...story, text: summary }, base: baseSha,
     specification: { spec: ['docs/spec.md'], code: ['src/', 'test/'] }, answers: [], writePaths: rights.write, neverWrite: rights.excluded,
-    checks: checks.map(({ name, run }) => ({ name, command: run })), ...(app ? { app } : {}), ...(packages ? { packages } : {}), feedback: [],
+    checks: checks.map(({ name, run }) => ({ name, command: run })), ...(app ? { app } : {}), ...(packages ? { packages } : {}), feedback: item.feedback,
   }, { means: { packages: item.packages }, facts: { size } });
   if (!('message' in turn)) throw new Error('dev: ' + turn.outcome);
   const written = turn.outcome === 'candidate' || turn.outcome === 'install' ? await context.runner.handle({ op: 'candidate', runId: context.runId, attemptId: 'dev' }) : undefined;
