@@ -142,6 +142,8 @@ const stepSchema = z.union([
   z.strictObject({ state: z.enum(['backup', 'restore']) }),
   /** The controller is killed while it waits for the next check, restarts and goes on. */
   z.strictObject({ crash: z.literal('check') }),
+  /** The worker refuses to start anything for that many seconds. */
+  z.strictObject({ busy: z.number().int().positive() }),
   z.strictObject({ merge: z.strictObject({ pr: issueNumber, squash: z.boolean().default(false) }) }),
   /** The operator runs `neon admin pause|resume`. */
   z.strictObject({ admin: z.enum(['pause', 'resume']) }),
@@ -280,14 +282,16 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
   };
   let state = new State(config.statePath);
   let crashArmed = false;
+  let busyMs = 0;
   const call = async (request: WorkerRequest) => {
     // What an interrupted poll throws when the service stops: the thread stays open, to be resumed.
     if (crashArmed && request.op === 'status' && state.getAttempt(request.attemptId)?.stage.startsWith('check:')) throw new DOMException('Stopped', 'AbortError');
+    if (busyMs > 0 && (request.op === 'start' || request.op.endsWith('Start'))) return { ok: false as const, error: 'No free slot in the worker' };
     return worker.handle(request);
   };
   const controller = () => new Controller(config, state, account, call, work,
     (event, fields) => { events.push({ at: new Date(time).toISOString(), event, ...fields }); }, now, alerts,
-    { pause: () => new Promise((resolve) => setImmediate(resolve)), ...(apps ? { apps: (request) => apps.handle(request) } : {}) });
+    { pause: (ms) => { busyMs -= ms; return new Promise((resolve) => setImmediate(resolve)); }, ...(apps ? { apps: (request) => apps.handle(request) } : {}) });
   let control = controller();
   let ticks = 0;
   const reopen = async (readOnly: boolean) => {
@@ -392,6 +396,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
       else if ('reopen' in step) primary.gh.reopenIssue(step.reopen);
       else if ('commit' in step) primary.gh.commitFile(step.commit.branch, step.commit.path, step.commit.content);
       else if ('mergeBranch' in step) primary.gh.mergeBranch(step.mergeBranch.from, step.mergeBranch.into);
+      else if ('busy' in step) busyMs = step.busy * 1000;
       else if ('crash' in step) {
         crashArmed = true;
         await tick();

@@ -29,6 +29,8 @@ const maxFailures = 3;
 const maxDriveFailures = 3;
 const maxQuestions = 3;
 const workerPollMs = 5000;
+/** After a first refusal to start a turn, twice that after a second one: the worker restarts, or its places are taken. */
+const refusedStartMs = 30_000;
 const maxPrompt = 120_000;
 
 export interface FlowContext {
@@ -429,7 +431,10 @@ export abstract class GraphFlow {
       writeFileSync(path, redact(opening.request.prompt), { mode: 0o640 });
     }
     const response = await this.ctx.worker(opening.request);
-    if (!response.ok) this.ctx.log('worker_start_unconfirmed', { runId: run.runId, attemptId });
+    if (!response.ok) {
+      this.ctx.log('worker_start_unconfirmed', { runId: run.runId, attemptId, reason: redact(response.error) });
+      if (failures + 1 < maxFailures) await this.ctx.pause(refusedStartMs * (failures + 1));
+    }
     return { attempt };
   }
 
