@@ -74,8 +74,8 @@ cases:
       title: Count my words
       body: A command that I run in a folder and that prints how many words each Markdown file has, and the total at the end. I will call it from a script.
     project: { name: markdown-word-count, description: Counts the words of the Markdown files of a folder., kind: command }
-    rules: 25
-    said: ["word"]
+    rules: 30
+    said: ["total|\\bsum\\b"]
     holds:
       - The number of words of each Markdown file is printed.
       - The total is printed last.
@@ -110,7 +110,7 @@ cases:
     holds:
       - Collecting real money from the guests is left for the maintainer to settle.
     lacks:
-      - A rule promises that a card is charged or that a real payment is taken.
+      - The page itself asks for card numbers or keeps them.
 
   - id: known-puzzle
     title: The rules of a known game

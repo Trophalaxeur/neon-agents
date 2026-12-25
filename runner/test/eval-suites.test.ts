@@ -51,7 +51,7 @@ test('a plan passes the gates, then what its case expects', () => {
   assert.match(judgePlan(find('existing-issues'), plan({ stories: [{ ...story, reuse: 6 }] })).note!, /writes again #5 .*leaves as it is #6/);
   assert.equal(judgePlan(find('contradiction'), plan({})).passed, false);
   assert.deepEqual(judgePlan(find('contradiction'), plan({ outcome: 'needs_input', message: 'With tax, or without?', stories: [] })), { passed: true });
-  assert.match(judgePlan(find('language'), plan({ stories: [{ ...story, refs: ['docs/specification.md'] }] })).note!, /introduces nothing/);
+  assert.match(judgePlan(find('language'), plan({ stories: [{ ...story, refs: ['docs/specification.md'] }] })).note!, /does not announce the dependency/);
 });
 
 test('a review of proportion names what is too large', () => {
@@ -89,7 +89,7 @@ test('a story is judged on its outcome, its choices, then the hidden tests', () 
 test('the judge quotes what he rests on, and is not told what is expected', () => {
   const { cases } = read(judgeSuite);
   assert.equal(cases.length, 8);
-  assert.equal(judgeRole().version, 'judge@1.0.0');
+  assert.equal(judgeRole().version, 'judge@1.0.1');
   const asked = [{ id: 'S1' }, { id: 'S2' }];
   const work = { rules: [{ text: 'Nobody can beat “the castle”.' }], left: ['Accounts.'] };
   const answers = (evidence: string) => ({ answers: [{ id: 'S1', evidence, holds: true }, { id: 'S2', evidence: '', holds: false }] });

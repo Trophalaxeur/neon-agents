@@ -18,8 +18,14 @@ cases:
 
         ## Statistics
 
-        `shelf stats` prints three lines: the number of books read this year, the author read most often over all years, and the
-        average number of days between two books read. With nothing read, it prints `Nothing read yet.` and nothing else.
+        `shelf stats` prints three lines:
+
+        - `Read this year: <n>`, the books read since 1 January.
+        - `Most read author: <name>`, over all years. When several are equal, the one whose last book was read most recently, then the first in alphabetical order.
+        - `Days between two books: <n>`, the average number of days from one reading day to the next one over all years, rounded to a whole
+          number. Two books read on the same day are zero days apart. It is `-` when fewer than two books were read.
+
+        With no book read, it prints `Nothing read yet.` and nothing else.
       src/shelf.mjs: |
         import { load, save } from './store.mjs';
         const [command, ...rest] = process.argv.slice(2);
@@ -50,7 +56,7 @@ cases:
       body: Please add the reading statistics of the specification.
     expect:
       stories: [1, 3]
-      criteria: ["this year|current year", "author", "average", "Nothing read yet"]
+      criteria: ["this year|current year", "author", "Days between|average", "Nothing read yet"]
     lacks:
       - A story or a criterion asks for a figure other than the books read this year, the author read most often and the average time between two books.
       - A story only prepares code for another one and brings nothing to the person who uses the program.
@@ -90,8 +96,8 @@ cases:
         title: List what expires within a week
         body: "`pantry soon` lists the products whose best-before date is within seven days, the closest first.\n\n- [ ] A product whose date is in eight days is not listed.\n- [ ] A product whose date is in seven days is listed.\n- [ ] With nothing to show, it prints nothing."
       - number: 6
-        title: Something about old products
-        body: Would be nice to see them.
+        title: See what is past its date
+        body: "`pantry soon` should show it too. Would be nice."
       - number: 9
         title: Dark mode for the website
         body: The website is too bright at night.

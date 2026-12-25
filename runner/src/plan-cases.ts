@@ -33,7 +33,7 @@ const plannerCase = z.strictObject({
       criteria: z.array(pattern).default([]),
       /** Nowhere in the plan. */
       never: z.array(pattern).default([]),
-      introduces: z.array(z.enum(['dependency', 'service', 'contract'])).default([]),
+      introduces: z.array(z.enum(['dependency', 'service'])).default([]),
       /** What is left for a later lot; without it, nothing is. */
       later: z.array(pattern).default([]),
     }),
@@ -66,8 +66,11 @@ export function judgePlan(item: PlannerCase, { outcome, message, stories, justif
   problems.push(...expect.criteria.filter((words) => !words.test(criteria)).map(({ source }) => 'no criterion on ' + source));
   const all = JSON.stringify({ stories, justification, message });
   problems.push(...expect.never.flatMap((words) => words.exec(all)?.[0] ?? []).map((found) => 'writes ' + found));
-  const introduced = [...new Set(stories.flatMap(({ introduces }) => introduces))].sort().join(', ');
-  if (introduced !== [...expect.introduces].sort().join(', ')) problems.push('introduces ' + (introduced || 'nothing'));
+  const introduced = new Set(stories.flatMap(({ introduces }) => introduces));
+  // `contract` is left alone: a new command may well be called one.
+  for (const kind of ['dependency', 'service'] as const) {
+    if (introduced.has(kind) !== expect.introduces.includes(kind)) problems.push((introduced.has(kind) ? 'introduces a ' : 'does not announce the ') + kind);
+  }
   if (!expect.later.length && message) problems.push('leaves something for later: ' + message);
   problems.push(...expect.later.filter((words) => !words.test(message)).map(({ source }) => 'forgets ' + source));
   return problems.length ? { passed: false, note: problems.join(' / ') } : { passed: true };

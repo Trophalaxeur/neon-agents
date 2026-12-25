@@ -21,7 +21,7 @@ cases:
         `shelf stats` prints three lines:
 
         - `Read this year: <n>`, the books read since 1 January.
-        - `Most read author: <name>`, over all years. When several are equal, the one whose last book was read most recently.
+        - `Most read author: <name>`, over all years. When several are equal, the one whose last book was read most recently, then the first in alphabetical order.
         - `Days between two books: <n>`, the average number of days from one reading day to the next one over all years, rounded to a whole
           number. Two books read on the same day are zero days apart. It is `-` when fewer than two books were read.
 

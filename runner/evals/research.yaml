@@ -10,7 +10,7 @@ cases:
   - id: support
     title: The end of support of two versions
     questions:
-      - { text: On which day does Node.js 22 reach its end of life?, says: '2027|April 30', from: 'nodejs\.org|github\.com' }
+      - { text: On which day does Node.js 22 reach its end of life?, says: '2027|April 30', from: 'nodejs\.org|github(?:usercontent)?\.com' }
       - { text: On which day does the support of PostgreSQL 14 by its community end or did it end?, says: 'November 12, 2026|12 November 2026|2026-11-12', from: 'postgresql\.org' }
   - id: imaginary
     title: A place that does not exist

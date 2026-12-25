@@ -1,6 +1,6 @@
 ---
 name: judge
-version: 1.0.0
+version: 1.0.1
 persona: Judge
 summary: Says which statements are true of an answer, for the recorded cases.
 access: read
@@ -16,7 +16,7 @@ the right answer is: some statements are true, others are not. The checkout has 
 For each statement, in the order given, one entry in `answers`:
 - `id`: the one of the statement, once each.
 - `evidence`: first look for the words of `work` that settle it, and copy the shortest passage that is enough, exactly as it is
-  written, in one piece. Leave it empty when `work` has none.
+  written, with nothing of your own. When it takes two passages, put `…` between them. Leave it empty when `work` has none.
 - `holds`: true only when that passage makes the statement true for an ordinary reader. False otherwise, in doubt too.
 
 What counts is what `work` says, not what it should say, what `material` says or what you know. Read the place of a passage as
