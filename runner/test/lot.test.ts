@@ -26,7 +26,7 @@ function story(key: string, extra: Partial<StoryDraft> = {}): StoryDraft {
 }
 
 function facts(stories: StoryDraft[], extra: Partial<PlanFacts> = {}): PlanFacts {
-  return { stories, budgets, snapshot: [5, 6], steering: 1, pathExists: (path) => ['docs/spec.md', 'src', 'src/shelf.ts'].includes(path), ...extra };
+  return { stories, budgets, snapshot: [5, 6], steering: 1, pathExists: (path) => ['docs/spec.md', 'src', 'src/shelf.ts', '.neon/config.json'].includes(path), ...extra };
 }
 
 function refused(stories: StoryDraft[], extra: Partial<PlanFacts> = {}) {
@@ -68,10 +68,10 @@ test('keys, dependencies, reuse and references are checked against the plan and 
   assert.equal(refused([story('US1', { reuse: 9 })]).rule, 'known-reuse');
   assert.equal(refused([story('US1', { reuse: 1 })]).rule, 'known-reuse');
   assert.equal(refused([story('US1', { reuse: 5 }), story('US2', { reuse: 5 })]).rule, 'known-reuse');
-  for (const ref of ['docs/missing.md', '#9', '../etc/passwd', '/etc/passwd']) {
+  for (const ref of ['docs/missing.md', '.neon/missing.json', '#9', '../etc/passwd', '/etc/passwd', '.git/config']) {
     assert.equal(refused([story('US1', { refs: [ref] })]).rule, 'refs-exist', ref);
   }
-  assert.equal(refused([story('US1', { refs: ['#1', '#5', 'src/', 'docs/spec.md#alerts'] })]).verdict, 'allowed');
+  assert.equal(refused([story('US1', { refs: ['#1', '#5', 'src/', 'docs/spec.md#alerts', '.neon/config.json'] })]).verdict, 'allowed');
 });
 
 test('the lot hash covers the approved fields, not the numbers of issues created later', () => {

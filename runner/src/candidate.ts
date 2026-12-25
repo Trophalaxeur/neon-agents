@@ -6,7 +6,7 @@ import {
 import { dirname, join, relative } from 'node:path';
 import { TextDecoder } from 'node:util';
 import type { Project, RepoContractV2 } from './config.js';
-import { repoContractSchema, repoContractV2Schema, repoPath, sha } from './config.js';
+import { citedPath, repoContractSchema, repoContractV2Schema, repoPath, sha } from './config.js';
 import { integrationBranch, type GitHubPort, type Repo } from './github.js';
 import { mayWrite, type Rights } from './policy.js';
 
@@ -268,7 +268,7 @@ export class GitCandidateWork implements CandidateWork {
 
   pathExists(runId: string, commit: string, path: string): boolean {
     sha.parse(commit);
-    repoPath.parse(path);
+    citedPath.parse(path);
     try {
       git(this.paths(runId).local, ['cat-file', '-e', commit + ':' + path]);
       return true;

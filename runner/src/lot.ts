@@ -2,7 +2,7 @@
 // hash, the texts Neon writes on GitHub, and the next version read back from edited issues. Model text is
 // redacted and defused here: no mention, no HTML comment that could pass for a Neon marker.
 import { createHash } from 'node:crypto';
-import { repoPath, type Project } from './config.js';
+import { citedPath, type Project } from './config.js';
 import { renderedBody, type Issue, type IssueDraft } from './github.js';
 import type { GateDecision } from './guards.js';
 import type { StoryDraft } from './outputs.js';
@@ -83,7 +83,7 @@ function refExists(ref: string, facts: PlanFacts): boolean {
   const issue = /^#([1-9]\d{0,8})$/.exec(ref);
   if (issue) return facts.snapshot.includes(Number(issue[1])) || Number(issue[1]) === facts.steering;
   const path = ref.split('#')[0]!.replace(/\/$/, '');
-  return repoPath.safeParse(path).success && facts.pathExists(path);
+  return citedPath.safeParse(path).success && facts.pathExists(path);
 }
 
 /**
