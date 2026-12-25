@@ -21,7 +21,7 @@ export const usageSchema = z.strictObject({
   outputTokens: tokens.optional(),
   reasoningOutputTokens: tokens.optional(),
   totalTokens: tokens.optional(),
-  quota: z.strictObject({ usedPercent: tokens, windowMinutes: tokens.optional(), resetsAt: tokens.optional() }).optional(),
+  quota: z.strictObject({ usedPercent: tokens, windowMinutes: tokens.optional(), resetsAt: tokens.optional(), usedBefore: tokens.optional() }).optional(),
 });
 
 export const maxCheckLog = 8000;

@@ -87,14 +87,15 @@ All operator commands take `--config /etc/neon/config.json` and run as `neon-con
 | `neon admin note --reason <text> [--repo <name>] [--issue <n>]` | Records what somebody did by hand on the host. The journal cannot see it; the report of the requests under way counts it. |
 | `neon admin alert --reason <text>` | Kuma `down` and a mail; used by the `OnFailure=` unit. |
 | `neon admin backup --out <dir> [--keep <n>]` | Checked copy of the state beside the running controller, one file each; keeps the latest `n` (48). |
-| `neon admin usage [--day <YYYY-MM-DD>] [--mail]` | What the agents used that day (yesterday by default, in the time zone of `TZ`): tokens by request and by agent, share of the Codex quota, the last seven days. `--mail` sends it too. |
+| `neon admin usage [--day <YYYY-MM-DD>] [--mail]` | What the agents used that day (yesterday by default, in the time zone of `TZ`): tokens by request and by agent with what they would cost through the API, share of the Codex quota taken while Neon worked and the rest of the time, the last seven days. `--mail` sends it too. The prices are a dated table in `src/usage.ts`. |
 
 A failed state write freezes the controller: it writes `<statePath>.frozen`, pushes Kuma `down`, mails
 once, and starts nothing until `neon admin resume`. More than three runs blocked since the last resume
 trip the circuit breaker, which pauses Neon. `alerts.kumaPushUrl` and `alerts.mail {from, to}` in
 `config.json` enable the alerts; `models.codex {model, effort}` and `models.claude {model}` set the
-provider defaults (Codex 0.179.0 accepts both on `turn/start` and reports `thread/tokenUsage/updated`). After each turn the
-adapter also reads the quota windows of the subscription and records the longest one with the usage.
+provider defaults (Codex 0.179.0 accepts both on `turn/start` and reports `thread/tokenUsage/updated`). As each turn
+begins and after it, the adapter also reads the quota windows of the subscription and records the longest one with the usage: the
+account gives one figure for all its uses, so what it gains during a turn is counted as Neon's.
 
 ## Lot preparation (M2)
 

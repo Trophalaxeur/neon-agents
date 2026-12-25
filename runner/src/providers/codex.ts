@@ -69,6 +69,10 @@ function codexWindows(result: JsonObject): QuotaWindow[] {
   });
 }
 
+function longest(windows: QuotaWindow[]): QuotaWindow | undefined {
+  return [...windows].sort((a, b) => (b.windowMinutes ?? 0) - (a.windowMinutes ?? 0))[0];
+}
+
 // App Server uses newline-delimited JSON-RPC messages without a jsonrpc field.
 class AppServer {
   private readonly events;
@@ -91,9 +95,15 @@ class AppServer {
     });
   }
 
-  async request(method: string, params: JsonObject, notify?: (event: JsonObject) => void): Promise<JsonObject> {
+  /** Sends a request without waiting: its answer comes among the events, under the returned ID. */
+  async ask(method: string, params: JsonObject): Promise<number> {
     const id = ++this.requestId;
     await this.send({ id, method, params });
+    return id;
+  }
+
+  async request(method: string, params: JsonObject, notify?: (event: JsonObject) => void): Promise<JsonObject> {
+    const id = await this.ask(method, params);
     for (;;) {
       const event = await this.next();
       if (event.id !== id || event.method !== undefined) {
@@ -130,8 +140,15 @@ function tokenUsage(params: JsonObject, usage: ProviderUsage): void {
 }
 
 async function codexTurn(client: AppServer, threadId: string, request: ProviderRequest, permissions: string,
-  usage: ProviderUsage): Promise<ProviderResult> {
+  usage: ProviderUsage, opening: { quota?: QuotaWindow }): Promise<ProviderResult> {
   const pending: JsonObject[] = [];
+  // Read as the turn begins and never waited for: an account that does not answer must not hold the turn.
+  const asked = await client.ask('account/rateLimits/read', {});
+  const answered = (event: JsonObject): boolean => {
+    if (event.id !== asked) return false;
+    opening.quota = longest(codexWindows(object(event.result) ?? {}));
+    return true;
+  };
   const reply = await client.request('turn/start', {
     threadId,
     input: [{ type: 'text', text: request.prompt }, ...(request.pictures ?? []).map((path) => ({ type: 'localImage', path }))],
@@ -142,6 +159,7 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
     ...(request.model ? { model: request.model } : {}),
     ...(request.effort ? { effort: request.effort } : {}),
   }, event => {
+    if (answered(event)) return;
     if (!['item/completed', 'turn/completed', 'error', 'thread/tokenUsage/updated'].includes(String(event.method))) return;
     if (pending.length >= 64) throw new ProtocolFailure('blocked', 'Codex sent too many events before acknowledging its turn.');
     pending.push(event);
@@ -153,6 +171,7 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
   let nonRetryingError: unknown;
   for (;;) {
     const event = pending.shift() ?? await client.next();
+    if (answered(event)) continue;
     const params = object(event.params);
     if (params?.threadId !== threadId) continue;
     if (event.method === 'turn/completed') {
@@ -226,9 +245,11 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
     // A turn override applies to this turn and the next ones; otherwise the thread's model and effort apply.
     usage.model = label(request.model ?? reply.model);
     usage.effort = label(request.effort ?? reply.reasoningEffort);
-    result = await codexTurn(client, sessionId, request, permissions, usage);
+    const opening: { quota?: QuotaWindow } = {};
+    result = await codexTurn(client, sessionId, request, permissions, usage, opening);
     const windows = await quotaWindows(client);
-    usage.quota = windows.sort((a, b) => (b.windowMinutes ?? 0) - (a.windowMinutes ?? 0))[0];
+    const closing = longest(windows);
+    if (closing) usage.quota = { ...closing, ...(opening.quota ? { usedBefore: opening.quota.usedPercent } : {}) };
     if (result.outcome === 'quota') {
       // The confirmed terminal event establishes quota. The snapshot only supplies an optional expiry.
       const resets = windows.flatMap(({ usedPercent, resetsAt }) => usedPercent >= 100 && resetsAt !== undefined ? [resetsAt] : []);

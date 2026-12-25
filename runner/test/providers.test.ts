@@ -16,6 +16,7 @@ const profiles = process.argv.filter(argument => argument.startsWith('permission
 if (profiles.length !== 2 || !profiles.every(profile => /\\/auth\\.json"="deny"/.test(profile) && profile.includes('network={enabled=false}'))) process.exit(20);
 const write = event => process.stdout.write(JSON.stringify(event) + '\\n');
 let threadId = 'codex-thread';
+let quotaReads = 0;
 const turnId = 'codex-turn';
 const scenario = fs.readFileSync('codex-case', 'utf8');
 const notice = (method, params) => write({ method, params: { threadId, turnId, ...params } });
@@ -75,7 +76,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     }
   }
   if (method === 'account/rateLimits/read') reply({ rateLimits: {
-    primary: { usedPercent: 100, resetsAt: 1900000000, windowDurationMins: 300 }, secondary: { usedPercent: 12, resetsAt: 1900500000, windowDurationMins: 10080 } } });
+    primary: { usedPercent: 100, resetsAt: 1900000000, windowDurationMins: 300 }, secondary: { usedPercent: 10 + ++quotaReads, resetsAt: 1900500000, windowDurationMins: 10080 } } });
 });
 `;
 
@@ -162,7 +163,7 @@ test('Codex applies the routed model and effort and reports the thread usage', a
   assert.deepEqual(routed.usage, {
     model: 'gpt-routed', effort: 'high', scope: 'thread', inputTokens: 1200, cachedInputTokens: 800,
     outputTokens: 90, reasoningOutputTokens: 40, totalTokens: 1290,
-    quota: { usedPercent: 12, windowMinutes: 10080, resetsAt: 1900500000000 },
+    quota: { usedPercent: 12, windowMinutes: 10080, resetsAt: 1900500000000, usedBefore: 11 },
   });
   const defaults = await runProvider({ provider: 'codex', cwd, prompt: 'Update the status.' });
   assert.deepEqual(JSON.parse(await readFile(join(cwd, 'turn-route'), 'utf8')), {});
