@@ -30,7 +30,7 @@ export const maxShots = 3;
 const step = z.strictObject({ action: z.enum(stepActions), target: z.string().trim().max(300), value: z.string().max(2000) });
 
 /** What one person does in a row, in a fresh browser. */
-export const visitSchema = z.strictObject({ name: z.string().trim().min(1).max(120), steps: z.array(step).min(1).max(25) });
+export const visitSchema = z.strictObject({ name: z.string().trim().min(1).max(300), steps: z.array(step).min(1).max(25) });
 export const visitsSchema = z.array(visitSchema).min(1).max(maxVisits);
 
 export const shotFile = /^[1-9]\d?\.png$/;
@@ -41,7 +41,7 @@ export const playReport = z.strictObject({
   /** The end of what it printed. */
   log: z.string().max(4000),
   visits: z.array(z.strictObject({
-    name: z.string().max(120),
+    name: z.string().max(300),
     steps: z.array(step.extend({ ok: z.boolean(), error: z.string().max(500).optional() })).max(25),
     /** Uncaught errors, errors of the console, and requests that failed. */
     errors: z.array(z.string().max(500)).max(20),
