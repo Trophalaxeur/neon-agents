@@ -2,7 +2,7 @@
 // Paths are repository paths: an entry ending with `/` covers a directory, any other entry one file.
 import type { ChangeStat } from './candidate.js';
 import type { Check, RepoContractV2 } from './config.js';
-import { lockFile } from './packages.js';
+import { keepsScripts, lockFile } from './packages.js';
 import type { LotStory } from './state.js';
 
 export type Profile = 'prepare-backlog' | 'fix' | 'story';
@@ -38,7 +38,7 @@ export function intersectPaths(left: string[], right: string[]): string[] {
 /**
  * Repository files named in the checks' command lines: a check must not be weakened by the change it judges.
  * Only explicit paths are found (`scripts/lint.sh`, `./test/run.mjs`); what a tool reads on its own, such as
- * `package.json` behind `npm test`, is not.
+ * `package.json` behind `npm test`, is for `changedSettings`.
  */
 export function checkFiles(checks: Check[]): string[] {
   const files = new Set<string>();
@@ -81,7 +81,27 @@ const testFile = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[A-Za-z]+
  * the path of its file in `announced`, the text of the story and the answers given about it.
  */
 export function rewrittenTests(changes: ChangeStat[], announced: string): string[] {
-  return changes.filter((change) => change.removed > 0 && testFile.test(change.path) && !announced.includes(change.path)).map((change) => change.path);
+  return changes.filter((change) => change.removed > 0 && testFile.test(change.path) && !namesPath(announced, change.path)).map((change) => change.path);
+}
+
+/** `test/a.js` is not named by `test/a.json`, nor by `old/test/a.js`. */
+function namesPath(text: string, path: string): boolean {
+  return new RegExp('(?:^|[^\\w./-])(?:\\./)?' + path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w/-]|\\.\\w)').test(text);
+}
+
+/** What says which tests and which rules the checks apply, read by a tool on its own. */
+const settingsFile = new RegExp('(?:^|/)(?:' + [
+  '(?:GNU)?[Mm]akefile', '(?:vitest|vite|jest|mocha|ava|playwright|karma|eslint|stylelint|biome)\\.config\\.(?:[cm]?[jt]s|json)', '\\.(?:mocharc|eslintrc|stylelintrc)(?:\\.[a-z]+)?',
+  '\\.eslintignore', 'biome\\.jsonc?', 'tsconfig[\\w.-]*\\.json', 'pyproject\\.toml', 'pytest\\.ini', 'tox\\.ini', 'setup\\.cfg', 'conftest\\.py', '\\.?ruff\\.toml',
+].join('|') + ')$');
+
+/**
+ * Settings of the checks a change touches without the story saying so, new files included: `npm test` proves nothing once
+ * the change says what it runs. `versions` gives a file before and after the change.
+ */
+export function changedSettings(changes: ChangeStat[], announced: string, versions: (path: string) => [before: string | undefined, after: string | undefined]): string[] {
+  return changes.map(({ path }) => path).filter((path) => !namesPath(announced, path)
+    && (settingsFile.test(path) || (/(?:^|\/)package\.json$/.test(path) && !keepsScripts(...versions(path)))));
 }
 
 const lockFiles = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum)$/;

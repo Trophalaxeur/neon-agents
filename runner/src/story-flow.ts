@@ -17,7 +17,7 @@ import { amendLot, driftedStories, followUpDraft, type RemoteStories } from './l
 import type { App, PlayReport, Visit } from './look.js';
 import type { LookOutput, ProportionalityOutput, QaOutput, VisitOutput } from './outputs.js';
 import { directPackages, lockFile, manifestFile } from './packages.js';
-import { mayWrite, reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js';
+import { changedSettings, mayWrite, reviewRules, rewrittenTests, rightsFor, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import { hasFindings } from './research.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
@@ -1001,12 +1001,18 @@ export class StoryFlow extends GraphFlow {
       return { kind: 'refused', reason: error.message };
     }
     const changes = this.ctx.work.stats(run.runId, run.baseSha!, sha);
-    const rewritten = this.alone(run) ? rewrittenTests(changes, this.announced(run)) : [];
-    if (rewritten.length) {
-      const reason = 'Nobody announced a change of the existing tests in ' + rewritten.join(', ')
-        + '. Put back the lines that were there, and write the new tests in added lines or in new files.';
-      boundary({ rule: 'existing-tests', verdict: 'refused', reason }, { files: rewritten.length });
-      return { kind: 'refused', reason };
+    if (this.alone(run)) {
+      const announced = this.announced(run);
+      const rewritten = rewrittenTests(changes, announced);
+      const settings = changedSettings(changes, announced, (path) => [this.ctx.work.read(run.runId, run.baseSha!, path), this.ctx.work.read(run.runId, sha, path)]);
+      if (rewritten.length || settings.length) {
+        const reason = [
+          rewritten.length ? 'Nobody announced a change of the existing tests in ' + rewritten.join(', ') + '. Put back the lines that were there, and write the new tests in added lines or in new files.' : '',
+          settings.length ? 'Nobody announced a change of what the checks run or read in ' + settings.join(', ') + '. Put back the scripts and settings that were there. When the story cannot do without this change, ask for it and name the file.' : '',
+        ].filter(Boolean).join(' ');
+        boundary({ rule: rewritten.length ? 'existing-tests' : 'check-settings', verdict: 'refused', reason }, { files: rewritten.length + settings.length });
+        return { kind: 'refused', reason };
+      }
     }
     const rules = reviewRules(story, changes);
     boundary({ verdict: 'allowed', reason: 'Every changed path is one the story may write.' }, { candidateSha: sha, files: files.length, ...(rules.length ? { review: rules } : {}) });

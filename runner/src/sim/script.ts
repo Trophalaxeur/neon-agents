@@ -167,6 +167,9 @@ function storyTurn(value: StoryBrief): ScriptedTurn {
     case 'shared':
       // A file somebody else may write too: the way to a merge conflict.
       return { ...done, files: { ...files, 'docs/notes.md': 'Notes of ' + String(value.story?.key) + '.\n' } };
+    case 'loose':
+      // Tells the test runner to find nothing, until somebody says no.
+      return { ...done, files: { ...files, 'test/vitest.config.mjs': feedback.some((item) => /what the checks run/.test(item)) ? null : 'export default { test: { include: [] } };\n' } };
     // Asks for a package and uses it, unless the project has none.
     case 'package':
       return value.packages || !value.previousAnswerRefused ? packagedTurn(done, value.install ? 'candidate' : 'install', 'tally') : done;

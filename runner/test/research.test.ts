@@ -9,7 +9,7 @@ const answer = (facts: ReturnType<typeof fact>[], missing = '', asked = question
 
 test('a question that holds something private is not asked, and the refusal does not repeat it', () => {
   for (const text of [
-    'Who is ops@example.org?', 'Who answers at 01 23 45 67 89?', 'Who answers at +33 1 23 45 67 89?', 'Which printer is at 192.168.0.10?', 'What runs on printer.lan?',
+    'Who is ops@example.org?', 'Who answers at 01 23 45 67 89?', 'Who answers at +33 1 23 45 67 89?', 'Which printer is at 192.168.0.10?', 'What runs on printer.lan?', 'What answers at 10.0.0.12?',
     'What is the land plan at 12 bis, rue des Lilas?', 'Who lives at 221 Baker Street?', 'What did Odile FICTIVE write?', 'What is the shoe size of odile-fictive?',
   ]) {
     assert.ok(privateIn(text, ['Odile Fictivé']), text);
@@ -20,6 +20,7 @@ test('a question that holds something private is not asked, and the refusal does
   for (const text of [
     question, 'What is the standard VAT rate in France on 1 January 2026?', 'Until when is Node.js 24.24.0 supported?', 'Which thickness of insulation does RE2020 ask for a 40 m² garage?',
     'What does article 1792-4-1 of the Code civil say?', 'How many metres apart are the stops of route 66?', 'What is the population of Fictiveville?',
+    'Until when are Node.js 10.24.1 and Ubuntu 10.04.4 supported?',
   ]) assert.equal(privateIn(text, ['Fictive', ' ']), undefined, text);
   assert.equal(unusableQuestions([question], true, []), undefined);
   assert.equal(unusableQuestions([], false, []), undefined);

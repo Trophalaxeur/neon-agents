@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { followsIssue, parseControlConfig, projectSchema, repoContractV2Schema, steeringLot } from '../src/config.js'
 import { parseOutput } from '../src/outputs.js'
-import { checkFiles, intersectPaths, isHumanStop, mayWrite, reviewRules, rewrittenTests, rightsFor } from '../src/policy.js'
+import { keepsScripts } from '../src/packages.js'
+import { changedSettings, checkFiles, intersectPaths, isHumanStop, mayWrite, reviewRules, rewrittenTests, rightsFor } from '../src/policy.js'
 import { buildPrompt, loadRoles, parseRole, resolveRole } from '../src/roles.js'
 import { selectRoute } from '../src/routing.js'
 
@@ -100,6 +101,25 @@ test('an existing test that loses lines must be announced; new tests and added l
   const changes = [change('test/shelf.test.mjs', 2), change('test/new.test.mjs', 0), change('src/shelf.ts', 9), change('tests/test_import.py', 1)]
   assert.deepEqual(rewrittenTests(changes, 'Import books.'), ['test/shelf.test.mjs', 'tests/test_import.py'])
   assert.deepEqual(rewrittenTests(changes, 'Change `test/shelf.test.mjs`, the order is new.'), ['tests/test_import.py'])
+  assert.deepEqual(rewrittenTests(changes, 'Change ./test/shelf.test.mjs. Then tests/test_import.py:12'), [])
+  // A longer name is another file.
+  assert.deepEqual(rewrittenTests(changes, 'Change test/shelf.test.mjs.snap and old/tests/test_import.py.'), ['test/shelf.test.mjs', 'tests/test_import.py'])
+})
+
+test('what the checks run or read must be announced too, new files included', () => {
+  const manifest = (fields: object) => JSON.stringify({ name: 'shelf', scripts: { test: 'node --test', start: 'node src/main.js' }, ...fields })
+  const before = manifest({ dependencies: { d3: '7.9.0' }, jest: { bail: true } })
+  assert.ok(keepsScripts(undefined, before))
+  assert.ok(keepsScripts(before, manifest({ dependencies: { d3: '7.9.0', marked: '16.0.0' }, jest: { bail: true }, scripts: { test: 'node --test', start: 'node src/main.js', seed: 'node seed.js' } })))
+  for (const after of [
+    undefined, 'not JSON', manifest({}), manifest({ jest: { bail: false } }), manifest({ jest: { bail: true }, scripts: { test: 'true', start: 'node src/main.js' } }),
+    manifest({ jest: { bail: true }, scripts: { pretest: 'rm -r test', test: 'node --test', start: 'node src/main.js' } }),
+  ]) assert.ok(!keepsScripts(before, after), after)
+
+  const changes = ['package.json', 'web/package.json', 'Makefile', 'vitest.config.ts', 'tsconfig.json', 'pyproject.toml', 'src/config.ts', 'src/makefile.ts', 'docs/jest.config.md'].map((path) => ({ path, lines: 3, removed: 0 }))
+  const versions = (path: string): [string, string] => [before, path === 'package.json' ? before : manifest({})]
+  assert.deepEqual(changedSettings(changes, 'Add statistics.', versions), ['web/package.json', 'Makefile', 'vitest.config.ts', 'tsconfig.json', 'pyproject.toml'])
+  assert.deepEqual(changedSettings(changes, 'The tests now run with `make`: change Makefile, web/package.json and `vitest.config.ts`.', versions), ['tsconfig.json', 'pyproject.toml'])
 })
 
 test('any issue steers its own lot, except beside POC issues where only the named ones do', () => {

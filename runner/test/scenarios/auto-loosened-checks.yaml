@@ -1,0 +1,18 @@
+id: auto-loosened-checks
+title: A story that changes what its own checks run goes back to dev, since nobody reads the code
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 loose" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  lots: { lot-1: { status: done, merged: [US1, US2, US3] } }
+  gates:
+    - { issue: 1, rule: check-settings, verdict: refused }
+  contents: { "main:test/us1.test.mjs": "// Story #2" }
+  mailed: ["#1 is done"]

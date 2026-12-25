@@ -42,7 +42,7 @@ export interface Findings {
 
 const privatePatterns: [RegExp, string][] = [
   [/(?:\+\d{1,3}|\b0)[ .-]?\d(?:[ .-]?\d){7,11}\b/, 'a telephone number'],
-  [/\b(?:10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168)(?:\.\d{1,3}){2,3}\b|\b[a-z0-9-]+\.(?:lan|local|home|internal)\b/i, 'an address of a private network'],
+  [/\b(?:(?:10|127)(?:\.\d{1,3}){3}|(?:169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168)(?:\.\d{1,3}){2})\b|\b[a-z0-9-]+\.(?:lan|local|home|internal)\b/i, 'an address of a private network'],
   [/\b\d{1,4}(?: ?(?:bis|ter))?,? (?:rue|avenue|av\.|boulevard|bd|impasse|allée|chemin|route|place|quai|cours|square)\b/i, 'a postal address'],
   [/\b\d{1,5} (?:[A-Z][\w'-]* ){1,3}(?:street|st\.|road|rd\.|avenue|ave\.|lane|drive|square)\b/i, 'a postal address'],
 ];

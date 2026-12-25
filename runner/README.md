@@ -272,7 +272,9 @@ had to do, by lot or by commit, Neon goes on with the request.
 not merged stays open: Neon does not touch it any more.
 
 **Tests nobody reads.** A change that rewrites or deletes lines of an existing test goes back to dev, unless the story or an answer
-about it names that file (rule `existing-tests`). New tests and added lines are free.
+about it names that file (rule `existing-tests`). New tests and added lines are free. The same goes for what the checks run or read on their own
+(rule `check-settings`): the scripts already in a `package.json` and the settings of its tools, a `Makefile`, the configuration of a test runner,
+of a linter or of TypeScript. A new script and a new package are free.
 
 **Checking Ginette.** `evals/user.yaml` holds the cases agreed with the maintainer: what she decides, and what she must leave (see "Recorded
 cases"). A critical one is played three times by default, and one miss there keeps a project out of the autonomous mode.
@@ -316,7 +318,8 @@ anything:
 
 1. the dev agent writes the wanted version in `package.json`, and ends its turn with the outcome `install`;
 2. the worker installs them (`src/worker/install.ts`) in a container of its own, the only one of a project with a network: no session
-   of a provider, no install script, no version published in the seven days before the story started, packages of the registry only;
+   of a provider, no install script, no version published in the seven days before the story started, packages of the registry only. The
+   runner does not close the local network to it, nor to the containers of the agents: the host has to (on Gallium, the firewall of the VM);
 3. the next dev turn, the checks, the reviews and the application find `node_modules`, read-only. The lock file is written by npm and
    added to the candidate by Neon; an agent cannot change it.
 
