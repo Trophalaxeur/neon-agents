@@ -1,6 +1,8 @@
 // What the lot flows share around a compute graph ("the graph computes, Marcel acts and waits"): a queued run
 // opens a graph thread, driven in the background; its worker turns are attempts with deterministic ids, so a
 // restart adopts or retries them; quota, shutdown and repeated failures have one path each.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import type { AppsRequest, AppsResponse } from './apps/protocol.js';
 import type { CandidateWork, ReadMaterial } from './candidate.js';
@@ -13,7 +15,7 @@ import type { Hypothesis, ProviderResult } from './providers/index.js';
 import { redact } from './redact.js';
 import { buildPrompt, personaOf, resolveRole, type Role } from './roles.js';
 import { selectRoute, type RouteFacts } from './routing.js';
-import type { Attempt, EventInput, EventType, Provider, Run, RunStatus, SlotKind, State } from './state.js';
+import { promptPath, type Attempt, type EventInput, type EventType, type Provider, type Run, type RunStatus, type SlotKind, type State } from './state.js';
 import { voiceLines } from './voices.js';
 import type { WorkerRequest, WorkerResponse } from './worker/index.js';
 
@@ -420,6 +422,11 @@ export abstract class GraphFlow {
       });
       if (attempt) break;
       await this.ctx.pause(workerPollMs);
+    }
+    if ('prompt' in opening.request) {
+      const path = promptPath(this.ctx.cfg.statePath, attemptId);
+      mkdirSync(dirname(path), { recursive: true, mode: 0o750 });
+      writeFileSync(path, redact(opening.request.prompt), { mode: 0o640 });
     }
     const response = await this.ctx.worker(opening.request);
     if (!response.ok) this.ctx.log('worker_start_unconfirmed', { runId: run.runId, attemptId });

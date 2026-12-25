@@ -5,9 +5,19 @@ Newest first. Each entry says why it was left out and when it is needed.
 ## Change the contract of a project Neon created
 
 Neon keeps the commit whose `.neon/config.json` it obeys, and agents cannot write there. For a project of the configuration, the operator
-gives another commit. For one Neon created, nothing does it: its checks, its rights and its application stay as they were born. A command of the
-operator would name the commit, after the same validation as at the start. **When a project outgrows its template**, at the
-latest with installed dependencies.
+gives another commit. For one Neon created, nothing does it: its checks, its rights, the outside data it reads and its application stay as they were born. A command of the
+operator would name the commit, after the same validation as at the start. **When a project outgrows its template.**
+
+## A build step for applications
+
+An application runs from the files of its repository: a library is served as it is published, and nothing bundles, compiles or
+minifies. Most modern front ends (React with JSX, TypeScript in the browser) need a build, whose result has to follow the commit through
+the checks, the look and the test environment. **When a request needs a framework that cannot do without it.**
+
+## Prompts in the backups
+
+The text each agent received is kept beside the state, and `neon admin backup` copies the state only. After a restore, the exported journal
+shows older steps without their text. **When somebody misses it.**
 
 ## Closing a request at the front desk does not stop its work
 
@@ -16,8 +26,8 @@ the request. **If it surprises somebody.**
 
 ## TypeScript in the templates
 
-A new project starts in plain JavaScript, checked by a small script and `node --test`: a type check needs the `typescript` package, and nothing
-can be installed yet. **With installed dependencies.**
+A new project starts in plain JavaScript, checked by a small script and `node --test`. Packages can be installed since 2026-12-25, so the
+template could hold `typescript` and a type check in its contract. **When a project suffers from the lack of types.**
 
 ## The cost of polling many projects
 
@@ -84,25 +94,20 @@ proof of concept, in French, and is out of date. The branch `docs/neon-final` (p
 longer French reference written before the lots, the approvals and the promotion existed: its ideas were used, its text no longer
 matches. One English document replaces both. **Before somebody else than the maintainer has to use Neon.**
 
-## Toolchain image and `install` step for project checks
+## Toolchain image for project checks
 
-Checks run offline in the worker image, on the candidate files only: a project whose checks need installed dependencies
-(`npm ci`) or another toolchain cannot use Neon yet. Decided on 2026-12-20 (option B): an image declared in
-`.neon/config.json`, pinned by digest, and a separate networked `install` step from the lockfile, whose result is mounted
-read-only in the offline checks. Fallback: checks with network, since their containers hold no secret and the LAN is
-blocked. Shelf needs neither. **Before the first project with dependencies.**
-
-## Ignored files in the dev checkout
-
-The worker reports every file that differs from the base, ignored ones included. A dev turn that runs `npm install` would
-report `node_modules/` as its change and be refused by the write boundary or the file limit. Comes with the ticket above.
+Agents, checks and applications run in the images of Neon: Node and git, nothing else. A project whose checks need Python or another
+Node version cannot use them. Decided on 2026-12-20 (option B): an image declared in `.neon/config.json` among those the operator
+allows, pinned by digest. The other half of that decision, installed packages, is done. **With the first existing project, whose
+checks run on Python.**
 
 ## Try the change against the real service
 
 Offline tests play an outside service as the dev agent imagines it: in the same request all 34 passed, and the lookup failed on
 nine real titles of ten. Wanted: a check that may reach the hosts the maintainer lists in the contract, and only those, with no
-secret in its container; its result goes back to dev like a red check. Proof: play the request of issue #31 again. **With the
-networked `install` step, which opens the same door.**
+secret in its container; its result goes back to dev like a red check. Proof: play the request of issue #31 again. The container that
+installs packages has a network, but no list of hosts: the firewall of the VM filters addresses, not names, so a small proxy is
+needed. **Before a project that lives on an outside service.**
 
 ## The assumptions are listed again after a correction
 

@@ -65,9 +65,13 @@ export function parseRole(text: string, source: string): Role {
   return { header: parsed.data, instructions: body };
 }
 
+export function loadPersonas(dir = builtinRolesDir): z.infer<typeof personasSchema>['personas'] {
+  return personasSchema.parse(parse(readFileSync(join(dir, 'personas.yml'), 'utf8'))).personas;
+}
+
 /** Loads every role and checks the cast: each persona exists and lists its role among its skills. */
 export function loadRoles(dir = builtinRolesDir): Map<string, Role> {
-  const personas = personasSchema.parse(parse(readFileSync(join(dir, 'personas.yml'), 'utf8'))).personas;
+  const personas = loadPersonas(dir);
   const roles = new Map<string, Role>();
   for (const name of readdirSync(dir).sort()) {
     const file = join(dir, name, 'ROLE.md');

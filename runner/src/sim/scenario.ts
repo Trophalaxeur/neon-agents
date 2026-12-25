@@ -13,9 +13,11 @@ import { GitCandidateWork } from '../candidate.js';
 import { parseControlConfig, type ControlConfig } from '../config.js';
 import type { Repo } from '../github.js';
 import { appSchema } from '../look.js';
+import { repositoriesOf } from '../projects.js';
 import { simBotId, simFaults, SimulatedAccount, SimulatedGithub, type SimSnapshot } from '../github-sim.js';
 import { resume } from '../ops.js';
 import { frozenMarker, State, type Run } from '../state.js';
+import { writeJournal } from '../trace/export.js';
 import { renderRunHtml } from '../trace/html.js';
 import { traceRun } from '../trace/projection.js';
 import type { WorkerRequest } from '../worker/index.js';
@@ -97,6 +99,8 @@ const expectationSchema = z.strictObject({
   roleVersions: z.record(z.string().min(1), z.string().min(1)).default({}),
   /** Role → those whose results its agent was given, over all its turns. */
   givenBy: z.record(z.string().min(1), z.array(z.string().min(1))).default({}),
+  /** The exported journal: the profiles of the runs of each session, latest session first. Its links between steps must all be known. */
+  sessions: z.array(z.array(z.string().min(1))).optional(),
   paused: z.boolean().optional(),
   frozen: z.boolean().optional(),
   heartbeat: z.enum(['up', 'down']).optional(),
@@ -173,6 +177,8 @@ export const scenarioSchema = z.strictObject({
   projects: z.array(simProjectSchema).max(3).optional(),
   /** A front desk beside them, or alone: the project `desk`. What Neon creates there is known by its name. */
   frontDesk: z.strictObject({ projectsPer24h: z.number().optional() }).optional(),
+  /** Outside data the operator offers to projects. */
+  sources: z.array(z.string().min(1)).default([]),
   /** Gives Neon a test environment, and says what comes of each deployment; the last one stands for those after it. */
   testEnvironment: z.array(z.enum(appOutcomes)).min(1).optional(),
   steps: z.array(stepSchema).min(1),
@@ -255,6 +261,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     workspacePath: join(root, 'workspace'), workerSocket: join(root, 'worker.sock'), pollMs,
     ...(scenario.testEnvironment ? { apps: { socket: join(root, 'apps.sock'), spoolPath: join(root, 'apps'), domain: 'apps.example.test' } } : {}),
     ...(scenario.frontDesk ? { frontDesk: { ...primary.repo, actorIds: [maintainerId], ...scenario.frontDesk } } : {}),
+    sources: scenario.sources.map((name) => ({ name, description: 'Synthetic data named ' + name + '.' })),
     projects: declared.map((item) => ({
       ...byKey(item.key).repo, baseRef: 'main', policySha: byKey(item.key).baseSha, issueNumbers: item.issueNumbers,
       steeringIssues: item.steeringIssues, actorIds: [maintainerId], publish: true, writePaths: item.writePaths, autonomy: item.autonomy, ...(item.budgets ? { budgets: item.budgets } : {}),
@@ -329,7 +336,11 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
     const project = byKey(expect.project);
     return check(expect, {
       gh: project.gh, repoId: project.repo.id, state, baseSha: project.baseSha, alerts: alertLog, deployed: apps?.asked ?? [],
-      frozen: existsSync(frozenMarker(config.statePath)), now: time,
+      frozen: existsSync(frozenMarker(config.statePath)), now: time, exported: () => {
+        const repos = new Map(repositoriesOf(config, state).map(({ id, owner, name }) => [id, owner + '/' + name]));
+        writeJournal(state, join(root, 'journal'), { repos, statePath: config.statePath, now: time });
+        return readJournal(join(root, 'journal'));
+      },
     }).map((failure) => (scenario.projects || scenario.frontDesk ? project.key + ': ' : '') + failure);
   };
 
@@ -421,6 +432,19 @@ interface CheckContext {
   deployed: InProcessApps['asked'];
   frozen: boolean;
   now: number;
+  exported: () => ExportedJournal;
+}
+
+interface ExportedJournal {
+  text: string;
+  index: { sessions: { runs: { runId: string; profile: string }[] }[] };
+  runs: { steps: { attemptId: string; provider?: string; prompt?: string; received: { from?: string; attemptId?: string }[] }[] }[];
+}
+
+function readJournal(dir: string): ExportedJournal {
+  const files = readdirSync(join(dir, 'runs')).map((name) => readFileSync(join(dir, 'runs', name), 'utf8'));
+  const index = readFileSync(join(dir, 'index.json'), 'utf8');
+  return { text: [index, ...files].join('\n'), index: JSON.parse(index) as ExportedJournal['index'], runs: files.map((file) => JSON.parse(file) as ExportedJournal['runs'][number]) };
 }
 
 function check(expect: Expectation, context: CheckContext): string[] {
@@ -556,6 +580,17 @@ function check(expect: Expectation, context: CheckContext): string[] {
     const actual = [...new Set(started.filter((event) => event.data.role === role).flatMap((event) => (event.data.inputs as { from?: string }[]).flatMap(({ from }) => from ?? [])))].sort();
     if (actual.join() !== [...givers].sort().join()) failures.push('role ' + role + ': given results of [' + actual.join(', ') + '], expected [' + givers.join(', ') + ']');
   }
+  if (expect.sessions) {
+    const { index, runs: files } = context.exported();
+    const actual = index.sessions.map((session) => session.runs.map(({ profile }) => profile).join(' '));
+    if (actual.join() !== expect.sessions.map((profiles) => profiles.join(' ')).join()) failures.push('exported sessions [' + actual.join(', ') + ']');
+    const steps = files.flatMap((file) => file.steps);
+    const ids = new Set(steps.map(({ attemptId }) => attemptId));
+    for (const { attemptId, provider, prompt, received } of steps) {
+      if (provider && !prompt) failures.push('exported step ' + attemptId + ': no prompt');
+      if (received.some((input) => input.from !== undefined && !ids.has(input.attemptId ?? ''))) failures.push('exported step ' + attemptId + ': given something of an unknown step');
+    }
+  }
   if (expect.paused !== undefined && state.getControl().paused !== expect.paused) failures.push('paused: expected ' + expect.paused);
   if (expect.frozen !== undefined && context.frozen !== expect.frozen) failures.push('frozen: expected ' + expect.frozen);
   const heartbeat = context.alerts.heartbeats.at(-1)?.status;
@@ -572,6 +607,7 @@ function check(expect: Expectation, context: CheckContext): string[] {
       }),
       JSON.stringify(snapshot.comments.filter((comment) => comment.authorType === 'Bot')),
       JSON.stringify(snapshot.pulls),
+      context.exported().text,
     ].join('\n');
     for (const secret of expect.noLeak) if (exports.includes(secret)) failures.push('leak: ' + JSON.stringify(secret) + ' found in an export or a Neon output');
   }

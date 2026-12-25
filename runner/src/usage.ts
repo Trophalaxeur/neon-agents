@@ -3,7 +3,7 @@
 import type { Attempt, State } from './state.js';
 import { personas } from './trace/projection.js';
 
-interface Tokens {
+export interface Tokens {
   turns: number;
   /** Text the model read for the first time. */
   fresh: number;
@@ -17,6 +17,7 @@ interface Turn extends Tokens {
   role: string;
   request: string;
   runId?: string;
+  attemptId?: string;
 }
 
 /** The longest quota window of the subscription, as the provider reported it after a turn. */
@@ -85,7 +86,7 @@ function turnsOf(state: State, names: ReadonlyMap<number, string>): { turns: Tur
       ? { input: now.input - before.input, cached: now.cached - before.cached, output: now.output - before.output } : now;
     const issue = event.repoId + '#' + event.issueNumber;
     turns.push({
-      at: event.at, role: attempt?.stage ?? event.stepId ?? 'unknown', turns: 1, runId: event.runId,
+      at: event.at, role: attempt?.stage ?? event.stepId ?? 'unknown', turns: 1, runId: event.runId, attemptId: event.attemptId,
       request: (names.get(event.repoId) ?? 'repository ' + event.repoId) + ' #' + event.issueNumber + ' ' + (titles.get(issue) ?? ''),
       fresh: Math.max(0, gained.input - gained.cached), cached: gained.cached, written: gained.output,
     });
@@ -102,6 +103,10 @@ function table(turns: Turn[], name: (turn: Turn) => string): string[] {
   for (const turn of turns) rows.set(name(turn), add(rows.get(name(turn)) ?? none(), turn));
   return [...rows].sort(([, a], [, b]) => total(b) - total(a))
     .map(([label, sum]) => '- ' + label.trim() + ': ' + count(total(sum)) + ' tokens, ' + sum.turns + (sum.turns > 1 ? ' turns' : ' turn'));
+}
+
+export function tokensByAttempt(state: State): Map<string, Tokens> {
+  return new Map(turnsOf(state, new Map()).turns.flatMap((turn) => turn.attemptId === undefined ? [] : [[turn.attemptId, turn]]));
 }
 
 /** What the agents used in some runs, all kinds of tokens together. */

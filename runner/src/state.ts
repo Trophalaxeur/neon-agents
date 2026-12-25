@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { dirname, join } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { redactValue } from './redact.js'
 
@@ -306,6 +307,11 @@ type Row = Record<string, SQLOutputValue>
 /** Written next to the state when it cannot be written; only `neon admin resume` removes it. */
 export function frozenMarker(statePath: string): string {
   return statePath + '.frozen'
+}
+
+/** Text an agent received, redacted, kept next to the state for the journal export. */
+export function promptPath(statePath: string, attemptId: string): string {
+  return join(dirname(statePath), 'prompts', attemptId + '.txt')
 }
 
 const eventSchemaVersion = 1
@@ -1205,6 +1211,12 @@ export class State {
     this.db.prepare('INSERT INTO lots VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
       lot.repoId, lot.lot, lot.version, lot.runId, lot.status, lot.hash, lot.createdAt, JSON.stringify(lot),
     )
+  }
+
+  /** First preparation of the request a run belongs to; a story has the one of its lot. */
+  instructionOf(run: Run): string {
+    const prepared = run.story ? this.getRun(this.getLot(run.repoId, run.story.lot, run.story.version)!.runId)! : run
+    return prepared.instruction ?? prepared.runId
   }
 
   getLot(repoId: number, lot: string, version: number): Lot | undefined {

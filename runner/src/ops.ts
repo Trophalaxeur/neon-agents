@@ -8,6 +8,7 @@ import { repositoriesOf } from './projects.js';
 import { picturesDir } from './report.js';
 import { frozenMarker, State } from './state.js';
 import { alertsFrom } from './alerts.js';
+import { writeJournal } from './trace/export.js';
 import { renderRunHtml } from './trace/html.js';
 import { listTraces, traceRun } from './trace/projection.js';
 import { writeSite } from './trace/site.js';
@@ -17,6 +18,7 @@ const usage = [
   'neon trace list --config <file> [--repo <name>] [--issue <n>]',
   'neon trace show <run id> --config <file> [--format html|json] [--out <file>]',
   'neon trace site --config <file> --out <dir>',
+  'neon trace export --config <file> --out <dir>',
   'neon admin status --config <file>',
   'neon admin pause --config <file> --reason <text>',
   'neon admin resume --config <file> --reason <text>',
@@ -85,6 +87,9 @@ export async function traceCommand(argv: string[]): Promise<void> {
       const marker = frozenMarker(cfg.statePath);
       const frozen = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : undefined;
       print(writeSite(state, values.out, { repos: new Map(repositoriesOf(cfg, state).map((project) => [project.id, fullName(project)])), picturesFrom: picturesDir(cfg.statePath), frozen }));
+    } else if (command === 'export') {
+      if (!values.out) throw new Error('Missing --out\n' + usage);
+      print(writeJournal(state, values.out, { repos: new Map(repositoriesOf(cfg, state).map((project) => [project.id, fullName(project)])), statePath: cfg.statePath }));
     } else {
       throw new Error('Unknown trace command\n' + usage);
     }

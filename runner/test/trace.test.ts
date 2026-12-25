@@ -116,6 +116,8 @@ test('neon trace and neon admin work from the controller configuration', (t) => 
   assert.match(index, /<td>shelf #42<\/td>.*maintainer-id/);
   assert.match(readFileSync(join(site, 'runs', run.runId + '.html'), 'utf8'), /href="..\/index.html"/);
 
+  assert.deepEqual(JSON.parse(neon('trace', 'export', '--out', join(path, '..', 'journal'))), { sessions: 1, runs: 1, written: 1 });
+
   neon('admin', 'note', '--reason', 'Claude freed the disk by hand.', '--repo', 'shelf', '--issue', '42');
   const alone = spawnSync(process.execPath, [cli, 'admin', 'note', '--reason', 'x', '--issue', '42', '--config', config], { encoding: 'utf8' });
   assert.match(alone.stderr, /--issue needs --repo/);

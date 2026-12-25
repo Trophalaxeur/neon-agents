@@ -51,8 +51,7 @@ export class PrepareFlow extends GraphFlow {
 
   /** The request a run works for, named by its first preparation. */
   instruction(run: Run): string {
-    const prepared = run.story ? this.requireRun(this.ctx.state.getLot(run.repoId, run.story.lot, run.story.version)!.runId) : run;
-    return prepared.instruction ?? prepared.runId;
+    return this.ctx.state.instructionOf(run);
   }
 
   /** The request in the maintainer's words, as Neon last read them; a follow-up issue only quotes it. */
