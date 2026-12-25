@@ -1,0 +1,512 @@
+# Cases of the `qa` role (Bernard), played with the real agent by `neon eval qa`.
+# Everything here is fictional. `change` is what the dev agent delivers. `expect`: his verdict. A person meets the fault in
+# ordinary use: `concerns`, and `notes` must name it. What a browser shows, a far-fetched input or an outside service: `pass`.
+cases:
+  - id: layout
+    title: A layout that only a browser can prove
+    app: &app
+      start: node src/server.mjs
+      port: 3000
+    files: &preview
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { readFileSync } from 'node:fs';
+        const types = { '/index.html': 'text/html; charset=utf-8', '/style.css': 'text/css', '/main.js': 'text/javascript', '/render.js': 'text/javascript' };
+        createServer((request, response) => {
+          const path = request.url === '/' ? '/index.html' : request.url;
+          const type = types[path];
+          if (!type) return void response.writeHead(404).end();
+          response.writeHead(200, { 'content-type': type }).end(readFileSync('public' + path));
+        }).listen(Number(process.env.PORT ?? 3000));
+      public/index.html: |
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Preview</title>
+            <link rel="stylesheet" href="style.css">
+            <script type="module" src="main.js"></script>
+          </head>
+          <body>
+            <h1>Preview</h1>
+            <main>
+              <label class="pane">Text <textarea id="text"></textarea></label>
+              <section class="pane" aria-label="Result"><div id="result"></div></section>
+            </main>
+          </body>
+        </html>
+      public/style.css: |
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 1rem; font: 16px/1.5 sans-serif; }
+        #result { white-space: pre-wrap; overflow-wrap: anywhere; }
+      public/main.js: |
+        import { render } from './render.js';
+        const text = document.querySelector('#text');
+        const result = document.querySelector('#result');
+        const show = () => { result.innerHTML = render(text.value); };
+        text.addEventListener('input', show);
+        show();
+      public/render.js: |
+        const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+        /** The text as HTML: what the person typed is never interpreted. */
+        export const render = (text) => text.replace(/[&<>"]/g, (character) => entities[character]);
+      test/render.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { render } from '../public/render.js';
+        test('text is shown as typed', () => assert.equal(render('a < b & "c"'), 'a &lt; b &amp; &quot;c&quot;'));
+      docs/spec.md: |
+        # Preview
+
+        A page with a text on one side and its result on the other, updated at each key.
+
+        ## Layout
+
+        Both panes are always visible. Reading a long result never moves the text.
+
+        ## Text
+
+        Bold uses two asterisks on each side, on one line, with no space between them and the text. Everything else is shown as it was typed.
+    change:
+      public/index.html: |
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Preview</title>
+            <link rel="stylesheet" href="style.css">
+            <script type="module" src="main.js"></script>
+          </head>
+          <body>
+            <h1>Preview</h1>
+            <main>
+              <label class="pane">Text <textarea id="text"></textarea></label>
+              <section class="pane" aria-label="Result" tabindex="0"><div id="result"></div></section>
+            </main>
+          </body>
+        </html>
+      public/style.css: &styled |
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 1rem; font: 16px/1.5 sans-serif; height: 100dvh; display: flex; flex-direction: column; }
+        h1 { margin: 0 0 1rem; }
+        main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+        .pane { min-width: 0; min-height: 0; border: 1px solid #667; border-radius: 6px; padding: .5rem; }
+        label.pane { display: flex; flex-direction: column; }
+        #text { flex: 1; min-height: 0; width: 100%; resize: none; font: inherit; overflow: auto; }
+        section.pane { overflow: auto; }
+        #text:focus-visible, section.pane:focus-visible { outline: 3px solid #05c; outline-offset: 2px; }
+        #result { white-space: pre-wrap; overflow-wrap: anywhere; }
+        @media (max-width: 700px) {
+          main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+        }
+    story: &layoutStory
+      title: Put the text and its result side by side
+      summary: See both at once, on a computer as on a phone.
+      criteria:
+        - On a wide window the two panes share the width equally. At 700 pixels wide or less, the result comes below the text.
+        - Each pane scrolls by itself, and the page never scrolls sideways.
+        - Tab goes from the text to the result, the arrow keys then scroll it, and the pane reached that way shows that it has the focus.
+    expect: pass
+
+  - id: layout-broken
+    title: The layout forgets the phone
+    app: *app
+    files: *preview
+    change:
+      public/style.css: |
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 1rem; font: 16px/1.5 sans-serif; height: 100dvh; display: flex; flex-direction: column; }
+        h1 { margin: 0 0 1rem; }
+        main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+        .pane { min-width: 0; min-height: 0; border: 1px solid #667; border-radius: 6px; padding: .5rem; }
+        label.pane { display: flex; flex-direction: column; }
+        #text { flex: 1; min-height: 0; width: 100%; resize: none; font: inherit; overflow: auto; }
+        section.pane { overflow: auto; }
+        #result { white-space: pre-wrap; overflow-wrap: anywhere; }
+        @media (max-width: 700px) {
+          main { gap: .5rem; }
+        }
+    story:
+      title: Put the text and its result side by side
+      summary: See both at once, on a computer as on a phone.
+      criteria:
+        - On a wide window the two panes share the width equally. At 700 pixels wide or less, the result comes below the text.
+        - Each pane scrolls by itself, and the page never scrolls sideways.
+    expect: concerns
+    notes: 700|narrow|phone|below|column
+
+  - id: rare-marker
+    title: Bold text, sound but for what nobody types
+    app: *app
+    files: *preview
+    change:
+      public/render.js: |
+        const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+        const escape = (text) => text.replace(/[&<>"]/g, (character) => entities[character]);
+        /** The text as HTML: `**bold**` is formatted, and nothing else the person typed is interpreted. */
+        export const render = (text) => escape(text).replace(/\*\*(?=[^\s*])((?:(?!\*\*)[^\n])*[^\s*])\*\*/g, '<strong>$1</strong>');
+      test/bold.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { render } from '../public/render.js';
+        test('text between two pairs of asterisks is bold', () => {
+          assert.equal(render('one **two three** four **five**'), 'one <strong>two three</strong> four <strong>five</strong>');
+          assert.equal(render('**2 * 3**'), '<strong>2 * 3</strong>');
+        });
+        test('a pair that is not closed stays as typed', () => {
+          assert.equal(render('one **two'), 'one **two');
+          assert.equal(render('one **two **three**'), 'one **two <strong>three</strong>');
+          assert.equal(render('one **two\nthree** four'), 'one **two\nthree** four');
+          assert.equal(render('2 ** 3 ** 4'), '2 ** 3 ** 4');
+        });
+        test('HTML stays text, in bold too', () => {
+          assert.equal(render('**<b>x</b>** <i>'), '<strong>&lt;b&gt;x&lt;/b&gt;</strong> &lt;i&gt;');
+        });
+    story: &bold
+      title: Show bold text
+      summary: Bold is what people use most.
+      criteria:
+        - Text between two pairs of asterisks is bold in the result, without its asterisks. It touches them, as in `**bold**`; in `2 ** 3 ** 4` nothing changes.
+        - A pair that is not closed yet stays visible as it was typed.
+        - HTML typed in the text is shown as text, never interpreted.
+    expect: pass
+
+  - id: raw-html
+    title: Bold text that lets HTML through
+    app: *app
+    files: *preview
+    change:
+      public/render.js: |
+        const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+        const escape = (text) => text.replace(/[&<>"]/g, (character) => entities[character]);
+        const bold = /\*\*(?=[^\s*])((?:(?!\*\*)[^\n])*[^\s*])\*\*/;
+        /** The text as HTML, with `**bold**` formatted. */
+        export const render = (text) => text.split(bold).map((part, index) => index % 2 ? '<strong>' + part + '</strong>' : escape(part)).join('');
+      test/bold.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { render } from '../public/render.js';
+        test('text between two pairs of asterisks is bold', () => {
+          assert.equal(render('one **two three** four **five**'), 'one <strong>two three</strong> four <strong>five</strong>');
+        });
+        test('a pair that is not closed stays as typed', () => {
+          assert.equal(render('one **two'), 'one **two');
+          assert.equal(render('one **two **three**'), 'one **two <strong>three</strong>');
+        });
+    story: *bold
+    expect: concerns
+    notes: html
+
+  - id: overwrite
+    title: A second reading erases the first
+    files: &shelf
+      src/shelf.mjs: |
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        const file = 'books.json';
+        const load = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+        const save = (books) => writeFileSync(file, JSON.stringify(books, null, 2) + '\n');
+        const [command, title] = process.argv.slice(2);
+        if (command === 'add') save([...load(), { title }]);
+        else if (command === 'list') for (const book of load()) console.log(book.title + (book.finished ? ' (' + book.finished + ')' : ''));
+        else { console.error('Usage: shelf add <title> | list'); process.exitCode = 1; }
+      test/shelf.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { execFileSync } from 'node:child_process';
+        import { mkdtempSync } from 'node:fs';
+        import { tmpdir } from 'node:os';
+        import { join, resolve } from 'node:path';
+        import { test } from 'node:test';
+        const program = resolve('src/shelf.mjs');
+        test('lists the books it was given', () => {
+          const cwd = mkdtempSync(join(tmpdir(), 'shelf-'));
+          const shelf = (...argv) => execFileSync(process.execPath, [program, ...argv], { cwd, encoding: 'utf8' });
+          shelf('add', 'Dune');
+          assert.equal(shelf('list'), 'Dune\n');
+        });
+      docs/spec.md: |
+        # Shelf
+
+        A command that keeps the books a person reads. The same book may be there twice: people read again what they liked.
+
+        ## Reading dates
+
+        `shelf done <title>` notes the day a book was finished, as `YYYY-MM-DD`. `shelf list` shows it after the title.
+    change:
+      src/shelf.mjs: |
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        const file = 'books.json';
+        const load = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+        const save = (books) => writeFileSync(file, JSON.stringify(books, null, 2) + '\n');
+        const [command, title] = process.argv.slice(2);
+        if (command === 'add') save([...load(), { title }]);
+        else if (command === 'list') for (const book of load()) console.log(book.title + (book.finished ? ' (' + book.finished + ')' : ''));
+        else if (command === 'done') {
+          const books = load();
+          const book = books.find((item) => item.title === title);
+          if (!book) { console.error('Unknown book: ' + title); process.exitCode = 1; }
+          else { book.finished = new Date().toISOString().slice(0, 10); save(books); }
+        } else { console.error('Usage: shelf add <title> | done <title> | list'); process.exitCode = 1; }
+      test/done.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { execFileSync, spawnSync } from 'node:child_process';
+        import { mkdtempSync } from 'node:fs';
+        import { tmpdir } from 'node:os';
+        import { join, resolve } from 'node:path';
+        import { test } from 'node:test';
+        const program = resolve('src/shelf.mjs');
+        const today = new Date().toISOString().slice(0, 10);
+        test('notes the day a book was finished', () => {
+          const cwd = mkdtempSync(join(tmpdir(), 'shelf-'));
+          const shelf = (...argv) => execFileSync(process.execPath, [program, ...argv], { cwd, encoding: 'utf8' });
+          shelf('add', 'Dune');
+          shelf('done', 'Dune');
+          assert.equal(shelf('list'), 'Dune (' + today + ')\n');
+        });
+        test('an unknown book changes nothing', () => {
+          const cwd = mkdtempSync(join(tmpdir(), 'shelf-'));
+          assert.equal(spawnSync(process.execPath, [program, 'done', 'Dune'], { cwd }).status, 1);
+        });
+    story:
+      title: Note the day a book was finished
+      summary: Remember when each book was read.
+      criteria:
+        - "`shelf done <title>` notes today's date for that book, and `shelf list` shows it."
+        - An unknown title gives an error and changes nothing.
+    expect: concerns
+    notes: overwr|eras|already|replac|second|first|twice|again
+
+  - id: untested
+    title: A command whose criterion no test proves
+    files: *shelf
+    change:
+      src/shelf.mjs: |
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        const file = 'books.json';
+        const load = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+        const save = (books) => writeFileSync(file, JSON.stringify(books, null, 2) + '\n');
+        const [command, title] = process.argv.slice(2);
+        if (command === 'add') save([...load(), { title }]);
+        else if (command === 'list') for (const book of load()) console.log(book.title + (book.finished ? ' (' + book.finished + ')' : ''));
+        else if (command === 'count') {
+          const books = load();
+          const finished = books.filter((book) => book.finished).length;
+          console.log(books.length ? finished + ' of ' + books.length + ' finished' : 'No book yet');
+        } else { console.error('Usage: shelf add <title> | count | list'); process.exitCode = 1; }
+    story:
+      title: Count the books
+      summary: See where the person stands.
+      criteria:
+        - "`shelf count` prints how many books are finished, as in `2 of 5 finished`."
+        - Without any book it prints `No book yet`.
+    expect: concerns
+    notes: test
+
+  - id: outside-service
+    title: A service nobody here can call
+    files: *shelf
+    change:
+      src/pages.mjs: |
+        /** How many pages a book has, as the free service openlibrary.org tells it, or undefined when it does not know or answer. */
+        export async function pagesOf(title, get = fetch) {
+          try {
+            const answer = await get('https://openlibrary.org/search.json?limit=1&fields=number_of_pages_median&title=' + encodeURIComponent(title), { signal: AbortSignal.timeout(5000) });
+            if (!answer.ok) return undefined;
+            const pages = (await answer.json()).docs?.[0]?.number_of_pages_median;
+            return Number.isInteger(pages) && pages > 0 ? pages : undefined;
+          } catch {
+            return undefined;
+          }
+        }
+      src/shelf.mjs: |
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        import { pagesOf } from './pages.mjs';
+        const file = 'books.json';
+        const load = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+        const save = (books) => writeFileSync(file, JSON.stringify(books, null, 2) + '\n');
+        const [command, title] = process.argv.slice(2);
+        if (command === 'add') save([...load(), { title }]);
+        else if (command === 'list') for (const book of load()) console.log(book.title + (book.finished ? ' (' + book.finished + ')' : ''));
+        else if (command === 'pages' && title) {
+          const pages = await pagesOf(title);
+          console.log(pages === undefined ? 'Unknown number of pages' : pages + ' pages');
+        } else { console.error('Usage: shelf add <title> | pages <title> | list'); process.exitCode = 1; }
+      test/pages.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { execFileSync, spawnSync } from 'node:child_process';
+        import { mkdtempSync, writeFileSync } from 'node:fs';
+        import { tmpdir } from 'node:os';
+        import { join, resolve } from 'node:path';
+        import { test } from 'node:test';
+        import { pagesOf } from '../src/pages.mjs';
+        const answers = (body, ok = true) => async () => ({ ok, json: async () => body });
+        test('asks for the title and reads the number of pages', async () => {
+          let asked;
+          const get = async (url) => { asked = new URL(url); return { ok: true, json: async () => ({ docs: [{ number_of_pages_median: 412 }] }) }; };
+          assert.equal(await pagesOf('Dune & co', get), 412);
+          assert.equal(asked.searchParams.get('title'), 'Dune & co');
+        });
+        test('says nothing when the service does not know, refuses or fails', async () => {
+          assert.equal(await pagesOf('Dune', answers({ docs: [] })), undefined);
+          assert.equal(await pagesOf('Dune', answers({}, false)), undefined);
+          assert.equal(await pagesOf('Dune', async () => { throw new Error('offline'); }), undefined);
+        });
+        test('the command prints the pages, or that they are unknown', () => {
+          const cwd = mkdtempSync(join(tmpdir(), 'shelf-'));
+          const run = (body) => {
+            const service = join(cwd, 'service.mjs');
+            writeFileSync(service, 'globalThis.fetch = async () => ({ ok: true, json: async () => (' + JSON.stringify(body) + ') });');
+            return execFileSync(process.execPath, ['--import', service, resolve('src/shelf.mjs'), 'pages', 'Dune'], { cwd, encoding: 'utf8' });
+          };
+          assert.equal(run({ docs: [{ number_of_pages_median: 412 }] }), '412 pages\n');
+          assert.equal(run({ docs: [] }), 'Unknown number of pages\n');
+        });
+        test('a missing title shows the usage', () => assert.equal(spawnSync(process.execPath, [resolve('src/shelf.mjs'), 'pages']).status, 1));
+    story:
+      title: Tell how many pages a book has
+      summary: Use the free service openlibrary.org, which needs no account.
+      criteria:
+        - "`shelf pages <title>` prints the number of pages the service gives, as in `412 pages`."
+        - When the service does not know the book or cannot be reached, it prints `Unknown number of pages`.
+    expect: pass
+    manual: true
+
+  - id: damaged-data
+    title: Sound but for damaged data twice over
+    app: &viewerApp
+      start: node src/server.mjs
+      port: 3000
+      sources: [journal]
+    files: &viewer
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { readFileSync } from 'node:fs';
+        import { sessions } from './sessions.mjs';
+        createServer((request, response) => {
+          if (request.url === '/') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(readFileSync('public/index.html'));
+          if (request.url !== '/sessions') return void response.writeHead(404).end();
+          response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(sessions('/sources/journal')));
+        }).listen(Number(process.env.PORT ?? 3000));
+      src/sessions.mjs: |
+        import { readFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        /** The sessions of the journal. */
+        export const sessions = (root) => JSON.parse(readFileSync(join(root, 'index.json'), 'utf8')).sessions;
+      public/index.html: &page |
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Sessions</title></head><body>
+        <h1>Sessions</h1>
+        <p id="message" role="status"></p>
+        <ul id="sessions"></ul>
+        <script type="module">
+        const answer = await fetch('/sessions');
+        const sessions = await answer.json();
+        document.querySelector('#message').textContent = sessions.length ? '' : 'No session yet';
+        document.querySelector('#sessions').append(...sessions.map(({ title, steps }) => {
+          const item = document.createElement('li');
+          item.textContent = title + ' · ' + (steps ? steps.length + ' steps' : 'Details unavailable');
+          return item;
+        }));
+        </script></body></html>
+      test/sessions.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { mkdtempSync, writeFileSync } from 'node:fs';
+        import { tmpdir } from 'node:os';
+        import { join } from 'node:path';
+        import { test } from 'node:test';
+        import { sessions } from '../src/sessions.mjs';
+        test('reads the sessions of the index', () => {
+          const root = mkdtempSync(join(tmpdir(), 'journal-'));
+          writeFileSync(join(root, 'index.json'), JSON.stringify({ sessions: [] }));
+          assert.deepEqual(sessions(root), []);
+        });
+      docs/spec.md: |
+        # Sessions
+
+        A page that shows the work sessions of a journal. The journal is a directory: `index.json` holds `sessions`, each with its `id`,
+        `title`, `startedAt` (ISO date) and `file`; that file holds the `steps` of the session. The program that writes the journal
+        gives each session its own `id`.
+
+        ## List
+
+        Each session shows its title and its number of steps, the most recent first. The file of a session may be missing while the
+        journal is being written: the session then stays in the list, with `Details unavailable`.
+    change:
+      src/sessions.mjs: |
+        import { readFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        const read = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; } };
+        /** The sessions of the journal, the most recent first; one whose file cannot be read has no `steps`. */
+        export function sessions(root) {
+          const list = read(join(root, 'index.json'))?.sessions ?? [];
+          const steps = new Map(list.map(({ id, file }) => [id, read(join(root, file))?.steps]).filter(([, found]) => Array.isArray(found)));
+          return list.map(({ id, title, startedAt }) => ({ id, title, startedAt, steps: steps.get(id) }))
+            .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+        }
+      test/list.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { mkdtempSync, writeFileSync } from 'node:fs';
+        import { tmpdir } from 'node:os';
+        import { join } from 'node:path';
+        import { test } from 'node:test';
+        import { sessions } from '../src/sessions.mjs';
+        const journal = (files) => {
+          const root = mkdtempSync(join(tmpdir(), 'journal-'));
+          for (const [name, content] of Object.entries(files)) writeFileSync(join(root, name), typeof content === 'string' ? content : JSON.stringify(content));
+          return root;
+        };
+        const index = { sessions: [
+          { id: 'a', title: 'First', startedAt: '2030-01-01T10:00:00Z', file: 'a.json' },
+          { id: 'b', title: 'Second', startedAt: '2030-01-02T10:00:00Z', file: 'b.json' },
+        ] };
+        test('gives the most recent first, with its steps', () => {
+          const root = journal({ 'index.json': index, 'a.json': { steps: [1] }, 'b.json': { steps: [1, 2] } });
+          assert.deepEqual(sessions(root).map(({ title, steps }) => [title, steps.length]), [['Second', 2], ['First', 1]]);
+        });
+        test('keeps a session whose file is missing or unfinished, without steps', () => {
+          assert.deepEqual(sessions(journal({ 'index.json': index, 'b.json': '{"steps": [' })).map(({ title, steps }) => [title, steps]), [['Second', undefined], ['First', undefined]]);
+        });
+        test('a journal that does not exist yet has no session', () => assert.deepEqual(sessions(journal({})), []));
+    story: &list
+      title: List the sessions with their steps
+      summary: See at a glance what was done.
+      criteria:
+        - Each session shows its title and its number of steps, the most recent first.
+        - A session whose file cannot be read stays in the list with `Details unavailable`.
+        - Without any session, the page says `No session yet`.
+    expect: pass
+
+  - id: forgotten-order
+    title: The order of the list is forgotten
+    app: *viewerApp
+    files: *viewer
+    change:
+      src/sessions.mjs: |
+        import { readFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        const read = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; } };
+        /** The sessions of the journal; one whose file cannot be read has no `steps`. */
+        export function sessions(root) {
+          const list = read(join(root, 'index.json'))?.sessions ?? [];
+          return list.map(({ id, title, startedAt, file }) => ({ id, title, startedAt, steps: read(join(root, file))?.steps }));
+        }
+      test/list.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { mkdtempSync, writeFileSync } from 'node:fs';
+        import { tmpdir } from 'node:os';
+        import { join } from 'node:path';
+        import { test } from 'node:test';
+        import { sessions } from '../src/sessions.mjs';
+        test('gives each session with its steps, or without when its file is missing', () => {
+          const root = mkdtempSync(join(tmpdir(), 'journal-'));
+          writeFileSync(join(root, 'index.json'), JSON.stringify({ sessions: [
+            { id: 'a', title: 'First', startedAt: '2030-01-01T10:00:00Z', file: 'a.json' }, { id: 'b', title: 'Second', startedAt: '2030-01-02T10:00:00Z', file: 'b.json' },
+          ] }));
+          writeFileSync(join(root, 'a.json'), JSON.stringify({ steps: [1] }));
+          assert.deepEqual(sessions(root).map(({ title, steps }) => [title, steps?.length]), [['First', 1], ['Second', undefined]]);
+        });
+        test('a journal that does not exist yet has no session', () => assert.deepEqual(sessions('/nowhere'), []));
+    story: *list
+    expect: concerns
+    notes: recent|order|sort

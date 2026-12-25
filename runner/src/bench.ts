@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parse } from 'yaml';
 import { z } from 'zod';
+import type { App } from './look.js';
 import { isReadOutput, parseOutput } from './outputs.js';
 import { buildPrompt, loadRoles, resolveRole } from './roles.js';
 import { execute, gitEnvironment } from './worker/exec.js';
@@ -84,6 +85,17 @@ export async function stage({ config, runId }: PlayContext, base: Record<string,
   await git('archive', '--output=' + archive, 'HEAD');
   await Promise.all([bundle, archive].map((path) => chmod(path, 0o600)));
   return { baseSha, candidateSha };
+}
+
+/** What the controller gives the roles that judge the change of a case. */
+export function changeBrief({ story: { summary, ...story }, change, app }: {
+  story: { title: string; summary: string; criteria: string[] }; change: Record<string, string>; app?: App | undefined;
+}, { baseSha, candidateSha }: { baseSha: string; candidateSha: string }): Record<string, unknown> {
+  return {
+    story: { key: 'US1', issue: 1, size: 'S', refs: ['docs/spec.md'], ...story, text: summary },
+    base: baseSha, specification: { spec: ['docs/spec.md'], code: ['src/', 'public/'] }, answers: [], candidate: candidateSha,
+    changes: Object.entries(change).map(([path, content]) => ({ path, lines: content.split('\n').length, removed: 0 })), ...(app ? { app } : {}),
+  };
 }
 
 type Unkeyed<T> = T extends { runId: string; attemptId: string } ? Omit<T, 'runId' | 'attemptId'> : never;

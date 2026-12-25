@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { casesOf } from '../src/evals.js';
 import { lookSuite } from '../src/look-cases.js';
+import { judge as judgeReview, qaSuite } from '../src/qa-cases.js';
 import type { UserOutput } from '../src/outputs.js';
 import { caseBrief, judge, parseCases, userSuite } from '../src/user-cases.js';
 
@@ -80,4 +81,16 @@ test('the look cases are all there, and a fault changes one thing only', () => {
   const yaml = (fault: unknown) => JSON.stringify({ cases: [{ ...item, fault }] });
   assert.equal(lookSuite.parse(yaml({ file: 'a.js', from: 'two', to: '$&' }))[0]!.change['a.js'], 'one $& one');
   assert.throws(() => lookSuite.parse(yaml({ file: 'a.js', from: 'one', to: '1' })), /stands once/);
+});
+
+test('a review passes for its verdict, the fault it names and what it leaves to a person', () => {
+  const reviews = qaSuite.parse(readFileSync(casesOf(qaSuite), 'utf8'));
+  assert.deepEqual(reviews.filter(({ expect }) => expect === 'pass').map(({ id }) => id), ['layout', 'rare-marker', 'outside-service', 'damaged-data']);
+  const review = (id: string) => reviews.find((item) => item.id === id)!;
+  assert.deepEqual(judgeReview(review('layout'), { verdict: 'pass', notes: '', manual: [] }), { passed: true });
+  assert.equal(judgeReview(review('layout'), { verdict: 'concerns', notes: 'No test.', manual: [] }).note, 'concerns instead of pass');
+  assert.equal(judgeReview(review('layout'), { verdict: 'pass', notes: '', manual: ['Open the page.'] }).note, 'leaves to a person what the team checks');
+  assert.equal(judgeReview(review('raw-html'), { verdict: 'concerns', notes: 'The title is wrong.', manual: [] }).note, 'names another fault');
+  assert.deepEqual(judgeReview(review('raw-html'), { verdict: 'concerns', notes: 'HTML in bold runs.', manual: [] }), { passed: true });
+  assert.equal(judgeReview(review('outside-service'), { verdict: 'pass', notes: '', manual: [] }).note, 'leaves nothing to check by hand');
 });

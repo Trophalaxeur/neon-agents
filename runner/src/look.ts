@@ -27,7 +27,7 @@ export const maxVisits = 4;
 export const maxShots = 3;
 
 /** `target`: the path of a page for `open`, a Playwright selector otherwise. `value`: a text, a key, an option or a size. */
-const step = z.strictObject({ action: z.enum(stepActions), target: z.string().trim().max(300), value: z.string().max(500) });
+const step = z.strictObject({ action: z.enum(stepActions), target: z.string().trim().max(300), value: z.string().max(2000) });
 
 /** What one person does in a row, in a fresh browser. */
 export const visitSchema = z.strictObject({ name: z.string().trim().min(1).max(120), steps: z.array(step).min(1).max(25) });

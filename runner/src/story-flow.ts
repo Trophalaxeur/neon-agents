@@ -878,7 +878,7 @@ export class StoryFlow extends GraphFlow {
       },
       qa: async (sha, _criteria, cycle) => {
         const result = await this.roleTurn(project, run, thread, material, {
-          name: 'qa', key: 'qa-' + cycle, packages: await packagesOf(sha), input: { ...shared, candidate: sha, changes: changed(sha) }, inputs: [...inputs, { type: 'candidate', ref: sha, from: 'dev' }],
+          name: 'qa', key: 'qa-' + cycle, packages: await packagesOf(sha), input: { ...shared, candidate: sha, changes: changed(sha), ...(contract.app ? { app: contract.app } : {}) }, inputs: [...inputs, { type: 'candidate', ref: sha, from: 'dev' }],
         });
         return result.kind === 'done' ? result.content as QaOutput : { verdict: 'not_run', notes: result.reason };
       },

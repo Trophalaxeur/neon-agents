@@ -1,6 +1,6 @@
 ---
 name: visit
-version: 1.3.0
+version: 1.3.1
 persona: Ginette
 summary: Writes what to do in the application to see whether a change does what its story asks.
 access: read
@@ -21,7 +21,7 @@ application keeps is shared, in the order of the visits. At most 25 steps each. 
 `value`; leave empty what the action does not use.
 - `open`: go to the page `target`, a path such as `/`. Every visit starts with it.
 - `click`: click `target`.
-- `type`: replace the text of the field `target` with `value`.
+- `type`: replace the text of the field `target` with `value`, 2,000 characters at most.
 - `choose`: pick the option `value` of the list `target`.
 - `press`: press the key `value`, such as `Enter`, in the field `target`, or anywhere when `target` is empty.
 - `see`: `target` must become visible within five seconds. `gone`: it must not be visible, or stop being so.

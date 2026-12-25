@@ -366,6 +366,12 @@ a real run. Play them all after any change to `roles/visit/ROLE.md`, `roles/look
 `visit@1.1.0 look@1.1.0` on `gpt-6.3-astra`: 19 turns of 19 as expected (every case once, three of
 them three more times), about 40,000 tokens a turn.
 
+**Checking the review.** Bernard (role `qa`) reads the change before that, against the criteria. What a person would meet in ordinary use
+goes back to dev; the rare cases he saw are kept in the journal of the story, and what only a browser shows is left to Ginette.
+`evals/qa.yaml` holds small changes, sound or not, and `neon eval qa` plays them. Last run: 2026-12-25, `qa@1.4.0` on
+`gpt-6.3-astra`: 27 turns of 27 as expected (nine cases, three times each), about 34,000 tokens a turn. With the former text, each of the four sound
+changes tried went back to dev.
+
 **Online.** Once the base branch holds a lot, by itself or by `/neon promote`, the controller hands the archive of that commit to the
 test environment, a third service (`neon apps --config <file>`, `src/apps/`) under its own user:
 

@@ -1,7 +1,7 @@
 // The cases of the `visit` and `look` roles: a change to a small application, really used in the browser, and whether a
 // user would notice a fault. Played by `neon eval look`.
 import { z } from 'zod';
-import { agentTurn, caseId, files, readCases, settled, stage, text, type Play, type Suite } from './bench.js';
+import { agentTurn, caseId, changeBrief, files, readCases, settled, stage, text, type Play, type Suite } from './bench.js';
 import { appSchema, type PlayReport } from './look.js';
 import { storyDraft, type LookOutput, type VisitOutput } from './outputs.js';
 import { maxLooks } from './story-flow.js';
@@ -26,13 +26,9 @@ export type LookCase = z.output<typeof caseSchema>;
 export const parseCases = (yaml: string) => readCases(caseSchema, yaml);
 
 const play: Play<LookCase> = async (context, item) => {
-  const { baseSha, candidateSha } = await stage(context, item.files, item.change);
-  const { summary, ...story } = item.story;
-  const input = {
-    story: { key: 'US1', issue: 1, size: 'S', refs: ['docs/spec.md'], ...story, text: summary },
-    base: baseSha, specification: { spec: ['docs/spec.md'], code: ['src/', 'public/'] }, answers: [], candidate: candidateSha,
-    changes: Object.entries(item.change).map(([path, content]) => ({ path, lines: content.split('\n').length, removed: 0 })), app: item.app,
-  };
+  const staged = await stage(context, item.files, item.change);
+  const { baseSha, candidateSha } = staged;
+  const input = changeBrief(item, staged);
   let unclear: { visits: PlayReport['visits']; why: string } | undefined;
   for (let round = 1; ; round++) {
     const { visits } = await agentTurn(context, 'visit', 'visit-' + round, baseSha, { ...input, ...(unclear ? { unclear } : {}) }) as VisitOutput;
