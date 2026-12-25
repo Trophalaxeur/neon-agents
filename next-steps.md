@@ -2,6 +2,13 @@
 
 Newest first. Each entry says why it was left out and when it is needed.
 
+## Reviews that never run out of remarks
+
+The second story of the viewer rehearsed on 2026-12-25 took an hour for six rounds: each version was sound on its criteria, and each review
+found a finer case about the focus or the reading position after a refresh. The rounds are bounded (one correction, then Ginette may send the
+story back twice), yet four of them brought nothing a visitor would notice. Bernard could say how much each concern matters, so that a minor one
+is listed in the report instead of starting a round. **When a second request spends more time on corrections than on its first versions.**
+
 ## Change the contract of a project Neon created
 
 Neon keeps the commit whose `.neon/config.json` it obeys, and agents cannot write there. For a project of the configuration, the operator
