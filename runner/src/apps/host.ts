@@ -1,7 +1,7 @@
 // Keeps the applications of the projects online, one confined container each. A new version first runs beside the one
 // online, on fresh data, where a browser plays the visits of its last story. Then it takes the place and the data of the
 // former version; if it does not answer there, that version comes back with a copy of the data made before.
-import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { get } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { appSchema, playReport, type App, type PlayReport, type PlayRequest, type Visit } from '../look.js';
 import { execute, workerEnvironment } from '../worker/exec.js';
-import { checkedPodman, exists, podman, removeContainer } from '../worker/podman.js';
+import { checkedPodman, exists, podman, removeContainer, sourceVolumes } from '../worker/podman.js';
 import { sha as shaSchema } from '../worker/protocol.js';
 import { atomicJSON, isMissing, trustedFile } from '../worker/workspace.js';
 import { appName, deploymentSchema, type AppsConfig, type AppsRequest, type AppsResponse, type AppsResult } from './protocol.js';
@@ -19,10 +19,12 @@ type Refusal = { reason: string; log?: string };
 
 const startMs = 20_000;
 const playMs = 180_000;
+const installMs = 180_000;
 /** An application that writes more than this is stopped: a full disk would stop Neon itself. */
 const maxDataKb = 1024 * 1024;
 const forwardPath = fileURLToPath(new URL('forward.js', import.meta.url));
 const playerPath = fileURLToPath(new URL('../worker/player.js', import.meta.url));
+const installerPath = fileURLToPath(new URL('../worker/install.js', import.meta.url));
 const currentSchema = z.strictObject({ sha: shaSchema, app: appSchema });
 const switchingSchema = z.strictObject({ sha: shaSchema });
 
@@ -212,10 +214,35 @@ export class AppHost {
     if (code !== 0) throw new Error('The archive of the application could not be read');
     if (app.data) await mkdir(join(release, app.data), { recursive: true, mode: 0o700 });
 
-    const refusal = await this.#trial(request, release) ?? await this.#switch(request);
+    const refusal = (request.packages ? await this.#install(name, release) : undefined) ?? await this.#trial(request, release) ?? await this.#switch(request);
     const kept = (await this.#current(name))?.sha;
     for (const old of await readdir(releases)) if (old !== kept) await rm(join(releases, old), { recursive: true, force: true });
     return refusal;
+  }
+
+  /** The packages of a release, as its lock file says. */
+  async #install(name: string, release: string): Promise<Refusal | undefined> {
+    const installer = 'neon-install-' + name;
+    const out = join(this.#paths(name).root, 'installed');
+    await removeContainer(installer);
+    await rm(out, { recursive: true, force: true });
+    await mkdir(out, { mode: 0o700 });
+    try {
+      await checkedPodman([...this.#confined(installer, name, '1g', 'slirp4netns:allow_host_loopback=false'), '--cpus=2', '--timeout', String(installMs / 1000),
+        '--volume', release + ':/run/wanted:ro', '--volume', installerPath + ':/opt/install/install.js:ro', '--volume', out + ':/out:rw',
+        '--entrypoint', '/usr/local/bin/node', this.config.image, '/opt/install/install.js', '/run/wanted', '/out',
+      ], 'create the installer');
+      await checkedPodman(['start', '--', installer], 'start the installer');
+      const { code, stdout } = await podman(['wait', '--', installer], undefined, installMs + 15_000);
+      const status = code === 0 ? stdout.trim() : 'none';
+      if (status === '1') return { reason: 'Its packages cannot be installed.', log: await printed(installer) };
+      if (status !== '0') throw new Error('The packages could not be installed');
+      await rename(join(out, 'node_modules'), join(release, 'node_modules'));
+      return undefined;
+    } finally {
+      await removeContainer(installer);
+      await rm(out, { recursive: true, force: true });
+    }
   }
 
   /** The new version on fresh data, out of reach of the web server. */
@@ -333,6 +360,7 @@ export class AppHost {
     await removeContainer(id);
     await checkedPodman([...this.#confined(id, name, '512m'), '--cpus=1', '--env', 'PORT=' + app.port, '--workdir', '/app',
       '--volume', release + ':/app:ro', ...(app.data ? ['--volume', data + ':/app/' + app.data.replace(/\/$/, '') + ':rw'] : []),
+      ...sourceVolumes(this.config.sourcesDir, app.sources),
       '--volume', sockets + ':/run/app:rw', '--volume', forwardPath + ':/opt/neon/forward.js:ro',
       '--entrypoint', '/bin/bash', this.config.image, '-c', starter, 'neon-app', app.start,
     ], 'create the application');
@@ -340,10 +368,10 @@ export class AppHost {
   }
 
   /** Root in there is the user of this service, without any capability, and owns the files it mounts. */
-  #confined(id: string, name: string, memory: string): string[] {
+  #confined(id: string, name: string, memory: string, network = 'none'): string[] {
     return [
       'create', '--name', id, '--label', label + name, '--pull=never', '--user', '0:0', '--read-only', '--cap-drop=ALL',
-      '--security-opt=no-new-privileges', '--network', 'none', '--pids-limit=128', '--memory=' + memory, '--log-driver=k8s-file', '--log-opt=max-size=1mb',
+      '--security-opt=no-new-privileges', '--network', network, '--pids-limit=128', '--memory=' + memory, '--log-driver=k8s-file', '--log-opt=max-size=1mb',
       '--tmpfs', '/tmp:rw,nosuid,nodev,size=320m,mode=1777', '--env', 'HOME=/tmp', '--env', 'TMPDIR=/tmp', '--env', 'LANG=C.UTF-8',
     ];
   }

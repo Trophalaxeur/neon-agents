@@ -13,7 +13,8 @@ import { workerEnvironment } from '../src/worker/exec.js';
 
 /**
  * Stands in for podman, and really runs the applications, on the host: a container is a process group, its mounts are
- * a copy of the release with a link to its data. The browser only says that every step works, except on `Missing`.
+ * a copy of the release with a link to its data. The browser only says that every step works, except on `Missing`. The
+ * installer has every package, except `nowhere`, and `offline` for want of a network.
  */
 const fakePodman = `
 const { spawn } = require("node:child_process");
@@ -41,6 +42,18 @@ switch (command) {
       })) }));
       break;
     }
+    if (name.startsWith("neon-install-")) {
+      const { dependencies } = JSON.parse(readFileSync(mounts["/run/wanted"] + "/package.json", "utf8"));
+      const status = dependencies.nowhere ? 1 : dependencies.offline ? 75 : 0;
+      writeFileSync(root + name + ".log", status ? "npm error" : "");
+      writeFileSync(file, JSON.stringify({ args, status }));
+      for (const [name] of Object.entries(dependencies)) {
+        mkdirSync(mounts["/out"] + "/node_modules/" + name, { recursive: true });
+        writeFileSync(mounts["/out"] + "/node_modules/" + name + "/package.json", JSON.stringify({ name, type: "module", exports: "./index.js" }));
+        writeFileSync(mounts["/out"] + "/node_modules/" + name + "/index.js", "export const total = 7;");
+      }
+      break;
+    }
     const app = root + name + ".app";
     rmSync(app, { recursive: true, force: true });
     cpSync(mounts["/app"], app, { recursive: true });
@@ -58,7 +71,7 @@ switch (command) {
   }
   case "inspect": console.log(alive(kept().pid) ? "running" : "exited"); break;
   case "logs": console.log(readFileSync(root + name + ".log", "utf8")); break;
-  case "wait": console.log("0"); break;
+  case "wait": console.log(kept().status ?? 0); break;
   case "rm": {
     // As podman does once its monitor was killed.
     if (existsSync(root + name + ".stuck")) { rmSync(root + name + ".stuck"); process.exit(125); }
@@ -94,7 +107,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 function setup(t: TestContext, name: string) {
   const root = mkdtempSync(join(tmpdir(), 'neon-apps-'));
   const config: AppsConfig = {
-    socketPath: join(root, 'service', 'apps.sock'), spoolDir: join(root, 'spool'), root: join(root, 'apps'), socketsDir: join(root, 'sockets'), image: 'localhost/neon-browser:test',
+    socketPath: join(root, 'service', 'apps.sock'), spoolDir: join(root, 'spool'), root: join(root, 'apps'), socketsDir: join(root, 'sockets'), image: 'localhost/neon-browser:test', sourcesDir: join(root, 'sources'),
   };
   mkdirSync(config.spoolDir, { mode: 0o750 });
   for (const dir of [config.root, config.socketsDir, join(root, 'service')]) mkdirSync(dir, { mode: 0o700 });
@@ -183,6 +196,27 @@ describe('the test environment', { concurrency: true }, () => {
     assert.equal(await page(), '3:seed:');
     assert.deepEqual(readdirSync(join(root, 'releases')), [c]);
     assert.ok(!existsSync(join(root, 'trial')));
+  });
+
+  test('a version runs with the packages of its lock file and the outside data it names', async (t) => {
+    const { root, config, request, deploy, page, calls } = setup(t, 'cellar');
+    const packaged = (letter: string, name: string) => {
+      const asked = request(letter, source('1').replace("import { createServer }", "import { total } from '" + name + "';\nimport { createServer }").replace("'1:'", 'total + \':\''));
+      const archive = join(config.spoolDir, 'cellar', asked.sha + '.tar');
+      writeFileSync(join(config.spoolDir, 'package.json'), JSON.stringify({ dependencies: { [name]: '1.0.0' } }));
+      execFileSync('tar', ['--append', '--file', archive, '--directory', config.spoolDir, 'package.json']);
+      return { ...asked, packages: true as const, app: { ...asked.app, sources: ['neon-journal'] } };
+    };
+    const refused = await deploy(packaged('a', 'nowhere'));
+    assert.ok(refused.outcome === 'refused' && refused.reason === 'Its packages cannot be installed.' && refused.log === 'npm error');
+    assert.equal((await deploy(packaged('b', 'offline'))).outcome, 'failed', 'that says nothing about the version');
+    assert.deepEqual(await deploy(packaged('c', 'tally')), { outcome: 'online', sha: c });
+    assert.equal(await page(), '7:seed:');
+    assert.ok(!existsSync(join(root, 'installed')));
+    const created = (id: string) => calls().findLast((call) => call[0] === 'create' && call[2] === id)!;
+    assert.equal(created('neon-install-cellar')[created('neon-install-cellar').indexOf('--network') + 1], 'slirp4netns:allow_host_loopback=false');
+    assert.equal(created('neon-app-cellar')[created('neon-app-cellar').indexOf('--network') + 1], 'none');
+    assert.ok(created('neon-app-cellar').includes(join(config.sourcesDir!, 'neon-journal') + ':/sources/neon-journal:ro'));
   });
 
   test('a restarted service puts everything back online, also after a switch that never ended', async (t) => {

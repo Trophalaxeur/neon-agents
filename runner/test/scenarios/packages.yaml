@@ -7,11 +7,13 @@ projects:
     autonomy: autonomous
     contract: { packages: npm, writePaths: [src/, test/, docs/, package.json], app: { start: node src/shelf.ts, port: 3000 } }
     writePaths: [src/, test/, docs/, package.json]
+testEnvironment: [online]
 steps:
   - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 package-typo\nneon-sim: us2 package-silent" }
   - comment: { issue: 1, author: maintainer, body: /neon start }
   - settle: true
 expect:
+  packaged: true
   lots: { lot-1: { status: done, merged: [US1, US2, US3] } }
   contents:
     main:package.json: tally

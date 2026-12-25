@@ -8,8 +8,8 @@ export const appName = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/
 const target = { name: appName, sha };
 
 export const appsRequestSchema = z.discriminatedUnion('op', [
-  /** Puts the archive the controller left as `<name>/<sha>.tar` online, if `visits` work on it with fresh data. */
-  z.strictObject({ op: z.literal('deploy'), ...target, app: appSchema, visits: z.array(visitSchema).max(maxVisits) }),
+  /** Puts the archive the controller left as `<name>/<sha>.tar` online, if `visits` work on it with fresh data. `packages`: those of its lock file go with it. */
+  z.strictObject({ op: z.literal('deploy'), ...target, app: appSchema, visits: z.array(visitSchema).max(maxVisits), packages: z.literal(true).optional() }),
   z.strictObject({ op: z.literal('status'), ...target }),
 ]);
 
@@ -46,6 +46,8 @@ export const appsConfigSchema = z.strictObject({
   socketsDir: absolutePath,
   /** Runs the applications, and the browser that tries them. */
   image,
+  /** Outside data an application may show, one directory each. */
+  sourcesDir: absolutePath.optional(),
 });
 
 export type AppsRequest = z.infer<typeof appsRequestSchema>;

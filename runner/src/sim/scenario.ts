@@ -77,6 +77,8 @@ const expectationSchema = z.strictObject({
   mailed: z.array(z.string().min(1)).optional(),
   /** Visits replayed at each deployment the test environment was asked for, the last one being the head of `main`. */
   deployed: z.array(z.number().int().nonnegative()).optional(),
+  /** Whether the last of them came with packages. */
+  packaged: z.boolean().optional(),
   mainUnchanged: z.literal(true).optional(),
   /** Branch whose head `main` must be at. */
   mainAt: z.string().min(1).optional(),
@@ -473,6 +475,7 @@ function check(expect: Expectation, context: CheckContext): string[] {
       failures.push('mails [' + mails.join(' | ') + '], expected [' + expect.mailed.join(' | ') + ']');
     }
   }
+  if (expect.packaged !== undefined && context.deployed.at(-1)?.packages !== expect.packaged) failures.push('packages of the last deployment: expected ' + expect.packaged);
   if (expect.deployed) {
     const visits = context.deployed.map((item) => item.visits);
     if (visits.join() !== expect.deployed.join()) failures.push('deployments with [' + visits.join(', ') + '] visits, expected [' + expect.deployed.join(', ') + ']');

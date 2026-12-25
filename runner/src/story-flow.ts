@@ -426,7 +426,8 @@ export class StoryFlow extends GraphFlow {
       if (known.state === 'finished') result = known.result;
       if (result.outcome === 'failed' && !last) {
         await work.stageApp(project, run.runId, sha, name);
-        const asked = await apps({ op: 'deploy', name, sha, app: contract.app, visits: this.lastVisits(state.lotOfRun(run.runId)!) });
+        const packages = contract.packages && work.pathExists(run.runId, sha, lockFile) ? { packages: true as const } : {};
+        const asked = await apps({ op: 'deploy', name, sha, app: contract.app, visits: this.lastVisits(state.lotOfRun(run.runId)!), ...packages });
         if (!asked.ok) throw new Error(asked.error);
         return wait(effect.attempts + 1);
       }

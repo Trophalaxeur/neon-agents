@@ -8,7 +8,7 @@ export const appOutcomes = ['online', 'refused', 'failed', 'lost', 'down'] as co
 
 export class InProcessApps {
   /** The deployments it was asked for. */
-  readonly asked: { sha: string; visits: number }[] = [];
+  readonly asked: { sha: string; visits: number; packages: boolean }[] = [];
   private readonly results = new Map<string, AppsResult>();
   private running: string | undefined;
 
@@ -28,7 +28,7 @@ export class InProcessApps {
       return result ? { ok: true, state: 'finished', result } : { ok: true, state: 'missing' };
     }
     if (!existsSync(join(this.spool, name, sha + '.tar'))) throw new Error('No archive was left');
-    this.asked.push({ sha, visits: request.visits.length });
+    this.asked.push({ sha, visits: request.visits.length, packages: request.packages === true });
     this.running = sha;
     this.results.delete(sha);
     if (outcome === 'online') this.results.set(sha, { outcome, sha });
