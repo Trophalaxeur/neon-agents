@@ -282,7 +282,10 @@ export class AppHost {
       ], 'create the browser');
       await checkedPodman(['start', '--', browser], 'start the browser');
       const { code, stdout } = await podman(['wait', '--', browser], undefined, playMs + 15_000);
-      if (code !== 0 || stdout.trim() !== '0') throw new Error('The browser did not finish');
+      if (code !== 0 || stdout.trim() !== '0') {
+        log('browser_failed', { name, printed: await printed(browser) });
+        throw new Error('The browser did not finish');
+      }
       const report = playReport.parse(JSON.parse(await readFile(join(out, 'report.json'), 'utf8')));
       // It answered this service an instant ago: the way between the two is at fault.
       if (!report.started) throw new Error('The browser could not reach the application');
