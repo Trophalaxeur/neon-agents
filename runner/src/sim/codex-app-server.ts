@@ -47,8 +47,11 @@ function turn(id: unknown, params: Record<string, unknown>): void {
 createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line) as { id?: unknown; method?: string; params?: Record<string, unknown> };
   const reply = (result: Record<string, unknown>) => emit({ id: message.id, result });
-  const mode = message.params?.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite';
-  const thread = { thread: { id: threadId, modelProvider: 'openai' }, modelProvider: 'openai', sandbox: { type: mode } };
+  const profile = message.params?.permissions;
+  const thread = {
+    thread: { id: threadId, modelProvider: 'openai' }, modelProvider: 'openai', sandbox: { type: profile === 'neon-read' ? 'readOnly' : 'workspaceWrite' },
+    activePermissionProfile: { id: profile },
+  };
   switch (message.method) {
     case 'initialize':
       reply({});

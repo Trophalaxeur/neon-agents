@@ -10,6 +10,8 @@ const fs = require('node:fs');
 const readline = require('node:readline');
 if (process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.GITHUB_TOKEN) process.exit(13);
 if (!process.argv.includes('web_search="disabled"')) process.exit(19);
+const profiles = process.argv.filter(argument => argument.startsWith('permissions.'));
+if (profiles.length !== 2 || !profiles.every(profile => /\\/auth\\.json"="deny"/.test(profile) && profile.includes('network={enabled=false}'))) process.exit(20);
 const write = event => process.stdout.write(JSON.stringify(event) + '\\n');
 let threadId = 'codex-thread';
 const turnId = 'codex-turn';
@@ -23,18 +25,21 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'initialize') reply({});
   if (method === 'account/read') reply({ account: { type: scenario === 'api-key' ? 'apiKey' : 'chatgpt' } });
   const read = scenario.startsWith('read');
-  const policy = read ? 'readOnly' : 'workspaceWrite';
+  const permissions = read ? 'neon-read' : 'neon-write';
+  const sandbox = { type: read ? 'readOnly' : 'workspaceWrite' };
   if (method === 'command/exec') {
-    if (params.sandboxPolicy.networkAccess !== false || params.sandboxPolicy.type !== policy) process.exit(14);
+    if (params.permissionProfile !== permissions) process.exit(14);
     reply({ exitCode: 0 });
   }
   if (method === 'thread/start' || method === 'thread/resume') {
     if (method === 'thread/resume') threadId = params.threadId;
-    if (params.sandbox !== (read ? 'read-only' : 'workspace-write')) process.exit(17);
-    reply({ thread: { id: threadId }, model: 'gpt-thread-default', reasoningEffort: 'medium', modelProvider: 'openai', sandbox: { type: policy } });
+    if (params.permissions !== permissions) process.exit(17);
+    // A login store that still names a sandbox mode makes Codex ignore the profile.
+    const activePermissionProfile = scenario === 'no-profile' ? null : { id: permissions };
+    reply({ thread: { id: threadId }, model: 'gpt-thread-default', reasoningEffort: 'medium', modelProvider: 'openai', sandbox, activePermissionProfile });
   }
   if (method === 'turn/start') {
-    if (params.approvalPolicy !== 'never' || !params.outputSchema || params.sandboxPolicy.type !== policy) process.exit(15);
+    if (params.approvalPolicy !== 'never' || !params.outputSchema || params.permissions !== permissions) process.exit(15);
     if (read && !params.outputSchema.properties.route) process.exit(18);
     fs.writeFileSync('turn-route', JSON.stringify({ model: params.model, effort: params.effort }));
     fs.writeFileSync('turn-input', JSON.stringify(params.input));
@@ -138,7 +143,7 @@ test('confirmed Codex quota keeps partial files for Claude and captures the rese
 });
 
 for (const [scenario, outcome] of [
-  ['retry', 'retry'], ['aborted', 'interrupted'], ['model-quota', 'blocked'], ['api-key', 'blocked'], ['clarification', 'needs_input'],
+  ['retry', 'retry'], ['aborted', 'interrupted'], ['model-quota', 'blocked'], ['api-key', 'blocked'], ['no-profile', 'blocked'], ['clarification', 'needs_input'],
 ] as const) {
   test(`Codex ${scenario} returns ${outcome}`, async t => {
     const cwd = await fixture(t, scenario);

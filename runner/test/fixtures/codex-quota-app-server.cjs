@@ -30,7 +30,7 @@ input.on("line", (line) => {
       reply({ exitCode: 0 });
       break;
     case "thread/start":
-      reply({ thread: { id: threadId, modelProvider: "openai" }, modelProvider: "openai", sandbox: { type: "workspaceWrite" } });
+      reply({ thread: { id: threadId, modelProvider: "openai" }, modelProvider: "openai", sandbox: { type: "workspaceWrite" }, activePermissionProfile: { id: message.params.permissions } });
       break;
     case "turn/start": {
       const fixture = path.join(process.cwd(), "docs", "neon-poc");

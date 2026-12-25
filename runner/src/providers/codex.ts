@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   closeProvider, count, decodeObject, failureResult, identifier, jsonEvents, label, launch, object,
@@ -5,18 +7,28 @@ import {
   type JsonObject, type ProviderRequest, type ProviderResult, type ProviderUsage,
 } from './protocol.js';
 
-const sandbox = {
-  type: 'workspaceWrite',
-  networkAccess: false,
-  excludeTmpdirEnvVar: true,
-  excludeSlashTmp: true,
-};
-// Codex 0.179.0 App Server: `readOnly` takes only `networkAccess`.
-const readOnlySandbox = { type: 'readOnly', networkAccess: false };
+/** Permission profiles of the commands an agent runs, and the sandbox Codex 0.179.0 reports for each. */
+const profiles = {
+  write: { id: 'neon-write', extends: ':workspace', sandbox: 'workspaceWrite' },
+  read: { id: 'neon-read', extends: ':read-only', sandbox: 'readOnly' },
+} as const;
 
-function codexArgs(cwd: string): string[] {
+/**
+ * No network, and no way to read the login or the sessions of other projects: Codex needs them, the code an agent runs
+ * does not. The rest of that directory stays readable, since Codex starts its own sandbox from there.
+ */
+function profileArgs(home: string): string[] {
+  const denied = ['auth.json', 'sessions', 'archived_sessions', 'log', '*.sqlite*'].map((name) => JSON.stringify(join(home, name)) + '="deny"');
+  return Object.values(profiles).flatMap((profile) => {
+    const filesystem = [...denied, ...(profile.id === 'neon-write' ? ['":tmpdir"="read"', '":slash_tmp"="read"'] : [])].join(',');
+    return ['-c', `permissions.${profile.id}={extends="${profile.extends}",filesystem={${filesystem}},network={enabled=false}}`];
+  });
+}
+
+function codexArgs(cwd: string, permissions: string): string[] {
   return [
     'app-server', '--listen', 'stdio://',
+    ...profileArgs(process.env.CODEX_HOME ?? join(homedir(), '.codex')), '-c', `default_permissions="${permissions}"`,
     '-c', 'model_provider="openai"', '-c', 'mcp_servers={}',
     // The search runs at the provider, outside the sandbox: on by default, it sends words of the request to search engines.
     '-c', 'web_search="disabled"',
@@ -117,7 +129,7 @@ function tokenUsage(params: JsonObject, usage: ProviderUsage): void {
   usage.totalTokens = count(total.totalTokens);
 }
 
-async function codexTurn(client: AppServer, threadId: string, request: ProviderRequest, policy: JsonObject,
+async function codexTurn(client: AppServer, threadId: string, request: ProviderRequest, permissions: string,
   usage: ProviderUsage): Promise<ProviderResult> {
   const pending: JsonObject[] = [];
   const reply = await client.request('turn/start', {
@@ -125,7 +137,7 @@ async function codexTurn(client: AppServer, threadId: string, request: ProviderR
     input: [{ type: 'text', text: request.prompt }, ...(request.pictures ?? []).map((path) => ({ type: 'localImage', path }))],
     cwd: request.cwd,
     approvalPolicy: 'never',
-    sandboxPolicy: policy,
+    permissions,
     outputSchema: schemaFor(request),
     ...(request.model ? { model: request.model } : {}),
     ...(request.effort ? { effort: request.effort } : {}),
@@ -180,24 +192,25 @@ async function quotaWindows(client: AppServer): Promise<QuotaWindow[]> {
 }
 
 export async function runCodex(request: ProviderRequest): Promise<ProviderResult> {
-  const process = launch('codex', codexArgs(request.cwd), request.cwd, request.timeoutMs);
+  const profile = profiles[request.output === undefined ? 'write' : 'read'];
+  const permissions = profile.id;
+  const process = launch('codex', codexArgs(request.cwd, permissions), request.cwd, request.timeoutMs);
   const client = new AppServer(process);
-  const readOnly = request.output !== undefined;
-  const policy = readOnly ? readOnlySandbox : { ...sandbox, writableRoots: [request.cwd] };
   let sessionId: string | undefined;
   let result: ProviderResult;
   const usage: ProviderUsage = {};
   try {
-    await client.request('initialize', { clientInfo: { name: 'neon-minimal', title: 'Neon minimal', version: '0.1.0' } });
+    // Codex 0.179.0 takes a permission profile from experimental clients only.
+    await client.request('initialize', { clientInfo: { name: 'neon-minimal', title: 'Neon minimal', version: '0.1.0' }, capabilities: { experimentalApi: true } });
     await client.notify('initialized', {});
     const account = await client.request('account/read', { refreshToken: false });
     if (object(account.account)?.type !== 'chatgpt') throw new ProtocolFailure('blocked', 'Codex requires a native ChatGPT login.');
 
     // A native sandbox startup error can prevent even a harmless command inside Podman.
-    const check = await client.request('command/exec', { command: ['/bin/true'], cwd: request.cwd, sandboxPolicy: policy, timeoutMs: 5000 });
+    const check = await client.request('command/exec', { command: ['/bin/true'], cwd: request.cwd, permissionProfile: permissions, timeoutMs: 5000 });
     if (check.exitCode !== 0) throw new ProtocolFailure('blocked', 'Codex native sandbox preflight failed.');
 
-    const params = { cwd: request.cwd, approvalPolicy: 'never', sandbox: readOnly ? 'read-only' : 'workspace-write', modelProvider: 'openai' };
+    const params = { cwd: request.cwd, approvalPolicy: 'never', permissions, modelProvider: 'openai' };
     const reply = request.resumeId
       ? await client.request('thread/resume', { ...params, threadId: request.resumeId, excludeTurns: true })
       : await client.request('thread/start', params);
@@ -206,13 +219,14 @@ export async function runCodex(request: ProviderRequest): Promise<ProviderResult
     if (!sessionId || (request.resumeId && sessionId !== request.resumeId)) {
       throw new ProtocolFailure('blocked', 'Codex returned an unexpected thread identifier.');
     }
-    if ((reply.modelProvider ?? thread?.modelProvider) !== 'openai' || object(reply.sandbox)?.type !== policy.type) {
+    if ((reply.modelProvider ?? thread?.modelProvider) !== 'openai' || object(reply.sandbox)?.type !== profile.sandbox
+      || object(reply.activePermissionProfile)?.id !== permissions) {
       throw new ProtocolFailure('blocked', 'Codex did not confirm the expected provider and sandbox.');
     }
     // A turn override applies to this turn and the next ones; otherwise the thread's model and effort apply.
     usage.model = label(request.model ?? reply.model);
     usage.effort = label(request.effort ?? reply.reasoningEffort);
-    result = await codexTurn(client, sessionId, request, policy, usage);
+    result = await codexTurn(client, sessionId, request, permissions, usage);
     const windows = await quotaWindows(client);
     usage.quota = windows.sort((a, b) => (b.windowMinutes ?? 0) - (a.windowMinutes ?? 0))[0];
     if (result.outcome === 'quota') {
