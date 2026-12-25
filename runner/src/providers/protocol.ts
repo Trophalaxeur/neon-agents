@@ -74,16 +74,19 @@ export function timestampMs(seconds: unknown): number | undefined {
 }
 
 const outcomes = ['candidate', 'install', 'needs_input', 'blocked'] as const;
+/** Cut, never refused: an answer too long, or that lists one choice too many, must not throw away the work it tells. */
+const cut = (max: number) => z.string().trim().min(1).transform((text) => text.slice(0, max));
+export const maxHypotheses = 20;
 const hypothesis = z.strictObject({
-  choice: z.string().trim().min(1).max(300),
-  reason: z.string().trim().min(1).max(500),
-  alternatives: z.array(z.string().trim().min(1).max(200)).max(3),
+  choice: cut(300),
+  reason: cut(500),
+  alternatives: z.array(z.string().trim()).transform((texts) => texts.filter(Boolean).slice(0, 3).map((text) => text.slice(0, 200))),
 });
 const modelResult = z.strictObject({
   outcome: z.enum(outcomes),
-  message: z.string().trim().min(1).max(2000),
+  message: cut(2000),
   // Required in the schema sent to the model; tolerated as absent from older scripted providers.
-  hypotheses: z.array(hypothesis).max(5).default([]),
+  hypotheses: z.array(hypothesis).default([]).transform((list) => list.slice(0, maxHypotheses)),
 });
 
 // Strict structured output: every property is required and no other is allowed.
@@ -110,13 +113,16 @@ export function schemaFor(request: Pick<ProviderRequest, 'output'>): Record<stri
   return request.output ? outputJsonSchemas[request.output] : outputSchema;
 }
 
+/** An answer nobody can read is worth another try: the edits stay in the checkout. */
+const unreadable: ProviderResult = { outcome: 'retry', message: 'Provider returned an invalid structured result.' };
+
 export function structuredResult(value: unknown, output?: ReadOutputId): ProviderResult {
   if (output) {
     const parsed = object(value);
-    return parsed ? { outcome: 'output', message: '', output: parsed } : { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
+    return parsed ? { outcome: 'output', message: '', output: parsed } : unreadable;
   }
   const parsed = modelResult.safeParse(value);
-  if (!parsed.success) return { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
+  if (!parsed.success) return unreadable;
   const { hypotheses, ...result } = parsed.data;
   return hypotheses.length ? { ...result, hypotheses } : result;
 }

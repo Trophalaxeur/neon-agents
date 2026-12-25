@@ -2,6 +2,7 @@ import { z } from "zod";
 import { appSchema, commandLine, playReport, shotFile, sourcesSchema, visitsSchema } from "../look.js";
 import { readOutputs } from "../outputs.js";
 import { packagesKey } from "../packages.js";
+import { maxHypotheses } from "../providers/protocol.js";
 
 export const identifier = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/);
 export const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -78,7 +79,7 @@ export const providerResultSchema = z.strictObject({
   usage: usageSchema.optional(),
   hypotheses: z.array(z.strictObject({
     choice: z.string().max(300), reason: z.string().max(500), alternatives: z.array(z.string().max(200)).max(3),
-  })).max(5).optional(),
+  })).max(maxHypotheses).optional(),
   /** Unvalidated structured output of a read-only role: the controller parses it with the role's schema. */
   output: z.record(z.string(), z.unknown()).optional(),
 }).refine((value) => (value.outcome === "output") === (value.output !== undefined), "An output goes with outcome output, and only with it");

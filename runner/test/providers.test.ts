@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { runProvider } from '../src/providers/index.js';
+import { structuredResult } from '../src/providers/protocol.js';
+import { providerResultSchema } from '../src/worker/protocol.js';
 
 const codex = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -143,7 +145,7 @@ test('confirmed Codex quota keeps partial files for Claude and captures the rese
 });
 
 for (const [scenario, outcome] of [
-  ['retry', 'retry'], ['aborted', 'interrupted'], ['model-quota', 'blocked'], ['api-key', 'blocked'], ['no-profile', 'blocked'], ['clarification', 'needs_input'],
+  ['retry', 'retry'], ['aborted', 'interrupted'], ['model-quota', 'retry'], ['api-key', 'blocked'], ['no-profile', 'blocked'], ['clarification', 'needs_input'],
 ] as const) {
   test(`Codex ${scenario} returns ${outcome}`, async t => {
     const cwd = await fixture(t, scenario);
@@ -176,7 +178,7 @@ test('a read-only role runs Codex in the read-only sandbox and returns its struc
   await runProvider({ provider: 'codex', cwd, prompt: 'Look.', output: 'triage@1', pictures: ['/shots/1.png'] });
   assert.deepEqual(JSON.parse(await readFile(join(cwd, 'turn-input'), 'utf8')), [{ type: 'text', text: 'Look.' }, { type: 'localImage', path: '/shots/1.png' }]);
   const invalid = await runProvider({ provider: 'codex', cwd: await fixture(t, 'read-invalid'), prompt: 'Triage.', output: 'triage@1' });
-  assert.equal(invalid.outcome, 'blocked');
+  assert.equal(invalid.outcome, 'retry');
   assert.equal(invalid.output, undefined);
 });
 
@@ -188,3 +190,12 @@ for (const [scenario, outcome] of [['quota', 'quota'], ['foreign-quota', 'retry'
     assert.equal(result.resetAt, outcome === 'quota' ? 1900000001000 : undefined);
   });
 }
+
+test('a long answer is cut rather than refused, and one nobody can read is tried again', () => {
+  const choice = { choice: 'c'.repeat(400), reason: 'r', alternatives: ['', 'a', 'b', 'c', 'd'] };
+  const result = structuredResult({ outcome: 'candidate', message: 'm'.repeat(3000), hypotheses: Array.from({ length: 25 }, () => choice) });
+  assert.deepEqual([result.outcome, result.message.length, result.hypotheses?.length], ['candidate', 2000, 20]);
+  assert.deepEqual(result.hypotheses?.[0], { choice: 'c'.repeat(300), reason: 'r', alternatives: ['a', 'b', 'c'] });
+  providerResultSchema.parse(result);
+  for (const value of [undefined, { outcome: 'done', message: 'x', hypotheses: [] }]) assert.equal(structuredResult(value).outcome, 'retry');
+});
