@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { chromium, type Browser, type Page, type Request } from 'playwright-core';
 import type { PlayReport, PlayRequest, Visit } from '../look.js';
 
 type Seen = PlayReport['visits'][number];
@@ -15,6 +15,8 @@ if (!requestFile || !root || !out) throw new Error('Expected a request file, the
 
 const startMs = 20_000;
 const stepMs = 5000;
+/** What is still loading after that is left out of the picture: some pages keep a request open for ever. */
+const loadMs = 2000;
 const maxShots = 3;
 const maxErrors = 20;
 /** Width of the window, by the name a `resize` step gives it; a visit starts wide. */
@@ -58,8 +60,16 @@ function reason(error: unknown): string {
 }
 
 let pictures = 0;
+/** What the page asked for and has not received. */
+const pending = new Set<Request>();
+
+const painted = (page: Page) => page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
 
 async function picture(page: Page, seen: Seen, about: string): Promise<void> {
+  // An image of the style sheet is asked for when it is first shown, so right after the step that calls for it.
+  await painted(page);
+  for (const end = Date.now() + loadMs; pending.size && Date.now() < end;) await pause(50);
+  await painted(page);
   const height = await page.evaluate(() => document.documentElement.scrollHeight);
   const { width } = page.viewportSize() ?? { width: widths.wide };
   const file = ++pictures + '.png';
@@ -102,12 +112,18 @@ async function play(browser: Browser, visit: Visit): Promise<Seen> {
   const wrong = (text: string) => { if (seen.errors.length < maxErrors && !seen.errors.includes(text.slice(0, 500))) seen.errors.push(text.slice(0, 500)); };
   const context = await browser.newContext({ viewport: { width: widths.wide, height: windowHeight } });
   const page = await context.newPage();
+  pending.clear();
+  page.on('request', (request) => { pending.add(request); });
+  page.on('requestfinished', (request) => { pending.delete(request); });
   page.on('pageerror', (error) => wrong('Uncaught error: ' + reason(error)));
   // A resource that did not load is told below with its address, except the icon the browser asks for by itself.
   page.on('console', (message) => {
     if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) wrong('Console: ' + message.text());
   });
-  page.on('requestfailed', (request) => wrong('No answer: ' + request.method() + ' ' + request.url() + ' ' + (request.failure()?.errorText ?? '')));
+  page.on('requestfailed', (request) => {
+    pending.delete(request);
+    wrong('No answer: ' + request.method() + ' ' + request.url() + ' ' + (request.failure()?.errorText ?? ''));
+  });
   page.on('response', (response) => { if (response.status() >= 400) wrong('HTTP ' + response.status() + ': ' + response.request().method() + ' ' + response.url()); });
   // A person who asked for it says yes.
   page.on('dialog', (dialog) => { void dialog.accept().catch(() => undefined); });

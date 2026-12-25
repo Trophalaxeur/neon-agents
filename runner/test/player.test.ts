@@ -23,6 +23,10 @@ createServer((request, response) => {
     response.writeHead(303, { location: '/' }).end();
     return;
   }
+  if (url.pathname === '/mark') return void response.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="icon" href="data:,">'
+    + '<style>.on { background: url(/mark.svg) }</style><h1 ' + (url.search ? 'class="on"' : '') + ' onclick="this.className = \\'on\\'">Mark</h1>');
+  if (url.pathname === '/mark.svg') return void setTimeout(() => response.writeHead(200, { 'content-type': 'image/svg+xml' })
+    .end('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><circle cx="4" cy="4" r="4" fill="red"/></svg>'), 400);
   if (url.pathname !== '/') return void response.writeHead(404).end();
   response.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="icon" href="data:,"><h1>Shelf</h1>'
     + (titles().length ? '<ul>' + titles().map((title) => '<li>' + title + '</li>').join('') + '</ul>' : '<p>Nothing yet</p>')
@@ -52,7 +56,7 @@ test('the browser image and the player use the same Playwright', () => {
 });
 
 // Below the ports Linux gives to outgoing connections: there, another program could answer in place of the application.
-const [bookPort, deadPort] = [21_731, 21_732];
+const [bookPort, deadPort, markPort] = [21_731, 21_732, 21_733];
 
 test('a visit is played as a person would, and the report says what failed', { skip: !existsSync(browser) && 'no browser here' }, async (t) => {
   const { out, report } = await play(t, { start: 'node server.mjs', port: bookPort }, [
@@ -78,6 +82,16 @@ test('a visit is played as a person would, and the report says what failed', { s
   // Bytes 16 to 19 of a PNG hold its width.
   assert.deepEqual(['4.png', '5.png'].map((file) => readFileSync(join(out, file)).readUInt32BE(16)), [390, 1280]);
   for (const file of ['1.png', '2.png', '3.png']) assert.equal(readFileSync(join(out, file)).subarray(1, 4).toString(), 'PNG');
+});
+
+test('a picture waits for the images the last step called for', { skip: !existsSync(browser) && 'no browser here' }, async (t) => {
+  const { out, report } = await play(t, { start: 'node server.mjs', port: markPort }, [
+    { name: 'Mark', steps: [step('open', '/mark'), step('click', 'text="Mark"')] },
+    { name: 'Marked from the start', steps: [step('open', '/mark?on')] },
+  ]);
+  assert.deepEqual(report.visits.flatMap(({ errors, steps }) => [...errors, ...steps.filter(({ ok }) => !ok)]), []);
+  const [clicked, loaded] = ['1.png', '2.png'].map((file) => readFileSync(join(out, file)));
+  assert.ok(clicked!.equals(loaded!));
 });
 
 test('an application that stops at once is reported with what it said', async (t) => {
