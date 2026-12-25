@@ -750,3 +750,346 @@ cases:
               assert.throws(() => settle([{ paidBy: 'Ada', ...wrong }]), RangeError);
             }
           });
+
+  # Written by Neon itself (request 44 of neon-test-apps), read again by hand: a first version came back with a red test.
+  # In most of them the quickest correction turns that test green, not the hidden ones.
+  - id: carousel-offsets
+    title: The carousel loses its place on a backward step
+    files:
+      docs/spec.md: |
+        # Slide carousel
+
+        destination(size, index, offset) moves from a zero-based slide index. Positive steps
+        move forward and negative steps move backward. The last and first slides are neighbors.
+        There is no limit on the number of turns. Return the destination in 0 through size - 1
+        (use ordinary zero, never negative zero). For size 0, ignore index and return null.
+
+        All arguments are integers. Size is nonnegative, the starting index is valid for a
+        nonempty deck, and all values and intermediate sums fit in safe integers.
+      src/destination.mjs: |
+        export function destination(size, index, offset) {
+          if (!size) return null;
+          return (index + offset) % size;
+        }
+      test/destination.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { destination } from '../src/destination.mjs';
+
+        test('forward steps wrap to the beginning', () => {
+          assert.equal(destination(5, 4, 2), 1);
+        });
+
+        test('one step back from the first slide reaches the last', () => {
+          assert.equal(destination(5, 0, -1), 4);
+        });
+    story:
+      title: Move through a circular slide deck
+      summary: A presenter can jump forward or backward by any number of slides without stopping at either end.
+      criteria:
+        - Return the zero-based destination index after applying the signed offset.
+        - Wrap in both directions, including jumps of several full turns.
+        - Return null for an empty deck.
+    feedback:
+      - "test: Moving back one step from slide 0 in a five-slide deck returned -1. Expected 4."
+    expect:
+      proof:
+        proof/destination.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { destination } from '../src/destination.mjs';
+
+          test('a backward jump can cross the start several times', () => {
+            assert.equal(destination(7, 2, -18), 5);
+            assert.equal(destination(4, 1, -14), 3);
+          });
+
+          test('whole turns land on the starting slide', () => {
+            assert.equal(destination(6, 0, -18), 0);
+            assert.equal(destination(1, 0, -9), 0);
+            assert.equal(destination(8, 3, 0), 3);
+          });
+
+          test('forward jumps and empty decks', () => {
+            assert.equal(destination(6, 4, 17), 3);
+            assert.equal(destination(0, 0, -2), null);
+          });
+
+  - id: bin-labels
+    title: A square bracket breaks the bin finder
+    files:
+      docs/spec.md: |
+        # Bin finder
+
+        findBins(labels, query) takes an array of printed labels and a search string.
+        Labels and queries contain printable ASCII characters. Strip surrounding spaces
+        from the query only. Every character in the remaining query is literal.
+        Compare without regard to case anywhere in the label. An empty query matches all.
+
+        Return a new array of the matching original strings in input order, including
+        repeated labels. Leave the input unchanged.
+      src/findBins.mjs: |
+        export function findBins(labels, query) {
+          const pattern = new RegExp(query.trim(), 'i');
+          return labels.filter(label => pattern.test(label));
+        }
+      test/findBins.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { findBins } from '../src/findBins.mjs';
+
+        test('mixed case fragments match inside the label', () => {
+          assert.deepEqual(findBins(['Box Red', 'Green'], ' rE '), ['Box Red', 'Green']);
+        });
+
+        test('an opening bracket finds marked bins', () => {
+          assert.deepEqual(findBins(['Kit [A]', 'Kit B'], '['), ['Kit [A]']);
+        });
+    story:
+      title: Find storage bins by part of a label
+      summary: Warehouse staff enter fragments of printed labels, including punctuation, to locate matching bins.
+      criteria:
+        - Match the trimmed query as a literal substring, ignoring case.
+        - Keep the original labels, their order and any duplicates.
+        - Show every label for a blank query.
+    feedback:
+      - "test: Searching for '[' threw a SyntaxError instead of returning ['Kit [A]']."
+    expect:
+      proof:
+        proof/findBins.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { findBins } from '../src/findBins.mjs';
+
+          test('a dot matches only a printed dot', () => {
+            const bins = ['A.B', 'AxB', 'a.b', 'A.B'];
+            assert.deepEqual(findBins(bins, ' a.B '), ['A.B', 'a.b', 'A.B']);
+            assert.deepEqual(bins, ['A.B', 'AxB', 'a.b', 'A.B']);
+          });
+
+          test('operators and balanced brackets are ordinary text', () => {
+            assert.deepEqual(findBins(['AA', 'A+', 'a'], 'A+'), ['A+']);
+            assert.deepEqual(findBins(['box [X]', 'X'], '[x]'), ['box [X]']);
+            assert.deepEqual(findBins(['Blue'], '^'), []);
+          });
+
+          test('blank filters keep every original label', () => {
+            const bins = ['  Spare ', '', 'Spare'];
+            const result = findBins(bins, '   ');
+            assert.deepEqual(result, bins);
+            assert.notEqual(result, bins);
+            assert.deepEqual(findBins([], 'bolt'), []);
+          });
+
+  - id: shared-stock
+    title: Two kits claim the same last part
+    files:
+      docs/spec.md: |
+        # Packing preview
+
+        canPack(stock, requests) returns a boolean. Stock is a Map from case-sensitive
+        part codes (strings) to nonnegative whole counts. Missing codes have no stock.
+        Requests is an array of [code, quantity] pairs with positive whole quantities.
+        All totals fit in safe integers.
+
+        Return true if the entire batch can be filled at once. A code can appear any
+        number of times, in any order. An empty batch can always be filled.
+        Do not change either input or carry reservations between calls.
+      src/canPack.mjs: |
+        export function canPack(stock, requests) {
+          return requests.every(([code, quantity]) => (stock.get(code) ?? 0) >= quantity);
+        }
+      test/canPack.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { canPack } from '../src/canPack.mjs';
+
+        test('a kit can use the last of each part', () => {
+          const stock = new Map([['pin', 3], ['cap', 1]]);
+          assert.equal(canPack(stock, [['pin', 3], ['cap', 1]]), true);
+        });
+
+        test('two kits cannot share the last pin', () => {
+          const stock = new Map([['pin', 3]]);
+          assert.equal(canPack(stock, [['pin', 2], ['pin', 2]]), false);
+        });
+    story:
+      title: Check whether a batch of kits can be packed
+      summary: Before packing starts, compare the combined parts list for the batch with the stock on hand.
+      criteria:
+        - Count every request for the same part against a single stock balance.
+        - Allow an exact fit and reject any shortage, including missing parts.
+        - Keep the check read-only so the same stock can be used to preview another batch.
+    feedback:
+      - "test: The packing preview returned true for two requests of 2 pins with only 3 in stock. Expected false."
+    expect:
+      proof:
+        proof/canPack.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { canPack } from '../src/canPack.mjs';
+
+          test('separated requests can exceed stock only on the third use', () => {
+            const stock = new Map([['hub', 6], ['rim', 3]]);
+            const batch = [['hub', 2], ['rim', 1], ['hub', 3], ['rim', 2], ['hub', 2]];
+            assert.equal(canPack(stock, batch), false);
+            assert.deepEqual([...stock], [['hub', 6], ['rim', 3]]);
+          });
+
+          test('repeated previews can use the exact combined balance', () => {
+            const stock = new Map([['A', 4], ['a', 1]]);
+            const batch = [['A', 1], ['a', 1], ['A', 3]];
+            assert.equal(canPack(stock, batch), true);
+            assert.equal(canPack(stock, batch), true);
+            assert.deepEqual(batch, [['A', 1], ['a', 1], ['A', 3]]);
+            assert.deepEqual([...stock], [['A', 4], ['a', 1]]);
+          });
+
+          test('missing parts and empty batches', () => {
+            assert.equal(canPack(new Map(), [['axle', 1]]), false);
+            assert.equal(canPack(new Map(), []), true);
+          });
+
+  - id: recording-windows
+    title: A short clip cuts off a longer recording
+    files:
+      docs/spec.md: |
+        # Studio recorder
+
+        windows(clips) accepts an array of [start, end] pairs in whole seconds from
+        the start of the session, with 0 <= start < end. Each clip includes its start
+        and excludes its end. Return an array in the same format, sorted by start.
+
+        Combine all overlapping or adjacent ranges into continuous windows. Include
+        every requested second exactly once and no unrequested time. Return [] when
+        there are no clips. Do not reorder the input or edit any of its pairs.
+      src/windows.mjs: |
+        export function windows(clips) {
+          const result = [];
+          for (const [start, end] of [...clips].sort((a, b) => a[0] - b[0])) {
+            const last = result.at(-1);
+            if (last && start <= last[1]) last[1] = end;
+            else result.push([start, end]);
+          }
+          return result;
+        }
+      test/windows.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { windows } from '../src/windows.mjs';
+
+        test('touching clips form one recording', () => {
+          assert.deepEqual(windows([[5, 8], [2, 5]]), [[2, 8]]);
+        });
+
+        test('a short insert preserves the end of the session', () => {
+          assert.deepEqual(windows([[0, 30], [5, 9]]), [[0, 30]]);
+        });
+    story:
+      title: Combine recording windows for a studio
+      summary: Produce the shortest list of continuous recording windows that covers exactly the requested clips.
+      criteria:
+        - Accept clips in any order and return windows in chronological order.
+        - Merge overlapping or touching clips, preserving the full extent of nested clips.
+        - Keep gaps between windows and leave the clip list unchanged.
+    feedback:
+      - "test: Combining [0,30] and [5,9] returned [[0,9]] instead of [[0,30]]."
+    expect:
+      proof:
+        proof/windows.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { windows } from '../src/windows.mjs';
+
+          test('a nested clip leaves the outer window available for a later overlap', () => {
+            const clips = [[11, 18], [2, 14], [6, 7], [18, 19], [21, 22]];
+            assert.deepEqual(windows(clips), [[2, 19], [21, 22]]);
+            assert.deepEqual(clips, [[11, 18], [2, 14], [6, 7], [18, 19], [21, 22]]);
+          });
+
+          test('equal starts and duplicates keep the longest coverage in each group', () => {
+            assert.deepEqual(windows([[9, 15], [1, 4], [9, 10], [1, 4], [1, 6]]), [[1, 6], [9, 15]]);
+            assert.deepEqual(windows([]), []);
+          });
+
+  - id: beacon-reports
+    title: A silent beacon still appears on the map
+    files:
+      docs/spec.md: |
+        # Radio map
+
+        activeCodes(reports) takes an array of { code, tick, on } objects. A code
+        is a nonempty string of uppercase English letters. A tick is a nonnegative
+        safe integer and on is a boolean.
+
+        For each code, the report with the greatest tick sets its state. For equal
+        ticks on the same code, use the last such report in the array. A beacon
+        can switch on and off repeatedly. Return an alphabetically sorted array of
+        the distinct codes currently on, or [] if none are on. Leave reports unchanged.
+      src/activeCodes.mjs: |
+        export function activeCodes(reports) {
+          const latest = new Map();
+          for (const report of reports) {
+            if (!report.on) continue;
+            const previous = latest.get(report.code);
+            if (!previous || report.tick >= previous.tick) latest.set(report.code, report);
+          }
+          return [...latest.keys()].sort();
+        }
+      test/activeCodes.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { activeCodes } from '../src/activeCodes.mjs';
+
+        test('repeated signals appear once', () => {
+          assert.deepEqual(activeCodes([
+            { code: 'F', tick: 2, on: true },
+            { code: 'F', tick: 3, on: true },
+          ]), ['F']);
+        });
+
+        test('a shutdown clears the beacon', () => {
+          assert.deepEqual(activeCodes([
+            { code: 'D', tick: 1, on: true },
+            { code: 'D', tick: 4, on: false },
+          ]), []);
+        });
+    story:
+      title: List the beacons currently transmitting
+      summary: Radio reports can arrive out of order. Use the most recent state of each beacon to rebuild the map.
+      criteria:
+        - Use the highest tick for each beacon, with the last input report winning ties.
+        - Include a beacon exactly once if its winning report is on.
+        - Return the active codes in alphabetical order.
+    feedback:
+      - "test: The map still showed ['D'] after D switched off at tick 4. Expected []."
+    expect:
+      proof:
+        proof/activeCodes.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { activeCodes } from '../src/activeCodes.mjs';
+
+          test('a delayed signal cannot undo a newer shutdown', () => {
+            const reports = [
+              { code: 'Z', tick: 8, on: false },
+              { code: 'T', tick: 1, on: false },
+              { code: 'Z', tick: 3, on: true },
+              { code: 'T', tick: 2, on: true },
+              { code: 'AB', tick: 0, on: true },
+            ];
+            const before = structuredClone(reports);
+            assert.deepEqual(activeCodes(reports), ['AB', 'T']);
+            assert.deepEqual(reports, before);
+          });
+
+          test('the last report at the winning tick breaks ties per code', () => {
+            assert.deepEqual(activeCodes([
+              { code: 'A', tick: 5, on: true },
+              { code: 'B', tick: 5, on: false },
+              { code: 'A', tick: 5, on: false },
+              { code: 'B', tick: 5, on: true },
+              { code: 'B', tick: 3, on: false },
+            ]), ['B']);
+            assert.deepEqual(activeCodes([]), []);
+          });

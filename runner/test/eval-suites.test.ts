@@ -75,8 +75,9 @@ test('a report is written for somebody who does not program', () => {
 
 test('a story is judged on its outcome, its choices, then the hidden tests', () => {
   const { cases, find } = read(devSuite);
-  assert.equal(cases.length, 11);
-  assert.equal(cases.filter(({ expect }) => 'proof' in expect).length, 9);
+  assert.equal(cases.length, 16);
+  assert.equal(cases.filter(({ expect }) => 'proof' in expect).length, 14);
+  assert.equal(cases.filter(({ feedback }) => feedback.length).length, 5);
   const left = (path: string, content: string) => [{ path, content: Buffer.from(content).toString('base64'), mode: '100644' as const, bytes: content.length }];
   const turn = { outcome: 'candidate', message: 'Done.', hypotheses: [{ choice: 'A book already read keeps its day.', reason: 'R.' }] };
   assert.deepEqual(judgeTurn(find('read-again'), turn, left('src/shelf.mjs', '')), { passed: true });
