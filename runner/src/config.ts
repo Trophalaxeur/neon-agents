@@ -26,7 +26,7 @@ export function appNameOf(project: { name: string }): string {
 }
 export const profileName = z.enum(['prepare-backlog', 'fix', 'story']);
 
-const budgetsSchema = z.strictObject({
+export const budgetsSchema = z.strictObject({
   /** Issues created for one lot. */
   issuesPerLot: z.number().int().min(1).max(50).default(3),
   /** Issues created for the repository in a rolling 24 hours. */

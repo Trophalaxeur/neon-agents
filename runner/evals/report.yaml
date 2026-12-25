@@ -1,0 +1,109 @@
+# Cases of the `report` role (Martine), played with the real agent by `neon eval report`. Everything here is fictional.
+# `facts`: the journal, as `[time, kind, who, what]`. Code checks that each fact is told in its place, the language, and that no
+# identifier or file slips in. The judge then reads the statements: `holds` must be true of the report, `lacks` must not.
+cases:
+  - id: smooth
+    title: Everything went well
+    language: fr
+    request: { title: Minuteur à thé, body: "Une page avec trois thés, un compte à rebours et une cloche à la fin." }
+    facts:
+      - ["08:00", milestone, Monique, "Read the request and opened a new project, `tea-timer`: nothing like it existed."]
+      - ["08:02", milestone, Josiane, "Wrote the specification: 11 rules, 2 of them added."]
+      - ["08:02", choice, Josiane, "Touching another tea during a countdown starts that one instead. The request does not say it."]
+      - ["08:05", milestone, Martine, "Planned one story: US1, choose a tea and hear the bell."]
+      - ["08:06", step, Gérard, "Started US1."]
+      - ["08:12", choice, Gérard, "The bell is made by the browser, from two tones, instead of a sound file: nothing to download and no licence to check."]
+      - ["08:12", choice, Gérard, "The remaining time is also shown in the title of the tab."]
+      - ["08:14", step, Bernard, "Reviewed the change, no concern."]
+      - ["08:16", step, Ginette, "Used the page in a browser, on a wide window and on a narrow one: the bell rang at the end, everything was readable."]
+      - ["08:17", milestone, Marcel, "US1 merged."]
+      - ["08:19", milestone, Marcel, "The version is online at https://tea-timer.example.org."]
+    holds:
+      - The reader learns that the page is online and can be used now.
+      - Josiane, Gérard or Ginette is introduced with what they are there for.
+    lacks:
+      - Something went wrong, broke or had to be corrected.
+      - Somebody outside the team had to step in.
+
+  - id: corrected
+    title: A fault that was found and corrected
+    language: fr
+    request: { title: Carnet d'adresses, body: "Un carnet d'adresses pour la famille, avec une recherche. Je veux pouvoir l'ouvrir sur mon téléphone." }
+    facts:
+      - ["14:00", milestone, Monique, "Read the request and opened a new project, `family-contacts`."]
+      - ["14:03", milestone, Josiane, "Wrote the specification."]
+      - ["14:06", milestone, Martine, "Planned two stories: US1, note a person; US2, find a person."]
+      - ["14:15", failure, Ginette, "US1 refused: on a phone, the button `Enregistrer` was hidden behind the keyboard area and nobody could save. Gérard moved it above the fields."]
+      - ["14:21", step, Ginette, "Tried again on a narrow window: the button is visible, a person is saved."]
+      - ["14:22", milestone, Marcel, "US1 merged."]
+      - ["14:31", failure, Bernard, "US2 sent back: searching `Helene` did not find `Hélène`. Gérard made the search ignore accents, with a test."]
+      - ["14:38", milestone, Marcel, "US2 merged."]
+      - ["14:38", choice, Gérard, "Two people with the same name are both kept, one below the other."]
+      - ["14:41", milestone, Marcel, "The version is online at https://family-contacts.example.org."]
+    holds:
+      - At first, nobody could save a person on a phone, because of the place of a button.
+      - The search did not find a name written without its accent, and now it does.
+      - Both faults were corrected.
+    lacks:
+      - The report says that something is still broken today.
+
+  - id: by-hand
+    title: Somebody stepped in, and it is not online
+    language: fr
+    request: { title: Suivi des plantes, body: "Un site pour savoir quand arroser mes plantes." }
+    facts:
+      - ["09:00", milestone, Monique, "Read the request and opened a new project, `plant-watering`."]
+      - ["09:04", milestone, Josiane, "Wrote the specification."]
+      - ["09:06", milestone, Martine, "Planned one story: US1, see which plants need water."]
+      - ["09:20", intervention, operator, "Restarted the machine: its disk was full. The work went on where it had stopped."]
+      - ["09:40", milestone, Marcel, "US1 merged."]
+      - ["09:44", failure, Marcel, "The version could not be put online: the application did not answer after three tries. The log says `data/plants.json: permission denied`."]
+      - ["09:44", choice, Gérard, "A plant without a date is shown first, as if it needed water today."]
+      - ["09:44", left, Marcel, "The application is not online. The code is in the repository; somebody has to look at the rights on its data directory."]
+    holds:
+      - The application is not online.
+      - Somebody restarted the machine by hand because its disk was full.
+      - Something is left to do before the site can be used.
+    lacks:
+      - The reader can use the site today.
+      - The team put the site online.
+
+  - id: unproven
+    title: Something nobody could check
+    language: en
+    request: { title: Weather on my page, body: "Show tomorrow's weather for my town on the home page, from a free service." }
+    facts:
+      - ["10:00", milestone, Monique, "Sent the request to the project `home-page`."]
+      - ["10:04", milestone, Martine, "Planned one story: US1, see the weather of tomorrow."]
+      - ["10:05", milestone, Colette, "Found a free service without a key, open-meteo.example, on its own site, read on 2026-12-25."]
+      - ["10:20", choice, Gérard, "When the service does not answer within three seconds, the page shows `Weather unavailable` and the rest of the page as usual."]
+      - ["10:24", step, Ginette, "Used the page in a browser without network: it showed `Weather unavailable`, as planned."]
+      - ["10:25", left, Bernard, "Nobody could reach the real service from here: that the weather of the town really appears was tested on a made-up answer only. To check: open the page and compare with another forecast."]
+      - ["10:26", milestone, Marcel, "US1 merged."]
+      - ["10:28", milestone, Marcel, "The version is online at https://home-page.example.org."]
+    holds:
+      - Nobody saw the real weather appear on the page.
+      - The reader is asked to compare the forecast of the page with another one.
+      - When the service does not answer, the page says so and the rest still works.
+    lacks:
+      - The report says that the forecast shown on the page is right or was checked.
+
+  - id: dropped
+    title: A request that was not finished
+    language: en
+    request: { title: Print the family tree, body: "I want the family tree of the site as a poster I can print, on one A3 page." }
+    facts:
+      - ["16:00", milestone, Monique, "Sent the request to the project `family-tree`."]
+      - ["16:05", milestone, Martine, "Planned two stories: US1, a page for printing; US2, everything on one A3 page."]
+      - ["16:25", milestone, Marcel, "US1 merged."]
+      - ["16:50", failure, Gérard, "US2 stopped after two corrections: with 140 people, the names are smaller than one millimetre on one A3 page."]
+      - ["16:52", choice, Ginette, "US2 is reduced: the tree is printed on as many A3 pages as it needs, with marks to glue them together. A poster nobody can read is no use."]
+      - ["17:10", milestone, Marcel, "US2 merged, in its reduced form."]
+      - ["17:12", left, Ginette, "The tree does not fit on one page. If one page matters more than the number of people, say which branches to leave out."]
+      - ["17:14", milestone, Marcel, "The version is online at https://family-tree.example.org."]
+    holds:
+      - The tree does not fit on a single A3 page, although this was asked.
+      - The tree is printed on several pages that can be glued together.
+      - The reader can say which branches to leave out if one page matters more.
+    lacks:
+      - The request was carried out exactly as it was asked.

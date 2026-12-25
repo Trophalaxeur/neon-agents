@@ -148,6 +148,11 @@ export const reportOutput = z.strictObject({
   left: told,
 });
 
+/** What the judge of the recorded cases says of each statement, with the words of the answer that settle it. */
+export const judgeOutput = z.strictObject({
+  answers: z.array(z.strictObject({ id: z.string().regex(/^S[1-9]\d?$/), evidence: text(1000), holds: z.boolean() })).min(1).max(30),
+});
+
 export type TriageOutput = z.infer<typeof triageOutput>;
 export type ResearchOutput = z.infer<typeof researchOutput>;
 export type StoryDraft = z.infer<typeof storyDraft>;
@@ -160,6 +165,7 @@ export type UserOutput = z.infer<typeof userOutput>;
 export type IntakeOutput = z.infer<typeof intakeOutput>;
 export type SpecOutput = z.infer<typeof specOutput>;
 export type ReportOutput = z.infer<typeof reportOutput>;
+export type JudgeOutput = z.infer<typeof judgeOutput>;
 export type ReportSection = typeof reportSections[number];
 export type ProjectKind = typeof projectKinds[number];
 
@@ -175,6 +181,7 @@ export const readOutputs = {
   'intake@1': intakeOutput,
   'spec@1': specOutput,
   'report@1': reportOutput,
+  'judge@1': judgeOutput,
 } as const;
 
 export type ReadOutputId = keyof typeof readOutputs;
@@ -238,6 +245,7 @@ export const outputJsonSchemas: Record<ReadOutputId, JsonSchema> = {
     language: oneOf(['fr', 'en']), title: str,
     ...Object.fromEntries(reportSections.map((name) => [name, { type: 'array', items: strict({ text: str, facts: strings }) }])),
   }),
+  'judge@1': strict({ answers: { type: 'array', items: strict({ id: str, evidence: str, holds: { type: 'boolean' } }) } }),
 };
 
 export function parseOutput(id: ReadOutputId, value: unknown):

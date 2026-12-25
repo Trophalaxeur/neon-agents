@@ -3,7 +3,7 @@
 import { redact } from './redact.js';
 import type { IssueDraft } from './github.js';
 import { block, line } from './lot.js';
-import type { SpecOutput } from './outputs.js';
+import type { IntakeOutput, SpecOutput } from './outputs.js';
 import { repoUrl } from './story.js';
 
 export const requestLabel = 'neon:request';
@@ -18,6 +18,14 @@ export interface Request {
 export interface RequestSource {
   repo: { owner: string; name: string };
   issue: number;
+}
+
+/** Why the front desk cannot follow the role that says where a request goes. `projects` and `sources`: the names it was given. */
+export function unusableIntake({ destination, project, kind, sources }: IntakeOutput, known: { projects: string[]; sources: string[] }): string | undefined {
+  if (destination === 'existing' && !known.projects.includes(project)) return 'There is no project ' + JSON.stringify(project) + ' in the list.';
+  const wrong = sources.filter((name, index) => sources.indexOf(name) !== index || !known.sources.includes(name));
+  if (wrong.length) return 'There is no such outside data, or it is named twice: ' + wrong.join(', ') + '.';
+  return sources.length && kind !== 'web' ? 'Outside data only reach a new project of the kind web.' : undefined;
 }
 
 function sourceLink({ repo, issue }: RequestSource): string {

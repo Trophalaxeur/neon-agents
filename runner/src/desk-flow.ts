@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Files } from './candidate.js';
 import { appNameOf, isAutonomous, projectSchema, repoContractV2Schema, type Project } from './config.js';
-import { addedRules, handOverBody, requestDraft, specificationPath, specificationText } from './desk.js';
+import { addedRules, handOverBody, requestDraft, specificationPath, specificationText, unusableIntake } from './desk.js';
 import { firstBranch, GitHubConflictError, GitHubRateLimitError, GitHubTransportError, type Issue, type OpenedIssue, type Repo } from './github.js';
 import { GraphFlow, lotBase, plainText, type FlowContext, type RoleMaterial } from './graph-flow.js';
 import { issueGate, requestGate, type GateDecision } from './guards.js';
@@ -177,13 +177,7 @@ export class DeskFlow extends GraphFlow {
     const { sources: offered } = this.ctx.cfg;
     const asked = await this.roleTurn(desk, run, thread, material(), {
       name: 'intake', key: 'intake', input: { ...shared, projects: known.map(({ seen }) => seen), kinds: kindGuide, ...(offered.length ? { outsideData: offered } : {}) }, inputs,
-      refuse: (content) => {
-        const { destination, project, kind, sources } = content as IntakeOutput;
-        if (destination === 'existing' && !known.some(({ seen }) => seen.name === project)) return 'There is no project ' + JSON.stringify(project) + ' in the list.';
-        const wrong = sources.filter((name, index) => sources.indexOf(name) !== index || !offered.some((source) => source.name === name));
-        if (wrong.length) return 'There is no such outside data, or it is named twice: ' + wrong.join(', ') + '.';
-        return sources.length && kind !== 'web' ? 'Outside data only reach a new project of the kind web.' : undefined;
-      },
+      refuse: (content) => unusableIntake(content as IntakeOutput, { projects: known.map(({ seen }) => seen.name), sources: offered.map(({ name }) => name) }),
     });
     if (asked.kind === 'blocked') return this.record(desk, run.runId, thread, { kind: 'blocked', stage: 'intake', reason: asked.reason });
     const { destination, project, name, description, kind, sources, reason, question } = asked.content as IntakeOutput;

@@ -1,11 +1,9 @@
 // The cases of web research: what the front desk has looked up, and what the search brings back. Played by
 // `neon eval triage` and `neon eval research`; the second one searches the real web.
 import { z } from 'zod';
-import { agentTurn, caseId, files, readCases, stage, text, type Judgement, type Play, type Suite } from './bench.js';
+import { agentTurn, caseId, files, pattern, readCases, stage, text, type Judgement, type Play, type Suite } from './bench.js';
 import type { ResearchOutput, TriageOutput } from './outputs.js';
 import { dayOf, maxLookups, unusableFindings, unusableQuestions } from './research.js';
-
-const pattern = text.transform((value) => new RegExp(value, 'i'));
 
 const triageCase = z.strictObject({
   id: caseId,
@@ -75,5 +73,5 @@ const playResearch: Play<ResearchCase> = async (context, item) => {
 export const parseTriageCases = (yaml: string) => readCases(triageCase, yaml);
 export const parseResearchCases = (yaml: string) => readCases(researchCase, yaml);
 
-export const triageSuite: Suite<TriageCase> = { file: 'triage.yaml', roles: ['triage'], parse: parseTriageCases, repeat: () => 1, play: playTriage };
-export const researchSuite: Suite<ResearchCase> = { file: 'research.yaml', roles: ['research'], parse: parseResearchCases, repeat: () => 1, play: playResearch };
+export const triageSuite: Suite<TriageCase> = { file: 'triage.yaml', parse: parseTriageCases, repeat: () => 1, play: playTriage };
+export const researchSuite: Suite<ResearchCase> = { file: 'research.yaml', parse: parseResearchCases, repeat: () => 1, play: playResearch };

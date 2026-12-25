@@ -20,7 +20,7 @@ const headerSchema = z.strictObject({
   access: z.enum(['read', 'write']),
   /** Searches the web, and sees nothing of the project: only the questions it is given. */
   search: z.boolean().default(false),
-  output: z.enum(['dev@1', 'triage@1', 'research@1', 'planner@1', 'proportionality@1', 'qa@1', 'user@1', 'visit@1', 'look@1', 'intake@1', 'spec@1', 'report@1']),
+  output: z.enum(['dev@1', 'triage@1', 'research@1', 'planner@1', 'proportionality@1', 'qa@1', 'user@1', 'visit@1', 'look@1', 'intake@1', 'spec@1', 'report@1', 'judge@1']),
   model: z.strictObject({
     default: z.strictObject({ provider: z.enum(['codex', 'claude']), ...routeFields }),
     escalation: z.array(z.strictObject({ when: z.enum(['retry', 'size-l', 'simplify']), ...routeFields })).max(5).default([]),

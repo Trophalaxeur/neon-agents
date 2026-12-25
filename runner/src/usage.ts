@@ -90,6 +90,12 @@ function costOf(model: string, tokens: Amounts): Amounts {
   return { fresh: tokens.fresh * price.fresh / 1e6, cached: tokens.cached * price.cached / 1e6, written: tokens.written * price.written / 1e6 };
 }
 
+/** What one turn costs at the public API prices, in dollars; nothing for a model without a known price. */
+export function dollarsOf(model: string, tokens: Amounts): number {
+  const { fresh, cached, written } = costOf(model, tokens);
+  return fresh + cached + written;
+}
+
 function turnsOf(state: State, names: ReadonlyMap<number, string>): { turns: Turn[]; silent: number[]; quotas: Quota[] } {
   const attempts = new Map<string, Attempt>(state.listAttempts().map((attempt) => [attempt.attemptId, attempt]));
   // The title a request started with: later runs of the same issue carry the title of a story.

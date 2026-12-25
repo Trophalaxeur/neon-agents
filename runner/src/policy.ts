@@ -54,7 +54,7 @@ export function checkFiles(checks: Check[]): string[] {
   return [...files].sort();
 }
 
-export function rightsFor(profile: Profile, contract: RepoContractV2, operatorWritePaths: string[]): Rights {
+export function rightsFor(profile: Profile, contract: Pick<RepoContractV2, 'checks' | 'packages' | 'writePaths'>, operatorWritePaths: string[]): Rights {
   const excluded = [...alwaysExcluded, ...checkFiles(contract.checks), ...(contract.packages ? [lockFile] : [])];
   if (!writingProfiles.has(profile)) return { write: [], excluded };
   const write = intersectPaths(contract.writePaths, operatorWritePaths)

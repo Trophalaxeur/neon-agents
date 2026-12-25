@@ -1,7 +1,7 @@
 // The cases of the `visit` and `look` roles: a change to a small application, really used in the browser, and whether a
 // user would notice a fault. Played by `neon eval look`.
 import { z } from 'zod';
-import { agentTurn, caseId, changeBrief, files, readCases, settled, stage, text, type Play, type Suite } from './bench.js';
+import { agentTurn, caseId, changeBrief, files, pattern, readCases, settled, stage, text, type Play, type Suite } from './bench.js';
 import { appSchema, type PlayReport } from './look.js';
 import { storyDraft, type LookOutput, type VisitOutput } from './outputs.js';
 import { maxLooks } from './story-flow.js';
@@ -17,7 +17,7 @@ const caseSchema = z.strictObject({
   story: storyDraft.pick({ title: true, summary: true, criteria: true }),
   expect: z.enum(['pass', 'concerns']),
   /** What the notes must name, so that a fault nobody laid does not count. */
-  notes: text.transform((value) => new RegExp(value, 'i')).optional(),
+  notes: pattern.optional(),
 }).refine(({ change, fault }) => !fault || change[fault.file]?.split(fault.from).length === 2, '`fault.from` stands once in the changed file')
   .transform(({ fault, ...item }) => fault ? { ...item, change: { ...item.change, [fault.file]: item.change[fault.file]!.replace(fault.from, () => fault.to) } } : item);
 
@@ -47,4 +47,4 @@ const play: Play<LookCase> = async (context, item) => {
   }
 };
 
-export const lookSuite: Suite<LookCase> = { file: 'look.yaml', roles: ['visit', 'look'], parse: parseCases, repeat: () => 1, play };
+export const lookSuite: Suite<LookCase> = { file: 'look.yaml', parse: parseCases, repeat: () => 1, play };

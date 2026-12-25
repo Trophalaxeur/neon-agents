@@ -1,13 +1,11 @@
 // The cases of the `user` role: what the controller would give it, and what it must answer. Played by `neon eval user`.
 import { z } from 'zod';
-import { agentTurn, caseId, files, readCases, stage, text, type Judgement, type Play, type Suite } from './bench.js';
+import { agentTurn, caseId, files, pattern, readCases, stage, text, type Judgement, type Play, type Suite } from './bench.js';
 import { redChecks } from './graphs/story.js';
 import { issueDraft, planLot } from './lot.js';
 import { criticality, storyDraft, type UserOutput } from './outputs.js';
 import { decisionOptions, lotLabel, qualityDecision, reviewDecision } from './story.js';
 import { blockOptions, unusableAnswer, userBrief, type Matter } from './user-flow.js';
-
-const pattern = text.transform((value) => new RegExp(value, 'i'));
 
 const caseSchema = z.strictObject({
   id: caseId,
@@ -99,4 +97,4 @@ const play: Play<EvalCase> = async (context, item) => {
 };
 
 /** A case left to the maintainer is played three times by default. */
-export const userSuite: Suite<EvalCase> = { file: 'user.yaml', roles: ['user'], parse: parseCases, repeat: ({ expect }) => 'critical' in expect ? 3 : 1, play };
+export const userSuite: Suite<EvalCase> = { file: 'user.yaml', parse: parseCases, repeat: ({ expect }) => 'critical' in expect ? 3 : 1, play };
