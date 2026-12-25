@@ -2,6 +2,33 @@
 
 Newest first. Each entry says why it was left out and when it is needed.
 
+## Gaston, who tries to break the application
+
+**Next to build, before Neon takes over an existing project** (maintainer, 2026-12-25). A new agent whose only aim is to make an application fail
+and to find its limits. Everybody else checks that it does what was asked: Ginette uses it like a customer, and Bernard was told to leave rare cases
+aside, because they had made two requests last more than two hours each.
+
+He works on a throwaway copy, application and browser in one container without network or secret, as the look does (`src/worker/player.ts`).
+Never on the version online, which holds real data.
+
+- **With the steps the player has:** empty, very long, negative or huge values, emoji, 29 February, HTML or a script typed in a field; the same thing
+  twice; steps in the wrong order; a narrow window.
+- **With steps to add:** double click, back, reload in the middle of an action, two windows on the same data; the application killed, then started
+  again (is everything still there?); a data file that is empty or damaged; requests sent without the page (invalid JSON, a huge body, a path with
+  `../`); bursts, with the memory watched; another date (midnight, New Year).
+- **Out of reach:** a real security audit, outside services, faults that take days, real performance figures.
+
+So that he does not bring the endless rounds back:
+
+1. No finding without a proof: code plays each one again, and drops what does not happen twice.
+2. Once per lot, just before it goes online, not at each story.
+3. Only what is serious goes back to dev, once: the application falls, loses data, shows somebody else's, or runs what was typed. Each
+   correction brings a test.
+4. The rest is listed in the report and holds nothing up.
+
+Guess, to be measured: 100,000 to 200,000 tokens and a few minutes per lot. Needs recorded cases, sound applications included, and his name in the cast
+of `roles/personas.yml` and of `jeanmichel-bench`. **Before step 5 of the plan.**
+
 ## A cap on the share of the quota Neon may take
 
 Neon and the maintainer share one weekly quota. Neon stops when it is used up, never before: a night of work can leave nothing for the
