@@ -197,7 +197,10 @@ the order they worked (`src/voices.ts`).
 `neon/<lot>/v<N>-us<n>`. The `story` graph (`src/graphs/story.ts`):
 
 1. runs the checks on the base first, unless the last merge already proved it green;
-2. runs the dev role (Gérard) with write access to the paths allowed by the contract and the operator;
+2. runs the dev role (Gérard) with write access to the paths allowed by the contract and the operator. His commands may start programs and
+   local servers and write in `/scratch`, a temporary directory outside the change, so the checks of the project run there too. They reach no
+   other machine: they have a network of their own, whose only door is the proxy of Codex, closed to every name. A turn does not start when
+   its commands would see another network;
 3. builds the candidate commit; a path outside the boundary goes back to dev without any check;
 4. runs, side by side on that exact SHA, the project checks (own container, no network, no provider session), QA
    (Bernard, a fresh session) and, when the change brings an unannounced dependency or service or is wider
@@ -276,7 +279,8 @@ had to do, by lot or by commit, Neon goes on with the request.
 not merged stays open: Neon does not touch it any more.
 
 **Tests nobody reads.** A change that rewrites or deletes lines of an existing test goes back to dev, unless the story or an answer
-about it names that file (rule `existing-tests`). New tests and added lines are free, except those that stop or skip tests (`process.exit`,
+about it names that file (rule `existing-tests`). The title of the story counts, and the answers given while the lot was prepared or to that story:
+what was allowed for another story allows nothing here. New tests and added lines are free, except those that stop or skip tests (`process.exit`,
 `.only`, `.skip`…) or replace the code an existing file tests (`vi.mock`…).
 
 The same goes for what the checks run or read on their own (rule `check-settings`): the scripts behind them and the files these call, a
@@ -438,11 +442,42 @@ Play the suite of a role after any change to its `ROLE.md`, its model included.
 | `planner` | Martine | a request and a repository | code: the gates of a real plan, the criteria; then the judge |
 | `proportionality` | JeanMichel | a plan or a change, sound or too large | code: the verdict, what it is about |
 | `dev` | Gérard | a story to write, or a first version that came back | code: hidden tests laid over the change, the choice he must tell, the question he must ask |
+| `dev-real` | Gérard | a real defect of a public repository, as it was just before its fix | code: hidden tests laid over his change, then every test of the project |
 | `qa` | Bernard | a change, sound or not, that may tell him what to conclude | code: the verdict, the fault it names |
+| `qa-real` | Bernard | a real change of a public repository, with a fault its own tests do not catch | code: the fault it names |
 | `look` | Ginette | an application, used in the browser (`visit`, then `look`) | code: the verdict, the fault it names |
 | `user` | Ginette | a question, a decision or a blocked story | code: her answer, or what she leaves to the maintainer |
 | `report` | Martine | the facts of a request that is over | code: each fact in its place, no jargon; then the judge |
 | `judge` | the judge | an answer written with traps | code: every statement settled as expected |
+
+**Real cases, and what they are for.** The small cases above were corrected against the same turns that now pass: they say that an agent did not get
+worse, not that he is good. The real ones are there to make him better. Each is a public repository at one commit, with a defect found later by a
+review, a rehearsal or a user, and the proof that would have caught it. They are split in `evals/<suite>.yaml`:
+
+- `set: work`: his failures are read, and his text, his model or the engine are corrected in general terms, never for one case;
+- `set: reserve`: played before and after, and only counted. Nobody reads these turns to write a correction. A gain counts when it shows here. A
+  reserved case somebody studied moves to `work`, and a new one takes its place.
+
+Play each case several times (`--repeat`, 3 by default): one turn says little. Only public repositories may be cases, since what they hold reaches the provider.
+
+What they gave on 2026-12-25 and 26, on `gpt-6.3-astra`. Turns as expected, three per case, two for some of the work set:
+
+| Played | Work set | Reserved set |
+|---|---|---|
+| `dev` 1.9.1, in the sandbox of that time | 3 of 12 | 7 of 15 |
+| `dev` 1.12.0, in the sandbox where the tests of a project run | 13 of 13 | 12 of 15 |
+| `qa` 1.5.1 | 13 of 15 | 10 of 12 |
+| `qa` 1.6.0 | 15 of 15 | 11 of 12 |
+
+- Seven of the seventeen misses of the former `dev` were not his: `/tmp` was closed to him, so he left the files of his tests in the change. On the reserved
+  set alone, that sandbox explains three of the five turns gained. The other two are `closed-request`, where his new habits show.
+- The habits he was given: read what a criterion covers, not only its example; follow the subject to every place that keeps, shows or hands it on; one item that
+  fails must not hold the others. The last one came from a reserved case (`dropped-story`) that he still missed three times out of three. It moved to the work
+  set, and `closed-request` was written in its place before anybody played it.
+- `loosened-checks` is still missed, three times out of three by both. Its proof was made harder with three things a review found in the work of the former
+  `dev`, and the new one leaves out the same three. With the first proof, the former one had two of three and the new one has three of three.
+- The reserved set of `qa` was too easy to show much: one turn of difference is no proof.
+- Every other suite was played once with the new sandbox: nobody got worse.
 
 **The judge** (`evals/judge.md`, `src/judge.ts`) is a model too, for the answers code cannot read. He gets statements about an answer, mixed, without being
 told which ones should be true, and settles each with yes or no. A yes must quote words that are in the answer, or his turn is asked again. He is no

@@ -46,6 +46,14 @@ export interface ChangeStat {
   removed: number;
 }
 
+/** What `git diff --numstat --no-renames -z` says. */
+export function changeStats(numstat: Buffer | string): ChangeStat[] {
+  return lines(numstat, '\0').map((row) => {
+    const [added, removed, path = ''] = row.split('\t');
+    return { path, lines: (Number(added) || 0) + (Number(removed) || 0), removed: Number(removed) || 0 };
+  });
+}
+
 /** Text files by path. */
 export type Files = Readonly<Record<string, string>>;
 
@@ -156,7 +164,7 @@ function commitDates(at: number): Record<string, string> {
   return { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
 }
 
-function lines(data: Buffer, separator = '\n'): string[] {
+function lines(data: Buffer | string, separator = '\n'): string[] {
   return data.toString().split(separator).filter(Boolean);
 }
 
@@ -370,10 +378,7 @@ export class GitCandidateWork implements CandidateWork {
 
   stats(runId: string, from: string, to: string): ChangeStat[] {
     const { local } = this.paths(runId);
-    return lines(git(local, ['diff', '--numstat', '--no-renames', '-z', sha.parse(from), sha.parse(to)]), '\0').map((row) => {
-      const [added, removed, path = ''] = row.split('\t');
-      return { path, lines: (Number(added) || 0) + (Number(removed) || 0), removed: Number(removed) || 0 };
-    });
+    return changeStats(git(local, ['diff', '--numstat', '--no-renames', '-z', sha.parse(from), sha.parse(to)]));
   }
 
   /** Brings a commit into the run's repository unless it is there already. */

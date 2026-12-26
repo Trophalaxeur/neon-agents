@@ -30,6 +30,7 @@ function fixture(t: TestContext, attributes?: string) {
   writeFileSync(join(origin, 'AGENTS.md'), 'Use the fictional account.\n');
   writeFileSync(join(origin, 'scripts/neon-verify.sh'), verifier);
   writeFileSync(join(origin, 'docs/neon-poc/status.md'), 'Status: Pending\n');
+  writeFileSync(join(origin, 'docs/Notes de réunion.md'), 'Nothing yet\n');
   if (attributes) writeFileSync(join(origin, '.gitattributes'), attributes);
   command(origin, 'git', 'init', '--quiet', '--initial-branch=main');
   command(origin, 'git', 'add', '.');
@@ -62,6 +63,9 @@ test('materializes a pinned policy, verifies the candidate archive and pushes on
   const { instructions } = await work.prepare(project, runId, baseSha);
   assert.equal(instructions, 'Use the fictional account.\n');
   assert.equal(readFileSync(join(spool, runId, 'verify.sh'), 'utf8'), verifier);
+  // What a plan may cite, by the names files really have.
+  for (const path of ['docs/Notes de réunion.md', '.neon/config.json', '.neon']) assert.ok(work.pathExists(runId, baseSha, path), path);
+  assert.equal(work.pathExists(runId, baseSha, 'docs/Notes.md'), false);
 
   const file = 'docs/neon-poc/status.md';
   const sha = work.create(runId, baseSha, [change(file, 'Status: Available\n')]);

@@ -43,18 +43,23 @@ one: dev lists what it lacks among its choices, or asks the maintainer. An outco
 The questions would then come from an agent that has read the repository, so what may leave the house needs a stricter look. **When a story
 stops for a fact the web has.**
 
-## Dev often cannot run the tests
+## Files with an accent or a space in their name cannot be changed
 
-In the sandbox of the dev agent `/tmp` is read-only, a Node program cannot start another one and read its output, and no port opens (`EPERM`).
-A test that does one of these fails there and passes on the test bench. It has been so since the first version, whatever the model: in the
-recorded cases of 2026-12-25, dev said so in 26 turns of 66, and the told report repeats it as something that went wrong. His own mistakes then
-wait for the bench, or for nobody when no test covers them.
-- Simple part: a temporary directory he may write in, not `/tmp` itself, which is the home directory in that container.
-- To try: a permission profile of Codex that allows local processes and the local address and nothing else. The filter that refuses them comes
-  with the closed network, and opening the network to his commands is not an option.
-- Meanwhile `node --test --test-isolation=none` with a temporary directory in the checkout works for tests that start nothing: his text could say it.
+A plan may cite `docs/Notes de réunion.md`, but a story that changes it is refused: what is written keeps to letters without accents, digits, `_`,
+`.` and `-` (`repoPath`), and so do the paths of a contract. The refusal says that Neon does not accept the path, and dev can do nothing about it.
+To open: every name `citedPath` takes, except a part that starts with a dot. To look at first: the shell commands of the checks, the patterns of
+`policy.ts` that look for a path in the text of a story, and two names that differ only by the way an accent is encoded. **Before Tin.**
 
-**Before Tin.**
+## References of a fix or a single story are not checked
+
+When triage sends a request to `fix` or `story`, no planner works and the plan gates do not run: a file triage names and that does not exist stays in
+the references of the story. Dev finds out by looking. To do: drop what is not in the commit, or give it back to triage. Found by Bernard on
+2026-12-25 while he reviewed a recorded case. **When a story goes wrong because of it.**
+
+## Closing a blocked issue during a pause
+
+While Neon is paused, closing the issue of a blocked story changes nothing until `/neon resume`: the pass that reads closed issues does not run.
+The story is then dropped as it should. **When somebody wonders why nothing moves.**
 
 ## Facts that grow old
 

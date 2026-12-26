@@ -7,11 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { PlayContext, Suite } from './bench.js';
 import { intakeSuite, specSuite } from './desk-cases.js';
-import { devSuite } from './dev-cases.js';
+import { devRealSuite, devSuite } from './dev-cases.js';
 import { judgeSuite } from './judge.js';
 import { lookSuite } from './look-cases.js';
 import { plannerSuite, proportionalitySuite } from './plan-cases.js';
-import { qaSuite } from './qa-cases.js';
+import { qaRealSuite, qaSuite } from './qa-cases.js';
 import { reportSuite } from './report-cases.js';
 import { researchSuite, triageSuite } from './research-cases.js';
 import { userSuite } from './user-cases.js';
@@ -53,7 +53,7 @@ async function run<Item extends { id: string }>(suite: Suite<Item>, options: Opt
   let played = 0;
   try {
     const worker = workerConfigSchema.parse(JSON.parse(await readFile(options.config, 'utf8')));
-    const config = { ...worker, spoolDir: join(root, 'spool'), workRoot: join(root, 'work'), slots: { write: 4, read: 4, check: 4 } };
+    const config = { ...worker, spoolDir: join(root, 'spool'), workRoot: join(root, 'work'), slots: { write: 4, read: 4, check: 4 }, verifyTimeoutMs: suite.verifyTimeoutMs ?? worker.verifyTimeoutMs };
     await Promise.all([config.spoolDir, config.workRoot].map((path) => mkdir(path, { mode: 0o700 })));
     await Promise.all(Array.from({ length: options.parallel }, async () => {
       for (let next = queue.shift(); next && !signal.aborted; next = queue.shift()) {
@@ -82,7 +82,7 @@ async function run<Item extends { id: string }>(suite: Suite<Item>, options: Opt
 const playing = <Item extends { id: string }>(suite: Suite<Item>) => (options: Options, signal: AbortSignal) => run(suite, options, signal);
 const suites = new Map([
   ['intake', playing(intakeSuite)], ['spec', playing(specSuite)], ['triage', playing(triageSuite)], ['research', playing(researchSuite)],
-  ['planner', playing(plannerSuite)], ['proportionality', playing(proportionalitySuite)], ['dev', playing(devSuite)], ['qa', playing(qaSuite)],
+  ['planner', playing(plannerSuite)], ['proportionality', playing(proportionalitySuite)], ['dev', playing(devSuite)], ['dev-real', playing(devRealSuite)], ['qa', playing(qaSuite)], ['qa-real', playing(qaRealSuite)],
   ['look', playing(lookSuite)], ['user', playing(userSuite)], ['report', playing(reportSuite)], ['judge', playing(judgeSuite)],
 ]);
 const usage = 'neon eval <' + [...suites.keys()].join('|') + '> --config <worker config> [--case <id>[,<id>]] [--repeat <n>] [--parallel <1-4>] [--model <name>] [--effort <name>]';

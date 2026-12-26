@@ -1,10 +1,11 @@
 // What the recorded cases of every role share: a repository made up for the case, and turns of the real agent in the
 // container the controller would use. Nothing is written to the state or to GitHub.
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parse } from 'yaml';
 import { z } from 'zod';
+import { changeStats, type ChangeStat } from './candidate.js';
 import type { App } from './look.js';
 import { isReadOutput, parseOutput } from './outputs.js';
 import type { Searched } from './research.js';
@@ -12,13 +13,18 @@ import { buildPrompt, loadRoles, resolveRole, type ResolvedRole, type TeamMeans 
 import { selectRoute, type RouteFacts } from './routing.js';
 import { dollarsOf } from './usage.js';
 import { execute, gitEnvironment } from './worker/exec.js';
-import type { Change, ResolvedWorkerConfig, Result } from './worker/protocol.js';
+import { sha, type Change, type ResolvedWorkerConfig, type Result } from './worker/protocol.js';
 import { WorkerRunner } from './worker/runner.js';
 import { ensureCheckout } from './worker/workspace.js';
 
 export const text = z.string().trim().min(1);
 export const pattern = text.transform((value) => new RegExp(value, 'i'));
 export const files = z.record(z.string().regex(/^\w[\w.-]*(\/\w[\w.-]*)*$/), z.string());
+/** A public repository as it was at one commit, `folder` standing for its root. What is in it reaches the provider. */
+export const origin = z.strictObject({ url: z.url({ protocol: /^https$/ }), commit: sha, folder: z.string().regex(/^\w[\w.-]*(\/\w[\w.-]*)*$/) });
+export type Origin = z.output<typeof origin>;
+export type Base = Record<string, string> | Origin;
+const isOrigin = (base: Base): base is Origin => origin.safeParse(base).success;
 export const caseId = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/).max(40);
 
 export function readCases<Item extends z.ZodType<{ id: string }>>(item: Item, yaml: string): z.output<Item>[] {
@@ -62,6 +68,8 @@ export interface Suite<Item extends { id: string }> {
   file: string;
   parse(yaml: string): Item[];
   repeat(item: Item): number;
+  /** Time a check may take, when the one of the worker is too short. */
+  verifyTimeoutMs?: number;
   play: Play<Item>;
 }
 
@@ -77,7 +85,7 @@ function repository({ config, runId }: PlayContext) {
   const spool = join(config.spoolDir, runId);
   const source = join(spool, 'source');
   const git = async (...argv: string[]) => {
-    const result = await execute('git', ['-C', source, '-c', 'user.name=eval', '-c', 'user.email=eval@example.com', ...argv], gitEnvironment);
+    const result = await execute('git', ['-C', source, '-c', 'user.name=eval', '-c', 'user.email=eval@example.com', ...argv], gitEnvironment, 60_000);
     if (result.code !== 0) throw new Error('git ' + argv[0] + ' failed');
     return result.stdout.trim();
   };
@@ -92,29 +100,58 @@ function repository({ config, runId }: PlayContext) {
     await git('archive', '--output=' + archive, 'HEAD');
     await chmod(archive, 0o600);
   };
-  return { spool, source, git, commit, offer };
+  const changesOf = async (from: string, to: string) => changeStats(await git('diff', '--numstat', '--no-renames', '-z', from, to));
+  return { spool, source, git, commit, offer, changesOf };
+}
+
+/** Files laid over the base, a patch of it or, in a real repository, the commit that holds the change. */
+export type Changed = Record<string, string> | { patch: string } | { commit: string };
+
+/** No case has a file of that name. */
+const isPatch = (change: Changed): change is { patch: string } => 'patch' in change;
+const isCommit = (change: Changed): change is { commit: string } => 'commit' in change;
+
+export interface Staged {
+  baseSha: string;
+  candidateSha: string;
+  changes: ChangeStat[];
 }
 
 /** The base commit in the spool, the checkout with the change of the dev agent over it, and the candidate made of both. */
-export async function stage(context: PlayContext, base: Record<string, string>, change: Record<string, string>): Promise<{ baseSha: string; candidateSha: string }> {
-  const { spool, source, git, commit, offer } = repository(context);
+export async function stage(context: PlayContext, base: Base, change: Changed): Promise<Staged> {
+  const { spool, source, git, commit, offer, changesOf } = repository(context);
   await mkdir(source, { recursive: true, mode: 0o700 });
   await git('init', '--quiet', '--initial-branch=main');
-  await write(source, base);
+  if (isOrigin(base)) {
+    // The commit alone: what came after it stays out of the repository of the case.
+    await git('fetch', '--quiet', '--depth=1', base.url, base.commit);
+    await git('read-tree', 'FETCH_HEAD:' + base.folder);
+    await git('checkout-index', '--all');
+    await write(source, { '.gitignore': 'node_modules/\ndist/\n' });
+  } else await write(source, base);
   const baseSha = await commit('Base');
   const bundle = join(spool, 'base.bundle');
   await git('bundle', 'create', '--quiet', bundle, 'main');
   await chmod(bundle, 0o600);
-  await write(await ensureCheckout(context.config, context.runId, baseSha), change);
-  await write(source, change);
+  const patch = join(spool, 'change.patch');
+  if (isPatch(change)) await writeFile(patch, change.patch);
+  if (isCommit(change)) {
+    if (!isOrigin(base)) throw new Error('Only a real repository has commits');
+    await git('fetch', '--quiet', '--depth=1', base.url, change.commit);
+    await git('diff', '--no-renames', '--output=' + patch, base.commit + ':' + base.folder, 'FETCH_HEAD:' + base.folder);
+  }
+  for (const root of [await ensureCheckout(context.config, context.runId, baseSha), source]) {
+    if (isPatch(change) || isCommit(change)) await git('-C', root, 'apply', patch);
+    else await write(root, change);
+  }
   const candidateSha = await commit('Change');
   await offer();
-  return { baseSha, candidateSha };
+  return { baseSha, candidateSha, changes: await changesOf(baseSha, candidateSha) };
 }
 
-/** Makes the candidate again, from what a writing role left in the checkout and the files laid over it. */
-export async function restage(context: PlayContext, baseSha: string, left: Change[], over: Record<string, string>): Promise<string> {
-  const { source, git, commit, offer } = repository(context);
+/** Makes the candidate again, from what a writing role left in the checkout and the files laid over it. `changes` and `patch` are its own. */
+export async function restage(context: PlayContext, baseSha: string, left: Change[], over: Record<string, string>): Promise<{ sha: string; changes: ChangeStat[]; patch: string }> {
+  const { spool, source, git, commit, offer, changesOf } = repository(context);
   await git('checkout', '--quiet', '--force', '--detach', baseSha);
   for (const { path, content, mode } of left) {
     if (mode !== '100644' && mode !== '100755') throw new Error(path + ' is not a plain file');
@@ -124,25 +161,29 @@ export async function restage(context: PlayContext, baseSha: string, left: Chang
       await writeFile(join(source, path), Buffer.from(content, 'base64'), { mode: mode === '100755' ? 0o755 : 0o644 });
     }
   }
+  const own = await commit('Candidate');
+  const changes = await changesOf(baseSha, own);
+  const patchFile = join(spool, 'candidate.patch');
+  await git('diff', '--no-renames', '--output=' + patchFile, baseSha, own);
   await write(source, over);
-  const sha = await commit('Candidate');
+  const candidateSha = await commit('Over it');
   await offer();
-  return sha;
+  return { sha: candidateSha, changes, patch: await readFile(patchFile, 'utf8') };
 }
 
 /** What the controller gives the roles that judge the change of a case. */
-export function changeBrief({ story: { summary, ...story }, change, app }: {
-  story: { title: string; summary: string; criteria: string[] }; change: Record<string, string>; app?: App | undefined;
-}, { baseSha, candidateSha }: { baseSha: string; candidateSha: string }): Record<string, unknown> {
+export function changeBrief({ story: { summary, ...story }, app }: {
+  story: { title: string; summary: string; criteria: string[] }; app?: App | undefined;
+}, { baseSha, candidateSha, changes }: Staged, spec = 'docs/spec.md'): Record<string, unknown> {
   return {
-    story: { key: 'US1', issue: 1, size: 'S', refs: ['docs/spec.md'], ...story, text: summary },
-    base: baseSha, specification: { spec: ['docs/spec.md'], code: ['src/', 'public/'] }, answers: [], candidate: candidateSha,
-    changes: Object.entries(change).map(([path, content]) => ({ path, lines: content.split('\n').length, removed: 0 })), ...(app ? { app } : {}),
+    story: { key: 'US1', issue: 1, size: 'S', refs: [spec], ...story, text: summary },
+    base: baseSha, specification: { spec: [spec], code: ['src/', 'public/'] }, answers: [], candidate: candidateSha,
+    changes, ...(app ? { app } : {}),
   };
 }
 
 type Unkeyed<T> = T extends { runId: string; attemptId: string } ? Omit<T, 'runId' | 'attemptId'> : never;
-type Request = Unkeyed<Extract<Parameters<WorkerRunner['handle']>[0], { op: 'start' | 'playStart' | 'checkStart' }>>;
+type Request = Unkeyed<Extract<Parameters<WorkerRunner['handle']>[0], { op: 'start' | 'playStart' | 'checkStart' | 'installStart' }>>;
 
 /** One request to the worker, until its result. */
 export async function settled(context: PlayContext, attemptId: string, request: Request): Promise<Result> {
@@ -161,8 +202,16 @@ export async function settled(context: PlayContext, attemptId: string, request: 
   }
 }
 
+/** What the lock file of the base installs, for the turns and the checks of a case; undefined when it names no package. */
+export async function installed(context: PlayContext): Promise<string | undefined> {
+  const result = await settled(context, 'install', { op: 'installStart', before: new Date().toISOString().slice(0, 10) });
+  if (result.outcome !== 'packages' || !result.installed) throw new Error('install: ' + ('log' in result ? result.log : result.outcome));
+  return result.key;
+}
+
 interface TurnOptions {
   pictures?: string;
+  packages?: string | undefined;
   means?: TeamMeans;
   /** What the route depends on, besides the role. */
   facts?: Partial<RouteFacts>;
@@ -172,7 +221,7 @@ interface TurnOptions {
  * One turn of a role on its own route. A role given by its name is under test: `--model` and `--effort` replace its route, and
  * its costs count. A role given as it is only serves the case.
  */
-export async function roleTurn(context: PlayContext, named: string | ResolvedRole, attemptId: string, baseSha: string, brief: Record<string, unknown>, { pictures, means, facts }: TurnOptions = {}): Promise<Result> {
+export async function roleTurn(context: PlayContext, named: string | ResolvedRole, attemptId: string, baseSha: string, brief: Record<string, unknown>, { pictures, packages, means, facts }: TurnOptions = {}): Promise<Result> {
   const tested = typeof named === 'string';
   const role = tested ? resolveRole(loadRoles(), named) : named;
   const { output, budget, search } = role.header;
@@ -181,7 +230,7 @@ export async function roleTurn(context: PlayContext, named: string | ResolvedRol
   const started = Date.now();
   const result = await settled(context, attemptId, {
     op: 'start', baseSha, provider: route.provider, prompt: buildPrompt(role, brief, means), timeoutMs: budget.timeoutMs,
-    ...(isReadOutput(output) ? { output } : {}), ...(pictures ? { pictures } : {}), ...(search ? { search: 'live' as const } : {}),
+    ...(isReadOutput(output) ? { output } : {}), ...(pictures ? { pictures } : {}), ...(packages ? { packages } : {}), ...(search ? { search: 'live' as const } : {}),
     ...(model ? { model } : {}), ...(effort ? { effort } : {}),
   });
   const usage = 'usage' in result ? result.usage : undefined;

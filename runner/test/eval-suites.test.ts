@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { intakeSuite, judgeIntake, judgeSpec, specSuite } from '../src/desk-cases.js';
-import { devSuite, judgeTurn } from '../src/dev-cases.js';
+import { devRealSuite, devSuite, judgeTurn } from '../src/dev-cases.js';
 import { casesOf } from '../src/evals.js';
 import { judgeRole, judgeSuite, unusableJudgement, verdictOf } from '../src/judge.js';
 import type { IntakeOutput, PlannerOutput, ReportOutput, SpecOutput } from '../src/outputs.js';
 import { judgePlan, judgeProportion, plannerSuite, proportionalitySuite } from '../src/plan-cases.js';
+import { qaRealSuite } from '../src/qa-cases.js';
 import { judgeReport, reportSuite } from '../src/report-cases.js';
 import type { Suite } from '../src/bench.js';
 
@@ -85,6 +86,16 @@ test('a story is judged on its outcome, its choices, then the hidden tests', () 
   assert.equal(judgeTurn(find('read-again'), turn, []).note, 'changes nothing');
   assert.match(judgeTurn(find('test-in-the-way'), turn, []).note!, /^candidate instead of needs_input/);
   assert.deepEqual(judgeTurn(find('markdown'), { ...turn, outcome: 'install' }, left('package.json', '{"dependencies":{"marked":"1.0.0"}}')), { passed: true });
+});
+
+test('a real repository is played as it was before the fix, and half of its cases are kept apart', () => {
+  const setsOf = (cases: object[]) => ['work', 'reserve'].map((set) => cases.filter((item) => 'set' in item && item.set === set).length);
+  assert.deepEqual(setsOf(read(devRealSuite).cases), [6, 5]);
+  const reviews = read(qaRealSuite).cases;
+  assert.deepEqual(setsOf(reviews), [5, 4]);
+  // Each holds a fault: saying `concerns` is not enough, the notes have to name it.
+  for (const { id, expect, notes } of reviews) assert.ok(expect === 'concerns' && notes, id);
+  assert.throws(() => devRealSuite.parse('cases: [{ id: a, title: T, set: work, repository: { url: "http://example.org/a", commit: abc, folder: runner } }]'));
 });
 
 test('the judge quotes what he rests on, and is not told what is expected', () => {
