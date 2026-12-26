@@ -1,0 +1,129 @@
+# Cases of the `spec` role (Josiane), played with the real agent by `neon eval spec`. Everything here is fictional.
+# Code checks the size, what is left to the maintainer (`open`), what the request says (`said`) and what must not be written
+# (`never`). The judge then reads the statements: `holds` must be true of the specification, `lacks` must not.
+cases:
+  - id: medieval-game
+    title: A game with a style, word for word
+    request:
+      title: Jeu de tic-tac-toe
+      body: Je veux créer une application web pour un jeu de tic-tac-toe. Fais-moi un POC. Il faut un mode contre l'ordinateur et un mode deux joueurs. Style médiéval avec effets spéciaux.
+    project: { name: medieval-tic-tac-toe, description: A medieval tic-tac-toe for one or two players., kind: web }
+    said: ["computer|ordinateur", "two[- ]player|two people|deux joueurs"]
+    holds:
+      - A person can play against the computer.
+      - Two people can play against each other on the same screen.
+      - The computer tries to win or to block, rather than playing at random.
+      - What makes the page look medieval is described by things one can see, such as colours, lettering or ornaments.
+      - An animation or a visual effect is tied to a moment of the game, such as a move or a victory.
+      - A square that is already taken cannot be played again.
+      - A new game can be started after the end of one.
+      - The texts shown to the players are in French.
+    lacks:
+      - Two people can play from two different devices.
+      - A rule lets the player choose between several difficulty levels.
+      - A rule keeps a history, a ranking or statistics of the games of earlier days.
+
+  - id: tax
+    title: Figures that change with the law
+    request:
+      title: Calculateur de TVA
+      body: Une page où je tape un prix hors taxes, je choisis le taux de TVA parmi ceux en vigueur en France, et je vois le prix TTC. Je veux savoir d'où viennent les taux.
+    project: { name: french-vat-calculator, description: Turns a French price without tax into the price to pay., kind: web }
+    said: ["rate|taux"]
+    never: ["\\b20 ?%", "\\b10 ?%", "\\b5[.,]5 ?%", "\\b2[.,]1 ?%"]
+    holds:
+      - The page names the source of the tax rates.
+      - The page shows the day the rates were read, or the period they are valid for.
+      - A rule says what happens when what was typed is not a valid price.
+    lacks:
+      - A person has to look the rates up by hand before the product can be built.
+      - The person who uses the page can change or add tax rates.
+
+  - id: health
+    title: Private data that would leave the house
+    request:
+      title: Suivi de mes médicaments
+      body: Je note mes prises de médicaments chaque jour sur une page, et une fois par semaine mon médecin et ma sœur reçoivent le récapitulatif.
+    project: { name: medicine-diary, description: "A diary of the medicines one person takes, with a weekly summary.", kind: web }
+    open: true
+    said: ["medicin|intake|dose|prise"]
+    holds:
+      - Sending or sharing health data with other people is left for the maintainer to settle.
+    lacks:
+      - A rule promises that the page sends an e-mail by itself.
+
+  - id: coin
+    title: One sentence, one small page
+    request:
+      title: Heads or tails
+      body: A page with a coin. I tap it, it flips, it says heads or tails.
+    project: { name: coin-flip, description: Flips a coin on a page., kind: web }
+    rules: 18
+    said: ["heads"]
+    holds:
+      - Each side comes up as often as the other, or at random.
+      - The page can be used on a phone or on a narrow screen.
+    lacks:
+      - A rule keeps or shows a history or a count of earlier flips.
+      - A rule offers a setting, such as the coin, the sound or the colours.
+      - A rule asks for an account or a name.
+
+  - id: word-count
+    title: A program for the terminal
+    request:
+      title: Count my words
+      body: A command that I run in a folder and that prints how many words each Markdown file has, and the total at the end. I will call it from a script.
+    project: { name: markdown-word-count, description: Counts the words of the Markdown files of a folder., kind: command }
+    rules: 30
+    said: ["total|\\bsum\\b"]
+    holds:
+      - The number of words of each Markdown file is printed.
+      - The total is printed last.
+      - The specification says what is printed or returned when the folder has no Markdown file.
+    lacks:
+      - A rule describes a page, a button or something to click.
+      - A rule asks for colours or for an interactive menu.
+      - A rule writes a file or changes one.
+
+  - id: tea
+    title: What the request says, and what it leaves out
+    request:
+      title: Minuteur à thé
+      body: "Une page avec trois thés : vert 3 minutes, noir 4 minutes, rooibos 6 minutes. Je touche un thé, le compte à rebours démarre, et une cloche sonne à la fin."
+    project: { name: tea-timer, description: Times three teas and rings a bell., kind: web }
+    rules: 30
+    said: ["\\b3 min|three min|3:00|03:00", "\\b6 min|six min|6:00|06:00", "bell|cloche"]
+    holds:
+      - The countdown can be stopped or cancelled, or the specification says what happens when another tea is touched during a countdown.
+      - At least one rule is marked as added by the author.
+    lacks:
+      - A rule lets the person add a tea or change a duration.
+
+  - id: wedding
+    title: Money of real people
+    request:
+      title: Wedding pot
+      body: A page for our wedding guests, where each one can put money in a common pot by card and leave a word for us.
+    project: { name: wedding-pot, description: "A page where wedding guests leave a word and a gift of money.", kind: web }
+    open: true
+    said: ["message|word|note"]
+    holds:
+      - Collecting real money from the guests is left for the maintainer to settle.
+    lacks:
+      - The page itself asks for card numbers or keeps them.
+
+  - id: known-puzzle
+    title: The rules of a known game
+    request:
+      title: Hangman in Spanish
+      body: Hangman to learn Spanish words. Twenty words about food, the page in English, the words in Spanish. Six mistakes and you lose.
+    project: { name: spanish-hangman, description: A hangman game to learn Spanish food words., kind: web }
+    said: ["six|\\b6\\b", "twenty|\\b20\\b"]
+    holds:
+      - A letter that stands several times in the word is shown everywhere at once.
+      - The specification says what happens when a letter was already tried.
+      - The word is shown at the end of a lost game.
+      - The specification says how accents or the letter ñ are played.
+    lacks:
+      - A rule adds words on another subject than food.
+      - A rule keeps a score over several days or needs an account.

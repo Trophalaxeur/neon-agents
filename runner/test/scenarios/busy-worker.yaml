@@ -1,0 +1,13 @@
+id: busy-worker
+title: A worker that refuses to start anything for a while delays the work and stops nobody
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1" }
+  - busy: 80
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval } }

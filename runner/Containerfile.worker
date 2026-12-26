@@ -1,0 +1,39 @@
+FROM docker.io/library/node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS build
+WORKDIR /opt/neon
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY tsconfig.json ./
+COPY src/ src/
+RUN npm run build && npm prune --omit=dev --no-audit --no-fund
+
+FROM docker.io/library/node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS runtime
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends bash bubblewrap ca-certificates git ripgrep socat tar \
+ && rm -rf /var/lib/apt/lists/* \
+ && npm install --global --no-audit --no-fund @openai/codex@0.179.0 @anthropic-ai/claude-code@2.1.345 \
+ && npm cache clean --force
+COPY --from=build /opt/neon/dist /opt/neon/dist
+COPY --from=build /opt/neon/node_modules /opt/neon/node_modules
+COPY --from=build /opt/neon/package.json /opt/neon/package.json
+RUN mkdir -p /auth /workspace && touch /run/neon-request.json /run/neon-candidate.tar /run/neon-verify.sh
+WORKDIR /workspace
+USER node
+ENTRYPOINT ["/usr/local/bin/node", "/opt/neon/dist/src/cli.js", "provider"]
+
+FROM runtime AS quota-fixture
+USER root
+COPY test/fixtures/codex-quota-app-server.cjs /opt/neon/codex-quota-app-server.cjs
+RUN chmod 0555 /opt/neon/codex-quota-app-server.cjs \
+ && rm /usr/local/bin/codex \
+ && ln -s /opt/neon/codex-quota-app-server.cjs /usr/local/bin/codex
+USER node
+
+# Simulation mode: the scripted App Server replaces codex, so the real adapter runs with no model call.
+FROM runtime AS scripted
+USER root
+RUN rm /usr/local/bin/codex \
+ && printf '#!/bin/sh\nexec /usr/local/bin/node /opt/neon/dist/src/sim/codex-app-server.js "$@"\n' > /usr/local/bin/codex \
+ && chmod 0555 /usr/local/bin/codex
+USER node
+
+FROM runtime AS worker

@@ -1,0 +1,22 @@
+id: m3-look-still-wrong
+title: A fault the browser still shows after one correction waits for the maintainer
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    contract: { app: { start: node src/server.ts, port: 3000 } }
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: unsightly\nneon-sim: story" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-1@v1 }
+  - settle: true
+  - check:
+      pulls: { "2": open }
+      commented:
+        "1": ["D1 · US1 was corrected once and the look at the application still has concerns:\n\n- The title cannot be read: white on white."]
+  - comment: { issue: 1, author: maintainer, body: /neon answer D1 keep }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open } }
+  gates: [{ issue: 1, rule: calibration, verdict: deferred }]

@@ -1,0 +1,21 @@
+id: m4-online
+title: In a supervised project too, a promotion puts the base branch online and says where
+covers: [P13]
+testEnvironment: [online]
+projects:
+  - key: shelf
+    seed: shelf
+    contract: { calibration: 0, app: { start: node src/server.ts, port: 3000 } }
+steps:
+  - issue: { title: Count the books, body: "One number is enough.\n\nneon-sim: story" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-1@v1 }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon promote lot-1@v1 }
+  - settle: true
+expect:
+  runs: { "1": { status: closed } }
+  mainAt: neon/integration
+  deployed: [1]
+  commented: { "1": ["**Online**: the application runs at https://shelf.apps.example.test."] }

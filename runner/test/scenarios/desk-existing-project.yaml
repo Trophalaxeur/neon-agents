@@ -1,0 +1,40 @@
+id: desk-existing-project
+title: A request about a known project is opened there, whatever GitHub loses on the way, after a question on which project is meant
+frontDesk: {}
+projects:
+  - key: shelf
+    seed: shelf
+steps:
+  - issue: { title: Count my books, body: "I want to know how much I read.\n\nneon-sim: which" }
+  - settle: true
+  - check:
+      project: desk
+      runs: { 1: { status: waiting_input, question: Q1 } }
+      mailed: [Q1 needs your answer]
+  - fault: issue
+    project: shelf
+  - comment: { issue: 1, author: maintainer, body: "/neon answer Q1 It is about shelf." }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: "/neon execute lot-1@v1" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed } }
+    counters: { repositoryCreates: 0, acknowledgements: 4 }
+    commented:
+      1:
+        - "This request is about [`shelf`]"
+        - "the project is supervised: approve each step on its issue"
+        - "The other commands go on the issue of the project: [shelf #1]"
+        - "This request is at work already: [shelf #1]"
+        - "No run is blocked on this issue"
+    gates:
+      - { issue: 1, rule: front-desk, verdict: refused }
+      - { issue: 1, rule: handed-over, verdict: refused }
+  - project: shelf
+    runs: { 1: { status: waiting_approval } }
+    lots: { lot-1: { status: proposed, stories: 3 } }
+    labelled: { "neon:request": 1 }
+    mainUnchanged: true

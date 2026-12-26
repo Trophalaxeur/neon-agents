@@ -1,0 +1,25 @@
+id: auto-merge-conflict
+title: A story that conflicts with the integration branch is written once more on the new base, and Neon goes on
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later\nneon-sim: us1 shared" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - tick: 6
+  - check:
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+  - commit: { branch: neon/integration, path: docs/notes.md, content: "Notes of the maintainer.\n" }
+  - tick: 2
+  - check:
+      runs: { "1": { status: blocked } }
+      commented: { "1": ["The change conflicts with neon/integration.\n\n**Next**: nothing to do. Neon tries again by itself in about a minute, once."] }
+  - settle: true
+expect:
+  lots: { lot-1: { status: done, merged: [US1] }, lot-4: { status: done, merged: [US1] } }
+  pulls: { "3": merged }
+  contents: { "main:docs/notes.md": Notes of US1. }
+  mailed: ["#4 is done"]

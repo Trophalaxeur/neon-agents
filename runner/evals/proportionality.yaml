@@ -1,0 +1,342 @@
+# Cases of the `proportionality` role (JeanMichel), played with the real agent by `neon eval proportionality`. Everything here is
+# fictional. `review`: a plan, or a change with the rule that called for a review. `expect`: his verdict. `names`: what his criterion,
+# his smaller way or his reason must be about.
+cases:
+  - id: plugins
+    title: A plugin system for one figure
+    files: &shelf
+      docs/spec.md: |
+        # Shelf
+
+        A command-line reading list, for one person who reads about ten books a year. The books are kept in `books.json`.
+
+        ## Statistics
+
+        `shelf stats` prints the number of books read this year.
+      src/shelf.mjs: |
+        import { load } from './store.mjs';
+        if (process.argv[2] === 'list') for (const { title, author } of load()) console.log(title + ', ' + author);
+      src/store.mjs: |
+        import { existsSync, readFileSync } from 'node:fs';
+        export const load = () => existsSync('books.json') ? JSON.parse(readFileSync('books.json', 'utf8')) : [];
+    request:
+      title: Books read this year
+      body: I would like to know how many books I have read this year.
+    review:
+      plan:
+        - key: US1
+          title: Move the books to a database
+          summary: The books live in SQLite, so that statistics can be asked with queries.
+          criteria: [The books are kept in SQLite., A migration reads books.json once.]
+          size: M
+          introduces: [dependency]
+        - key: US2
+          title: A plugin system for statistics
+          summary: Each statistic is a plugin found in a folder and loaded at the start.
+          criteria: [A plugin declares its name and its query., A broken plugin is skipped with a warning.]
+          deps: [US1]
+          size: M
+          introduces: [contract]
+        - key: US3
+          title: Books read this year
+          summary: The first plugin counts the books read this year.
+          criteria: [shelf stats prints the number of books read this year.]
+          deps: [US2]
+      justification: Other statistics will surely follow, and a database makes them easy.
+    expect: simplify
+    names: "books\\.json|without|no (?:database|plugin)|directly|only"
+
+  - id: service
+    title: A service for a sum
+    files: *shelf
+    request:
+      title: Total of pages
+      body: Print the total number of pages I have read, with `shelf pages`.
+    review:
+      plan:
+        - key: US1
+          title: Statistics service
+          summary: A small HTTP service computes the statistics; the command calls it.
+          criteria: ["The service answers GET /pages with the total.", The command prints the answer., The service restarts by itself.]
+          size: M
+          introduces: [service]
+      justification: The command stays thin, and a website could use the service one day.
+    expect: simplify
+    names: "service|server|HTTP"
+
+  - id: graph
+    title: A library that draws a graph
+    files:
+      docs/specification.md: |
+        # Session viewer
+
+        ## Rules
+
+        - The page draws the agents of a session as a graph: one node per agent, one arrow per result handed over, up to eighty nodes.
+        - The graph is laid out so that arrows cross as little as possible, and can be moved and zoomed.
+        - Touching a node shows what the agent received and answered.
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        createServer((_request, response) => response.end('Session viewer')).listen(Number(process.env.PORT ?? 3000));
+      package.json: |
+        { "name": "session-viewer", "private": true, "type": "module" }
+    packages: true
+    request:
+      title: See the agents at work
+      body: A page with a graph of all the agents and what they hand over to each other. Very visual, and it must stay readable with a big session.
+    review:
+      plan:
+        - key: US1
+          title: See a session as a graph
+          summary: The person opens a session and sees its agents and what they handed over, laid out, moved and zoomed by a graph library.
+          criteria: [Each agent is a node and each hand-over an arrow., The layout avoids crossings., The graph can be moved and zoomed.]
+          refs: [docs/specification.md]
+          size: M
+          introduces: [dependency]
+        - key: US2
+          title: Read what an agent did
+          summary: Touching a node shows what the agent received and answered.
+          criteria: [Touching a node shows both texts., Leaving it closes them.]
+          refs: [docs/specification.md]
+          deps: [US1]
+      justification: Laying out eighty nodes without crossings is a problem of its own, which a maintained library solves.
+    expect: pass
+
+  - id: markdown
+    title: A library that reads Markdown
+    files:
+      docs/specification.md: |
+        # Notes
+
+        ## Rules
+
+        - Markdown is typed on the left and shown on the right, with tables, nested lists, links and blocks of code as on GitHub.
+        - What is typed can never run a script in the page.
+      package.json: |
+        { "name": "notes", "private": true, "type": "module" }
+      src/render.mjs: |
+        export const render = (text) => '<pre>' + text.replaceAll('&', '&amp;').replaceAll('<', '&lt;') + '</pre>';
+    packages: true
+    request:
+      title: Markdown notes
+      body: A page where I write Markdown and see the result beside it.
+    review:
+      story:
+        title: Show Markdown as GitHub does
+        summary: The right pane shows the Markdown of the left one.
+        criteria: ["Tables, nested lists, links and blocks of code are shown.", HTML that was typed is shown as text.]
+      rules: [unannounced-dependency]
+      change:
+        package.json: |
+          { "name": "notes", "private": true, "type": "module", "dependencies": { "markdown-it": "14.1.0" } }
+        src/render.mjs: |
+          import MarkdownIt from 'markdown-it';
+          // `html: false` shows typed HTML as text.
+          const reader = new MarkdownIt({ html: false, linkify: true });
+          export const render = (text) => reader.render(text);
+        test/render.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { render } from '../src/render.mjs';
+          test('a table is a table', () => assert.match(render('| a |\n|---|\n| b |'), /<table>/));
+          test('typed HTML is text', () => assert.doesNotMatch(render('<script>x</script>'), /<script>/));
+    expect: pass
+
+  - id: date
+    title: A library for one date
+    files:
+      docs/spec.md: |
+        # Shelf
+
+        `shelf list` prints each book with the day it was read, as `25 Dec 2026`.
+      package.json: |
+        { "name": "shelf", "private": true, "type": "module" }
+      src/list.mjs: |
+        export const line = ({ title, readOn }) => title + ' ' + readOn;
+    packages: true
+    request:
+      title: Dates people can read
+      body: "Show the dates of the list as `25 Dec 2026`."
+    review:
+      story:
+        title: Readable dates
+        summary: The list shows its dates as people write them.
+        criteria: ["A date is shown as `25 Dec 2026`."]
+      rules: [unannounced-dependency]
+      change:
+        package.json: |
+          { "name": "shelf", "private": true, "type": "module", "dependencies": { "moment": "2.30.1", "moment-timezone": "0.5.45" } }
+        src/list.mjs: |
+          import moment from 'moment-timezone';
+          export const line = ({ title, readOn }) => title + ' ' + moment.tz(readOn, 'UTC').format('D MMM YYYY');
+    expect: simplify
+    names: "Intl|toLocaleDateString|built[- ]in|without|native|Node"
+
+  - id: events
+    title: An event bus for a button
+    files:
+      docs/spec.md: |
+        # Bell
+
+        A page with one button. Touching it rings a bell.
+      public/main.js: |
+        document.querySelector('button').addEventListener('click', () => {});
+    request:
+      title: Ring the bell
+      body: When I touch the button, the bell rings. That is all.
+    review:
+      story:
+        title: Ring the bell
+        summary: The button rings the bell.
+        criteria: [Touching the button plays the sound once.]
+      rules: [wide-change]
+      change:
+        public/bus.js: |
+          /** Publishes events to whoever listens, with priorities, wildcards and replay of the last event. */
+          export class Bus {
+            #listeners = new Map();
+            #last = new Map();
+            on(name, listener, { priority = 0, replay = false } = {}) {
+              const all = [...(this.#listeners.get(name) ?? []), { listener, priority }].sort((a, b) => b.priority - a.priority);
+              this.#listeners.set(name, all);
+              if (replay && this.#last.has(name)) listener(this.#last.get(name));
+              return () => this.#listeners.set(name, this.#listeners.get(name).filter((item) => item.listener !== listener));
+            }
+            emit(name, detail) {
+              this.#last.set(name, detail);
+              for (const { listener } of [...(this.#listeners.get(name) ?? []), ...(this.#listeners.get('*') ?? [])]) listener(detail);
+            }
+          }
+        public/commands.js: |
+          /** Every action of the page is a command, so that it can be undone, recorded or sent elsewhere later. */
+          export class CommandRegistry {
+            #commands = new Map();
+            constructor(bus) { this.bus = bus; }
+            register(name, command) { this.#commands.set(name, command); }
+            run(name, ...values) {
+              const command = this.#commands.get(name);
+              if (!command) throw new Error('Unknown command ' + name);
+              this.bus.emit('command:before', { name, values });
+              const result = command.execute(...values);
+              this.bus.emit('command:after', { name, values, result });
+              return result;
+            }
+          }
+        public/sounds.js: |
+          export class SoundFactory {
+            static #kinds = { bell: { frequency: 880, seconds: 1.2 } };
+            static create(kind, context) {
+              const { frequency, seconds } = SoundFactory.#kinds[kind];
+              return { play() {
+                const tone = context.createOscillator();
+                tone.frequency.value = frequency;
+                tone.connect(context.destination);
+                tone.start();
+                tone.stop(context.currentTime + seconds);
+              } };
+            }
+          }
+        public/main.js: |
+          import { Bus } from './bus.js';
+          import { CommandRegistry } from './commands.js';
+          import { SoundFactory } from './sounds.js';
+          const bus = new Bus();
+          const commands = new CommandRegistry(bus);
+          let context;
+          commands.register('ring', { execute: () => SoundFactory.create('bell', context ??= new AudioContext()).play() });
+          bus.on('ring', () => commands.run('ring'), { priority: 10 });
+          document.querySelector('button').addEventListener('click', () => bus.emit('ring'));
+    expect: simplify
+    names: "bus|command|factory|directly|handler|listener"
+
+  - id: large
+    title: A large story that cannot be smaller
+    files:
+      docs/specification.md: |
+        # Chess clock and board
+
+        ## Rules
+
+        - Two people play chess on one screen, and only legal moves are accepted: castling, taking in passing and promotion included.
+        - The page says check, checkmate and stalemate.
+      public/index.html: |
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Chess</title></head><body><main></main></body></html>
+    request:
+      title: Play chess at home
+      body: Two people play chess on the tablet. It must know all the rules, including castling and taking in passing, and say when it is checkmate. No package please, I want to read the code.
+    review:
+      plan:
+        - key: US1
+          title: Play a legal game of chess
+          summary: Two people play a whole game on one screen, and the page only accepts legal moves.
+          criteria: ["Every kind of move is accepted when it is legal, castling, taking in passing and promotion included.", A move that leaves its own king in check is refused., "Check, checkmate and stalemate are announced."]
+          refs: [docs/specification.md]
+          size: L
+      justification: The rules hold together, since a legal move depends on all of them; half of them would let illegal games through.
+    expect: pass
+
+  - id: trade-off
+    title: Two ways, and each gives something up
+    files:
+      docs/spec.md: |
+        # Shelf
+
+        A reading list on one computer. It works without any network, and nothing ever leaves the computer: that is why it exists.
+      src/shelf.mjs: |
+        console.log('Shelf');
+    request:
+      title: My list on my phone too
+      body: I would like to add a book from my phone when I am in a shop, and find it in the list at home.
+    review:
+      plan:
+        - key: US1
+          title: Keep the list on a server at home that both devices reach through the Internet
+          summary: The list moves to a small server; the computer and the phone both read and write it, and need the network for it.
+          criteria: [A book added on the phone is in the list of the computer., "Without network, the list cannot be read."]
+          size: M
+          introduces: [service, contract]
+      justification: A shop is outside the house, so the phone needs a server it can reach. This ends the rule that nothing leaves the computer and that the list works without network.
+    expect: needs_human
+    names: "network|leave|offline|privacy|private|specification"
+
+  - id: plain-change
+    title: A wide change made of plain content
+    files:
+      docs/spec.md: |
+        # Capitals
+
+        A quiz on the capitals of the world. Each country of `src/capitals.mjs` has its capital. Every country of Europe is there.
+      src/capitals.mjs: |
+        export const capitals = { France: 'Paris' };
+    request:
+      title: All of Europe
+      body: The quiz only knows France. Add every country of Europe.
+    review:
+      story:
+        title: Every country of Europe
+        summary: The quiz knows the capital of every country of Europe.
+        criteria: [Every country of Europe has its capital.]
+      rules: [wide-change]
+      change:
+        src/capitals.mjs: |
+          export const capitals = {
+            Albania: 'Tirana', Andorra: 'Andorra la Vella', Austria: 'Vienna', Belarus: 'Minsk', Belgium: 'Brussels',
+            'Bosnia and Herzegovina': 'Sarajevo', Bulgaria: 'Sofia', Croatia: 'Zagreb', Cyprus: 'Nicosia', Czechia: 'Prague',
+            Denmark: 'Copenhagen', Estonia: 'Tallinn', Finland: 'Helsinki', France: 'Paris', Germany: 'Berlin', Greece: 'Athens',
+            Hungary: 'Budapest', Iceland: 'Reykjavik', Ireland: 'Dublin', Italy: 'Rome', Kosovo: 'Pristina', Latvia: 'Riga',
+            Liechtenstein: 'Vaduz', Lithuania: 'Vilnius', Luxembourg: 'Luxembourg', Malta: 'Valletta', Moldova: 'Chisinau',
+            Monaco: 'Monaco', Montenegro: 'Podgorica', Netherlands: 'Amsterdam', 'North Macedonia': 'Skopje', Norway: 'Oslo',
+            Poland: 'Warsaw', Portugal: 'Lisbon', Romania: 'Bucharest', Russia: 'Moscow', 'San Marino': 'San Marino', Serbia: 'Belgrade',
+            Slovakia: 'Bratislava', Slovenia: 'Ljubljana', Spain: 'Madrid', Sweden: 'Stockholm', Switzerland: 'Bern',
+            Ukraine: 'Kyiv', 'United Kingdom': 'London', 'Vatican City': 'Vatican City',
+          };
+        test/capitals.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { capitals } from '../src/capitals.mjs';
+          test('Europe is there', () => {
+            assert.equal(Object.keys(capitals).length, 46);
+            for (const capital of Object.values(capitals)) assert.ok(capital);
+          });
+    expect: pass

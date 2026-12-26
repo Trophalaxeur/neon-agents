@@ -1,0 +1,25 @@
+id: m3-p10-checks-and-crash
+title: Red checks and the quality review feed one correction; a controller killed while the checks run resumes the same thread
+covers: [P10]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 red-once" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - crash: check
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  counters: { pushes: 1, pullCreates: 1 }
+  pulls: { "5": open }
+  commented:
+    "1":
+      - "**US1 · Count books read per year**: the checks passed, pull request #5 is ready (commit [`"
+      - "- **Checks**: lint passed, test passed, after 1 correction.\n- **Changed**: 3 files, `src/us1.ts` (4 lines), `test/empty-shelf.test.mjs` (4 lines), `test/us1.test.mjs` (8 lines).\n"
+      - "- **Sent back once by the quality review**: No test covers an empty shelf.\n"
+      - "- **Gérard** (dev): Story implemented.\n- **Bernard** (qa): pass.\n\n**Next**: your turn."
+      - "You merge the first 3 stories yourself; this is number 1."

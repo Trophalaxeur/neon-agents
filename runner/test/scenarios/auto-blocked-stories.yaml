@@ -1,0 +1,33 @@
+id: auto-blocked-stories
+title: A story that fails twice is made smaller, one that still fails is dropped, and the rest of the lot reaches the base branch
+covers: [P7c, P12]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: reduce\nneon-sim: us1 red\nneon-sim: us2 blocked" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - settle: true
+expect:
+  lots: { lot-1: { version: 2, status: done, stories: 1, merged: [US1, US3] } }
+  closed: [1, 2, 3, 4]
+  counters: { issueCreates: 3, promotions: 1, acknowledgements: 1 }
+  mainAt: neon/integration
+  mailed: ["#1 is done"]
+  paused: false
+  contents:
+    "main:docs/us1.md": "Leave out the average. Red check: test."
+    "main:.neon/journal/lot-1/v1-us1.md": "## Changes asked for\n\n- Leave out the average. Red check: test."
+  commented:
+    "1":
+      - "**Next**: nothing to do. **Ginette** (user) decides in a few minutes what to do with the story"
+      - "**Ginette** (user) reduces US1: Leave out the average. Red check: test."
+      - "- **Asked for**: Leave out the average."
+      - "**Ginette** (user) reduces US2: Leave out the average."
+      - "**Ginette** (user) drops US2: #3 is closed."
+      - "- US2 (#3): the issue is closed, the story leaves the lot."
+      - "Lot `lot-1@v2` is done: 2 stories are merged"
+      - "- **US2 · Average pages per book**: dropped, #3 is closed."

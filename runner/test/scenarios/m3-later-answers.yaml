@@ -1,0 +1,24 @@
+id: m3-later-answers
+title: An answer given to one story serves the next ones, and the journal of each says so
+covers: [P4]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 question\nneon-sim: us2 question" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon answer Q1 Every year. }
+  - settle: true
+  - merge: { pr: 5, squash: true }
+  - settle: true
+  - merge: { pr: 6, squash: true }
+  - settle: true
+expect:
+  lots: { lot-pilote: { version: 1, status: approved, merged: [US1, US2] } }
+  contents:
+    "neon/integration:.neon/journal/lot-pilote/v1-us1.md": Every year.
+    "neon/integration:.neon/journal/lot-pilote/v1-us2.md": Every year.

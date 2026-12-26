@@ -1,0 +1,29 @@
+id: m2-p1-lot-from-spec
+title: A feature request on Shelf is triaged, planned into three stories with dependencies, proposed as lot-pilote@v1 and waits for approval
+covers: [P1]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read. NEON_SENTINEL_ISSUE_BODY" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval } }
+  lots:
+    lot-pilote: { version: 1, status: proposed, stories: 3, issuesLinked: true }
+  counters: { issueCreates: 3, issueUpdates: 0, commentPosts: 1, pullCreates: 0, pushes: 0 }
+  labelled: { "neon:proposed": 3 }
+  botComments: { "1": 1 }
+  roleVersions: { triage: triage@1.2.1, planner: planner@1.5.1+project@1.1.0 }
+  gates:
+    - { issue: 1, rule: open-issue, verdict: allowed }
+    - { issue: 1, rule: issues-per-lot, verdict: allowed }
+    - { issue: 1, rule: acyclic, verdict: allowed }
+    - { issue: 1, rule: refs-exist, verdict: allowed }
+    - { issue: 1, rule: issues-per-24h, verdict: allowed }
+  noLeak: [NEON_SENTINEL_ISSUE_BODY]
+  events:
+    "1": [run.admitted, step.started, route.selected, step.started, step.finished, route.selected, step.started, step.finished,
+      step.finished, gate.decided, decision.recorded, effect.intent, effect.confirmed, effect.intent, effect.confirmed, run.waiting]

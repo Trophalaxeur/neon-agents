@@ -1,0 +1,25 @@
+id: research-facts
+title: A fact of the world is looked up before the plan, a page nobody opened is refused, and the stories get the fact with its source
+research: {}
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+    research: true
+steps:
+  - issue: { title: Add loan reminders, body: "Shelf should say when a loan ends.\n\nneon-sim: unopened" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - check:
+      runs: { 1: { status: waiting_approval } }
+      roleVersions: { research: research@1.0.1 }
+      commented:
+        1:
+          - "**Colette** (research): looked this up on the web:"
+          - "A book may be borrowed for 21 days. ([library.example.org](https://library.example.org/loans))"
+      events:
+        1: [run.admitted, step.started, step.finished, step.started, step.finished, step.started, step.finished, step.started, step.finished, run.waiting]
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+expect:
+  givenBy: { planner: [triage, research], dev: [planner, research] }

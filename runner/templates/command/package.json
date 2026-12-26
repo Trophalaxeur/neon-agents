@@ -1,0 +1,14 @@
+{
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "private": true,
+  "license": "CC-BY-NC-4.0",
+  "type": "module",
+  "engines": { "node": ">=24.2" },
+  "bin": "src/main.js",
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test",
+    "lint": "node scripts/lint.mjs"
+  }
+}

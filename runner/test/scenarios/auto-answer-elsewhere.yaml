@@ -1,0 +1,18 @@
+id: auto-answer-elsewhere
+title: What the maintainer allowed for one story allows nothing for the next
+covers: [P4, P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 question\nneon-sim: us2 loose" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - tick: 5
+  - check: { runs: { "1": { status: waiting_input, question: Q1 } } }
+  - comment: { issue: 1, author: maintainer, body: /neon answer Q1 This year only. Change test/vitest.config.mjs if you must. }
+  - settle: true
+expect:
+  lots: { lot-1: { status: done, merged: [US1, US2, US3] } }
+  gates: [{ issue: 1, rule: check-settings, verdict: refused }]
+  mailed: ["#1 is done"]

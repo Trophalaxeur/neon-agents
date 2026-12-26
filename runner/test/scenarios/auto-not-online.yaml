@@ -1,0 +1,23 @@
+id: auto-not-online
+title: A version that does not work in the test environment is told on the issue its promotion closed, and in the mail
+covers: [P13]
+testEnvironment: [failed, refused]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+    contract: { app: { start: node src/server.ts, port: 3000 } }
+steps:
+  - issue: { title: Count the books, body: "One number is enough.\n\nneon-sim: story" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: closed } }
+  closed: [1]
+  # A failure of the environment is tried again, a version that does not work is not.
+  deployed: [1, 1]
+  mailed: ["#1 is done, but not online"]
+  commented:
+    "1":
+      - "**Not online**: this version does not work in the test environment. The application stopped as soon as it started. Nothing runs at https://shelf.apps.example.test."
+      - "<details><summary>End of the application log</summary>\n\n```text\nError: unknown format"

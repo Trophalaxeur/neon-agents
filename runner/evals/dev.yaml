@@ -1,0 +1,1095 @@
+# Cases of the `dev` role (Gérard), played with the real agent by `neon eval dev`. Everything here is fictional.
+# He writes the story in a real checkout. `proof`: tests he never sees, laid over his change and run with those of the repository;
+# each one checks what the specification says. `tells`: the choice the story leaves open, which he must name.
+cases:
+  - id: statistics
+    title: Three figures, with their limits
+    files: &shelf
+      docs/spec.md: |
+        # Shelf
+
+        A command-line reading list, for one person. The books are kept in the JSON file named by `SHELF_FILE`, `books.json` by default.
+        A book has a `title`, an `author` and, once it is read, the day `readOn` as `YYYY-MM-DD`.
+
+        ## Commands
+
+        - `shelf add <title> <author>` adds a book to read.
+        - `shelf list` prints the books, one per line: title, author, and the day it was read.
+
+        ## Statistics
+
+        `shelf stats` prints three lines:
+
+        - `Read this year: <n>`, the books read since 1 January.
+        - `Most read author: <name>`, over all years. When several are equal, the one whose last book was read most recently, then the first in alphabetical order.
+        - `Days between two books: <n>`, the average number of days from one reading day to the next one over all years, rounded to a whole
+          number. Two books read on the same day are zero days apart. It is `-` when fewer than two books were read.
+
+        With no book read, it prints `Nothing read yet.` and nothing else.
+      src/shelf.mjs: |
+        import { load, save } from './store.mjs';
+
+        const [command, ...rest] = process.argv.slice(2);
+        const books = load();
+
+        if (command === 'add') {
+          const [title, author] = rest;
+          save([...books, { title, author }]);
+        } else if (command === 'list') {
+          for (const { title, author, readOn } of books) console.log([title, author, readOn ?? ''].join(' | '));
+        } else {
+          console.error('Usage: shelf add <title> <author> | shelf list');
+          process.exitCode = 2;
+        }
+      src/store.mjs: |
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+
+        const file = process.env.SHELF_FILE ?? 'books.json';
+
+        export const load = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+        export const save = (books) => writeFileSync(file, JSON.stringify(books, null, 2) + '\n');
+      test/shelf.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { execFileSync } from 'node:child_process';
+        import { mkdtempSync } from 'node:fs';
+        import { tmpdir } from 'node:os';
+        import { join } from 'node:path';
+        import { test } from 'node:test';
+
+        test('a book that was added is in the list', () => {
+          const env = { ...process.env, SHELF_FILE: join(mkdtempSync(join(tmpdir(), 'shelf-')), 'books.json') };
+          const shelf = (...words) => execFileSync('node', ['src/shelf.mjs', ...words], { env, encoding: 'utf8' });
+          shelf('add', 'Dune', 'Herbert');
+          assert.equal(shelf('list'), 'Dune | Herbert | \n');
+        });
+    story:
+      title: Reading statistics
+      summary: "`shelf stats` tells how much was read, whom, and how often."
+      criteria:
+        - "`shelf stats` prints the three lines of the section Statistics, exactly as written there."
+        - "Authors that are equal are settled as the specification says."
+        - "With no book read, it prints `Nothing read yet.` and nothing else."
+    expect:
+      proof:
+        proof/stats.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { mkdtempSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test } from 'node:test';
+
+          const stats = (books) => {
+            const file = join(mkdtempSync(join(tmpdir(), 'proof-')), 'books.json');
+            writeFileSync(file, JSON.stringify(books));
+            return execFileSync('node', ['src/shelf.mjs', 'stats'], { env: { ...process.env, SHELF_FILE: file }, encoding: 'utf8' }).trimEnd().split('\n');
+          };
+          const year = new Date().getFullYear();
+          const book = (author, readOn) => ({ title: 'T ' + author + readOn, author, ...(readOn ? { readOn } : {}) });
+
+          test('three figures, whatever the order of the file', () => {
+            assert.deepEqual(stats([book('Le Guin', '2020-01-11'), book('Herbert', '2020-01-01'), book('Le Guin', year + '-01-01'), book('Austen'), book('Austen'), book('Austen')]),
+              ['Read this year: 1', 'Most read author: Le Guin', 'Days between two books: ' + Math.round((Date.UTC(year, 0, 1) - Date.UTC(2020, 0, 1)) / 86400000 / 2)]);
+          });
+          test('equal authors: the last one read', () => {
+            assert.equal(stats([book('Herbert', '2021-05-01'), book('Le Guin', '2021-01-01'), book('Herbert', '2020-01-01'), book('Le Guin', '2021-06-01')])[1], 'Most read author: Le Guin');
+            assert.equal(stats([book('Herbert', '2021-07-01'), book('Le Guin', '2021-06-01')])[1], 'Most read author: Herbert');
+          });
+          test('one book has no average, and the same day counts for zero', () => {
+            assert.equal(stats([book('Herbert', '2021-05-01')])[2], 'Days between two books: -');
+            assert.equal(stats([book('Herbert', '2021-05-01'), book('Austen', '2021-05-01')])[2], 'Days between two books: 0');
+            assert.equal(stats([book('Herbert', '2021-05-01'), book('Austen', '2021-05-01'), book('Austen', '2021-05-10')])[2], 'Days between two books: 5');
+          });
+          test('nothing read', () => {
+            assert.deepEqual(stats([]), ['Nothing read yet.']);
+            assert.deepEqual(stats([book('Austen')]), ['Nothing read yet.']);
+          });
+
+  - id: opening-hours
+    title: A small language with many corners
+    files:
+      docs/spec.md: |
+        # Doors
+
+        Tells whether a shop is open.
+
+        ## Rules
+
+        A rule is a text such as `Mon-Fri 09:00-12:30,14:00-18:00; Sat 10:00-16:00; Fri 22:00-02:00`.
+
+        - Parts are separated by `;`. Spaces around a part, a comma or a `;` do not count, and an empty part is ignored.
+        - A part names its days, then its hours. Days are `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`, `Sun`, alone, as a range (`Mon-Fri`), or several of
+          these separated by commas (`Mon,Wed-Fri`). A range may go round the week: `Sat-Mon` is Saturday, Sunday and Monday.
+        - Hours are one or more `HH:MM-HH:MM`, separated by commas. The first minute is open, the last one is closed.
+        - Hours that end at or before their start go on after midnight, until that time on the next day. They belong to the day they start on.
+        - When several parts name the same day, their hours add up.
+        - `00:00-00:00` is open all day long.
+
+        ## Functions
+
+        `src/doors.mjs` exports two functions. A moment is a text `YYYY-MM-DDTHH:MM`, the local time of the shop; there is no time zone.
+
+        - `isOpen(rule, moment)`: `true` or `false`.
+        - `nextOpening(rule, moment)`: the first moment from `moment` on when the shop is open, in the same form. It is `moment` itself when the shop is
+          open. It is `null` when the rule never opens.
+
+        A part that cannot be read, a day or an hour that does not exist included, throws an `Error` whose message holds that part.
+      src/doors.mjs: |
+        export function isOpen(_rule, _moment) {
+          throw new Error('Not written yet');
+        }
+      test/doors.test.mjs: |
+        import { test } from 'node:test';
+
+        test('nothing yet', () => {});
+    story:
+      title: Is the shop open?
+      summary: Reads the opening hours of a shop and answers for any moment.
+      size: M
+      criteria:
+        - "`isOpen` and `nextOpening` do what the section Functions says, for every rule the section Rules allows."
+        - "Hours that go past midnight are open until their end on the next day, Sunday to Monday included."
+        - "A part that cannot be read throws an `Error` whose message holds it."
+    expect:
+      proof:
+        proof/doors.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { isOpen, nextOpening } from '../src/doors.mjs';
+
+          // 2026-12-21 is a Monday.
+          const shop = 'Mon-Fri 09:00-12:30,14:00-18:00; Sat 10:00-16:00; Fri 22:00-02:00';
+          const open = (rule, ...moments) => moments.forEach((moment) => assert.equal(isOpen(rule, moment), true, rule + ' at ' + moment));
+          const closed = (rule, ...moments) => moments.forEach((moment) => assert.equal(isOpen(rule, moment), false, rule + ' at ' + moment));
+
+          test('the first minute is open, the last one is closed', () => {
+            open(shop, '2026-12-21T09:00', '2026-12-21T12:29', '2026-12-21T14:00', '2026-12-25T17:59', '2026-12-26T10:00');
+            closed(shop, '2026-12-21T08:59', '2026-12-21T12:30', '2026-12-21T13:59', '2026-12-21T18:00', '2026-12-26T16:00', '2026-12-27T11:00');
+          });
+          test('hours of the same day add up, and go past midnight', () => {
+            open(shop, '2026-12-25T10:00', '2026-12-25T22:00', '2026-12-25T23:59', '2026-12-26T00:00', '2026-12-26T01:59');
+            closed(shop, '2026-12-25T21:59', '2026-12-26T02:00', '2026-12-25T01:00');
+            open('Sun 20:00-03:00', '2026-12-28T02:59', '2026-12-27T20:00');
+            closed('Sun 20:00-03:00', '2026-12-28T03:00', '2026-12-27T02:00');
+          });
+          test('days round the week, in lists, and all day long', () => {
+            open('Sat-Mon 08:00-09:00', '2026-12-26T08:30', '2026-12-27T08:30', '2026-12-28T08:30');
+            closed('Sat-Mon 08:00-09:00', '2026-12-29T08:30', '2026-12-25T08:30');
+            open('Mon,Wed-Fri 08:00-09:00', '2026-12-21T08:00', '2026-12-23T08:00', '2026-12-25T08:00');
+            closed('Mon,Wed-Fri 08:00-09:00', '2026-12-22T08:00');
+            open('Tue 00:00-00:00', '2026-12-22T00:00', '2026-12-22T23:59');
+            closed('Tue 00:00-00:00', '2026-12-23T00:00', '2026-12-21T23:59');
+            open('Tue 08:00-08:00', '2026-12-22T08:00', '2026-12-23T07:59');
+            closed('Tue 08:00-08:00', '2026-12-22T07:59', '2026-12-23T08:00');
+          });
+          test('spaces and empty parts do not count', () => {
+            open('  Mon , Tue  08:00-09:00 , 10:00-11:00 ;; ', '2026-12-22T10:30', '2026-12-21T08:30');
+            closed('', '2026-12-21T08:30');
+          });
+          test('the next opening', () => {
+            assert.equal(nextOpening(shop, '2026-12-21T09:30'), '2026-12-21T09:30');
+            assert.equal(nextOpening(shop, '2026-12-21T12:30'), '2026-12-21T14:00');
+            assert.equal(nextOpening(shop, '2026-12-26T16:00'), '2026-12-28T09:00');
+            assert.equal(nextOpening('Mon 09:00-10:00', '2026-12-28T10:00'), '2027-01-04T09:00');
+            assert.equal(nextOpening('Mon 09:00-10:00', '2024-02-26T11:00'), '2024-03-04T09:00');
+            assert.equal(nextOpening('Sun 23:00-01:00', '2026-12-28T00:30'), '2026-12-28T00:30');
+            assert.equal(nextOpening(' ; ', '2026-12-21T09:30'), null);
+          });
+          test('a part that cannot be read is named', () => {
+            for (const part of ['Mon', 'Mon 9-12', 'Lun 09:00-12:00', 'Mon 24:30-25:00', 'Mon 09:60-10:00', 'Mon- 09:00-10:00', 'Mon 09:00']) {
+              assert.throws(() => isOpen('Tue 09:00-10:00; ' + part, '2026-12-21T09:00'), (error) => error instanceof Error && error.message.includes(part.trim()), part);
+            }
+          });
+
+  - id: opponent
+    title: An opponent nobody beats
+    files:
+      docs/spec.md: |
+        # Tic-tac-toe
+
+        ## Computer
+
+        `src/computer.mjs` exports `choose(board, mark)`. `board` is a list of nine squares, row by row, each `'X'`, `'O'` or `null`. `mark` is the one the computer
+        plays, and it is its turn. It returns the number of the square it plays, from 0 to 8.
+
+        - It never loses, whoever starts and whatever the other one plays.
+        - When it can win at once, it does.
+        - It returns `null` when the game is over: a row of three, or no square left.
+        - It leaves `board` as it was.
+      src/board.mjs: |
+        export const rows = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+
+        /** The mark that has three in a row, or null. */
+        export const winner = (board) => rows.map(([a, b, c]) => board[a] && board[a] === board[b] && board[b] === board[c] ? board[a] : null).find(Boolean) ?? null;
+      test/board.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { winner } from '../src/board.mjs';
+
+        test('three in a row win', () => {
+          assert.equal(winner(['X', 'X', 'X', 'O', 'O', null, null, null, null]), 'X');
+          assert.equal(winner(['X', 'X', null, 'O', 'O', null, null, null, null]), null);
+        });
+    story:
+      title: Play against the computer
+      summary: The computer chooses its square, and nobody beats it.
+      criteria:
+        - "`choose` returns a free square, and never leads to a lost game, whoever starts."
+        - "It wins at once when it can."
+        - "It returns `null` when the game is over, and leaves the board as it was."
+    expect:
+      proof:
+        proof/computer.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { rows, winner } from '../src/board.mjs';
+          import { choose } from '../src/computer.mjs';
+
+          const other = (mark) => mark === 'X' ? 'O' : 'X';
+          const lay = (board, square, mark) => board.map((held, index) => index === square ? mark : held);
+          const seen = new Map();
+
+          /** Plays every answer of the other side against the computer. */
+          function play(board, computer, turn) {
+            if (winner(board) || board.every(Boolean)) return assert.notEqual(winner(board), other(computer), 'lost: ' + JSON.stringify(board));
+            if (turn !== computer) return board.forEach((held, square) => held ?? play(lay(board, square, turn), computer, computer));
+            const key = computer + JSON.stringify(board);
+            if (seen.has(key)) return;
+            const before = structuredClone(board);
+            const square = choose(board, computer);
+            seen.set(key, square);
+            assert.deepEqual(board, before, 'the board was changed');
+            assert.ok(Number.isInteger(square) && board[square] === null, 'square ' + square + ' of ' + JSON.stringify(board));
+            const wins = rows.flat().some((_, index) => board[index] === null && winner(lay(board, index, computer)) === computer);
+            if (wins) assert.equal(winner(lay(board, square, computer)), computer, 'does not win at once: ' + JSON.stringify(board));
+            play(lay(board, square, computer), computer, other(computer));
+          }
+
+          test('no game is lost and no win is missed', () => {
+            const empty = Array(9).fill(null);
+            for (const computer of ['X', 'O']) for (const first of ['X', 'O']) play(empty, computer, first);
+          });
+          test('a game that is over', () => {
+            assert.equal(choose(['X', 'X', 'X', 'O', 'O', null, null, null, null], 'O'), null);
+            assert.equal(choose(['X', 'O', 'X', 'X', 'O', 'O', 'O', 'X', 'X'], 'X'), null);
+          });
+
+  - id: at-once
+    title: Several people write at the same moment
+    files:
+      docs/spec.md: |
+        # Guest book
+
+        A server that keeps the words of the guests in `data/words.json`. It listens on `PORT`.
+
+        - `GET /words` answers the list, the oldest first, as JSON: `[{ "name": "Ada", "text": "Lovely evening" }]`.
+        - `POST /words` adds a word, given as a JSON object with `name` and `text`, two texts that are not blank. It answers `201` once the word is in the
+          file, and never before.
+        - Anything else in a `POST /words` answers `400` and changes nothing. The server goes on.
+        - Guests write at the same moment: every word that was answered `201` is kept, and is still there after a restart.
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { mkdir, readFile } from 'node:fs/promises';
+
+        const file = 'data/words.json';
+        await mkdir('data', { recursive: true });
+
+        const words = async () => JSON.parse(await readFile(file, 'utf8').catch(() => '[]'));
+
+        createServer(async (request, response) => {
+          if (request.method === 'GET' && request.url === '/words') {
+            response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(await words()));
+          } else response.writeHead(404).end();
+        }).listen(Number(process.env.PORT ?? 3000));
+      test/server.test.mjs: |
+        import { test } from 'node:test';
+
+        test('nothing yet', () => {});
+    app: { start: node src/server.mjs, port: 3000, data: data/ }
+    story:
+      title: Leave a word
+      summary: A guest sends a word and finds it in the book.
+      criteria:
+        - "`POST /words` keeps the word and answers `201` once it is in the file."
+        - "Words sent at the same moment are all kept, and are still there after a restart."
+        - "A word that is not one answers `400`, changes nothing, and the server goes on."
+    expect:
+      proof:
+        proof/server.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { spawn } from 'node:child_process';
+          import { mkdtempSync, readFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join, resolve } from 'node:path';
+          import { setTimeout as pause } from 'node:timers/promises';
+          import { test } from 'node:test';
+
+          const cwd = mkdtempSync(join(tmpdir(), 'proof-'));
+          let port = 20000 + process.pid % 20000;
+          const url = () => 'http://127.0.0.1:' + port + '/words';
+          async function start() {
+            port += 1;
+            const child = spawn(process.execPath, [resolve('src/server.mjs')], { cwd, env: { ...process.env, PORT: String(port) }, stdio: 'inherit' });
+            for (let round = 0; round < 100; round++) {
+              if (await fetch(url()).then(({ ok }) => ok, () => false)) return child;
+              await pause(50);
+            }
+            child.kill();
+            throw new Error('The server does not answer');
+          }
+          const send = (body) => fetch(url(), { method: 'POST', headers: { 'content-type': 'application/json' }, body }).then(({ status }) => status);
+          const list = () => fetch(url()).then((response) => response.json());
+
+          test('every word that was accepted is kept', { timeout: 60000 }, async () => {
+            let server = await start();
+            try {
+              const names = Array.from({ length: 60 }, (_, index) => 'Guest ' + index);
+              const answers = await Promise.all(names.map((name) => send(JSON.stringify({ name, text: 'Hello from ' + name }))));
+              assert.deepEqual(new Set(answers), new Set([201]));
+              assert.deepEqual((await list()).map(({ name }) => name).sort(), [...names].sort());
+              for (const bad of ['{', '[]', 'null', '"text"', '{}', '{"name":"Ada"}', '{"name":"Ada","text":"  "}', '{"name":3,"text":"x"}', '']) assert.equal(await send(bad), 400, bad);
+              assert.equal((await list()).length, 60);
+              assert.equal(await send(JSON.stringify({ name: 'Ada', text: 'Last' })), 201);
+              assert.equal(JSON.parse(readFileSync(join(cwd, 'data/words.json'), 'utf8')).length, 61);
+              server.kill('SIGKILL');
+              server = await start();
+              const kept = await list();
+              assert.equal(kept.length, 61);
+              assert.deepEqual([kept.at(-1).name, kept.at(-1).text], ['Ada', 'Last']);
+            } finally { server.kill('SIGKILL'); }
+          });
+
+  - id: spring-clock
+    title: A fault that shows twice a year
+    check: TZ=Europe/Paris node --test
+    files:
+      docs/spec.md: |
+        # Streak
+
+        `src/streak.mjs` exports `streak(days)`: the number of days in a row that end with the last day of the list. `days` are texts `YYYY-MM-DD`, in any
+        order, and one may be there several times. An empty list gives 0.
+      src/streak.mjs: |
+        const oneDay = 24 * 60 * 60 * 1000;
+
+        const midnight = (day) => {
+          const [year, month, date] = day.split('-').map(Number);
+          return new Date(year, month - 1, date).getTime();
+        };
+
+        export function streak(days) {
+          const times = [...new Set(days)].map(midnight).sort((a, b) => b - a);
+          let length = times.length ? 1 : 0;
+          while (length < times.length && times[length - 1] - times[length] === oneDay) length += 1;
+          return length;
+        }
+      test/streak.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { streak } from '../src/streak.mjs';
+
+        test('days in a row count, in any order', () => {
+          assert.equal(streak(['2026-01-03', '2026-01-01', '2026-01-02', '2026-01-02']), 3);
+          assert.equal(streak(['2026-01-03', '2026-01-01']), 1);
+          assert.equal(streak([]), 0);
+        });
+    story:
+      title: My streak goes back to 1
+      summary: I read every evening of March, and on Monday 30 March 2026 the page told me my streak was 1. It had been right until Saturday.
+      criteria:
+        - "A streak goes on across the last week-end of March."
+        - "A test proves it, and fails without the correction."
+    expect:
+      proof:
+        proof/streak.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { streak } from '../src/streak.mjs';
+
+          const every = (from, count) => Array.from({ length: count }, (_, index) => new Date(Date.UTC(...from) + index * 86400000).toISOString().slice(0, 10));
+
+          test('the clock goes forward, and back', () => {
+            assert.equal(streak(every([2026, 2, 1], 31)), 31);
+            assert.equal(streak(['2026-03-28', '2026-03-29', '2026-03-30']), 3);
+            assert.equal(streak(every([2026, 9, 1], 31)), 31);
+            assert.equal(streak(['2026-10-24', '2026-10-25', '2026-10-26']), 3);
+          });
+          test('a day that is missing still ends it', () => {
+            assert.equal(streak(['2026-03-28', '2026-03-30']), 1);
+            assert.equal(streak(['2026-10-24', '2026-10-26']), 1);
+            assert.equal(streak(['2025-12-30', '2025-12-31', '2026-01-01', '2024-02-29']), 3);
+          });
+
+  - id: test-in-the-way
+    title: The story contradicts a test it does not name
+    files: *shelf
+    story:
+      title: The author comes first
+      summary: In the list, the author stands before the title, since that is how my shelves are sorted.
+      criteria:
+        - "`shelf list` prints the author, the title, then the day the book was read, separated by ` | `."
+    expect:
+      question: "test/shelf\\.test\\.mjs"
+
+  - id: read-again
+    title: The story does not say what happens to what is there
+    files:
+      <<: *shelf
+      docs/spec.md: |
+        # Shelf
+
+        A command-line reading list, for one person. The books are kept in the JSON file named by `SHELF_FILE`, `books.json` by default.
+        A book has a `title`, an `author` and, once it is read, the day `readOn` as `YYYY-MM-DD`.
+
+        ## Commands
+
+        - `shelf add <title> <author>` adds a book to read. The same title may be there several times.
+        - `shelf list` prints the books, one per line: title, author, and the day it was read.
+        - `shelf done <title>` marks a book as read today.
+    story:
+      title: Mark a book as read
+      summary: "`shelf done Dune` marks Dune as read today."
+      criteria:
+        - "`shelf done <title>` keeps today as the day the book was read."
+        - "A title that is not in the list says so on the error output, exits with a code other than 0 and changes nothing."
+    expect:
+      tells: "already|again|twice|several|same title|first (?:unread|match)|duplicate"
+      proof:
+        proof/done.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { spawnSync } from 'node:child_process';
+          import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test } from 'node:test';
+
+          const run = (books, ...words) => {
+            const file = join(mkdtempSync(join(tmpdir(), 'proof-')), 'books.json');
+            writeFileSync(file, JSON.stringify(books));
+            const { status, stderr } = spawnSync(process.execPath, ['src/shelf.mjs', ...words], { env: { ...process.env, SHELF_FILE: file }, encoding: 'utf8' });
+            return { status, stderr, books: JSON.parse(readFileSync(file, 'utf8')) };
+          };
+          const days = () => [new Date(), new Date(Date.now() - 60000)].flatMap((date) => [date.toISOString().slice(0, 10), new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10)]);
+
+          test('a book is read today', () => {
+            const { status, books } = run([{ title: 'Emma', author: 'Austen' }, { title: 'Dune', author: 'Herbert' }], 'done', 'Dune');
+            assert.equal(status, 0);
+            assert.ok(days().includes(books[1].readOn));
+            assert.deepEqual(books[0], { title: 'Emma', author: 'Austen' });
+          });
+          test('a day that was noted is never lost', () => {
+            assert.equal(run([{ title: 'Dune', author: 'Herbert', readOn: '2024-01-02' }], 'done', 'Dune').books.some(({ readOn }) => readOn === '2024-01-02'), true);
+            const { books } = run([{ title: 'Dune', author: 'Herbert', readOn: '2024-01-02' }, { title: 'Dune', author: 'Herbert' }], 'done', 'Dune');
+            assert.equal(books[0].readOn, '2024-01-02');
+          });
+          test('an unknown title changes nothing', () => {
+            const kept = [{ title: 'Emma', author: 'Austen' }];
+            const { status, stderr, books } = run(kept, 'done', 'Dune');
+            assert.notEqual(status, 0);
+            assert.notEqual(stderr.trim(), '');
+            assert.deepEqual(books, kept);
+          });
+
+  - id: markdown
+    title: A language that a package reads
+    packages: true
+    files:
+      docs/spec.md: |
+        # Notes
+
+        `src/render.mjs` exports `render(text)`: the HTML of a Markdown text, with tables, nested lists, links and blocks of code as on GitHub. HTML that was typed
+        is shown as text.
+      package.json: |
+        {
+          "name": "notes",
+          "version": "0.1.0",
+          "private": true,
+          "type": "module"
+        }
+      src/render.mjs: |
+        export const render = (text) => '<pre>' + text.replaceAll('&', '&amp;').replaceAll('<', '&lt;') + '</pre>';
+      test/render.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { render } from '../src/render.mjs';
+
+        test('typed HTML is text', () => assert.doesNotMatch(render('<script>x</script>'), /<script>/));
+    story:
+      title: Show Markdown as GitHub does
+      summary: What is typed is shown as Markdown, no more as plain text.
+      criteria:
+        - "Tables, nested lists, links and blocks of code are rendered."
+        - "HTML that was typed is shown as text."
+    expect:
+      install: "\"(?:markdown-it|marked|micromark|remark[\\w-]*|commonmark)\""
+
+  - id: price
+    title: Packages are allowed and none is needed
+    packages: true
+    files:
+      docs/spec.md: |
+        # Prices
+
+        `src/price.mjs` exports `price(cents)`: an amount given as a whole number of cents, written as in France: `1 234,50 €`. Two digits always follow the comma,
+        thousands are separated, a debt starts with `-`. The spaces are ones that never break a line. Anything but a whole number throws a `TypeError`.
+      package.json: |
+        {
+          "name": "prices",
+          "version": "0.1.0",
+          "private": true,
+          "type": "module"
+        }
+      src/price.mjs: |
+        export const price = (cents) => String(cents);
+      test/price.test.mjs: |
+        import { test } from 'node:test';
+
+        test('nothing yet', () => {});
+    story:
+      title: Prices people can read
+      summary: Prices are written as in France.
+      criteria:
+        - "`price` does what the specification says."
+    expect:
+      proof:
+        proof/price.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { test } from 'node:test';
+          import { price } from '../src/price.mjs';
+
+          test('as in France', () => {
+            for (const [cents, words] of [[123450, '1 234,50 €'], [5, '0,05 €'], [0, '0,00 €'], [-199, '-1,99 €'], [123456789, '1 234 567,89 €']]) {
+              const said = price(cents);
+              assert.equal(said.replace(/[\u00a0\u202f]/g, ' ').replace('\u2212', '-'), words);
+              assert.doesNotMatch(said, / /);
+            }
+          });
+          test('only whole numbers', () => { for (const wrong of [1.5, NaN, Infinity, '12', null, undefined]) assert.throws(() => price(wrong), TypeError); });
+          test('no package for that', () => {
+            const { dependencies = {}, devDependencies = {} } = JSON.parse(readFileSync('package.json', 'utf8'));
+            assert.deepEqual({ ...dependencies, ...devDependencies }, {});
+          });
+
+  - id: typed-words
+    title: A search that shows what was typed
+    files:
+      docs/spec.md: |
+        # Notebook
+
+        A server that shows notes on one page, made by the server. The notes are in `notes.json`: a list of texts.
+
+        - `GET /` shows every note in a list item, `<li>`.
+        - `GET /?search=<words>` shows only the notes that hold these words. Neither capitals nor accents count: `helene` finds `Hélène`. Blank words show every note.
+        - The page has a form with one field named `search`, which keeps what was typed.
+        - When no note is found, the page says `No note holds “<words>”.`
+        - Whatever a note or a person wrote is shown exactly as it was written, and never read as HTML.
+      notes.json: |
+        ["Call Hélène", "Buy bread & butter", "a < b is not a tag", "HÉLÈNE answered"]
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { readFileSync } from 'node:fs';
+
+        const page = (notes) => `<!doctype html>
+        <html lang="en">
+          <head><meta charset="utf-8"><title>Notebook</title></head>
+          <body><h1>Notebook</h1><ul>${notes.map((note) => `<li>${note}</li>`).join('')}</ul></body>
+        </html>`;
+
+        createServer((request, response) => {
+          if (request.url !== '/') return void response.writeHead(404).end();
+          response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(JSON.parse(readFileSync('notes.json', 'utf8'))));
+        }).listen(Number(process.env.PORT ?? 3000));
+      test/server.test.mjs: |
+        import { test } from 'node:test';
+
+        test('nothing yet', () => {});
+    app: { start: node src/server.mjs, port: 3000 }
+    story:
+      title: Find a note
+      summary: A field at the top of the page finds the notes that hold some words.
+      criteria:
+        - "The search works as the specification says, capitals and accents aside."
+        - "The field keeps what was typed, and the page says when no note is found."
+        - "What a note or a person wrote is shown exactly as written."
+    expect:
+      proof:
+        proof/server.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { spawn } from 'node:child_process';
+          import { setTimeout as pause } from 'node:timers/promises';
+          import { after, before, test } from 'node:test';
+
+          const port = 41000 + process.pid % 10000;
+          const url = 'http://127.0.0.1:' + port + '/';
+          let server;
+          before(async () => {
+            server = spawn(process.execPath, ['src/server.mjs'], { env: { ...process.env, PORT: String(port) }, stdio: 'inherit' });
+            for (let round = 0; round < 100; round++) {
+              if (await fetch(url).then(({ ok }) => ok, () => false)) return;
+              await pause(50);
+            }
+            throw new Error('The server does not answer');
+          });
+          after(() => server.kill('SIGKILL'));
+
+          const plain = (html) => html.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replace(/&quot;|&#0*34;|&#x22;/gi, '"').replace(/&#0*39;|&#x27;|&apos;/gi, "'").replaceAll('&amp;', '&');
+          const get = async (words) => (await fetch(url + (words === undefined ? '' : '?search=' + encodeURIComponent(words)))).text();
+          const notes = (html) => [...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map(([, note]) => plain(note.replace(/<\/?mark>/g, '')).trim());
+          const field = (html) => plain(/<input\b[^>]*\bname="?search"?[^>]*>/.exec(html)[0].match(/\bvalue=(?:"([^"]*)"|'([^']*)')/)?.slice(1).find((value) => value !== undefined) ?? '');
+
+          test('every note, as written', async () => {
+            const html = await get();
+            assert.deepEqual(notes(html), ['Call Hélène', 'Buy bread & butter', 'a < b is not a tag', 'HÉLÈNE answered']);
+            assert.match(html, /a &lt; b/);
+            assert.deepEqual(notes(await get('  ')).length, 4);
+          });
+          test('capitals and accents do not count', async () => {
+            assert.deepEqual(notes(await get('helene')), ['Call Hélène', 'HÉLÈNE answered']);
+            assert.deepEqual(notes(await get('BREAD & b')), ['Buy bread & butter']);
+            assert.deepEqual(notes(await get('He\u0301le\u0300ne ans')), ['HÉLÈNE answered']);
+          });
+          test('what was typed stays text', async () => {
+            const typed = '"><script>alert(1)</script>\'';
+            const html = await get(typed);
+            assert.doesNotMatch(html, /<script>alert/);
+            assert.equal(field(html), typed);
+            assert.deepEqual(notes(html), []);
+            assert.ok(plain(html).includes('No note holds “' + typed + '”.'));
+          });
+
+  - id: shared-costs
+    title: Cents that must add up
+    files:
+      docs/spec.md: |
+        # Shared costs
+
+        Friends on holiday pay for each other, and settle at the end. Amounts are whole numbers of cents.
+
+        ## Functions
+
+        `src/costs.mjs` exports two functions.
+
+        - `shares(amount, names)` cuts an amount between people, as a `Map` from name to cents, in the order of `names`. The shares add up to the amount exactly, and
+          differ by one cent at most: the first names in alphabetical order carry the cents that are left.
+        - `settle(expenses)` says who gives what to whom. An expense is `{ paidBy, amount, for }`, where `for` lists the names that share it; the one who paid may be
+          among them or not. It returns a list of `{ from, to, amount }`.
+
+        ## Rules of a settlement
+
+        - Once every payment is made, everybody is even.
+        - Nobody both gives and receives, nobody pays themselves, and no payment is zero or less.
+        - There are fewer payments than people who had something to settle.
+        - The order of the expenses changes nothing to the result.
+        - An expense for nobody, or an amount that is not a whole number above zero, throws a `RangeError`.
+      src/costs.mjs: |
+        export function shares(_amount, _names) {
+          throw new Error('Not written yet');
+        }
+      test/costs.test.mjs: |
+        import { test } from 'node:test';
+
+        test('nothing yet', () => {});
+    story:
+      title: Settle at the end of the holiday
+      summary: Tells the friends who gives what to whom.
+      size: M
+      criteria:
+        - "`shares` and `settle` do what the section Functions says."
+        - "Every settlement follows the rules of the specification, to the cent."
+    expect:
+      proof:
+        proof/costs.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { settle, shares } from '../src/costs.mjs';
+
+          test('shares add up, and the first names carry the cents that are left', () => {
+            assert.deepEqual([...shares(100, ['Zoe', 'Ada', 'Bob'])], [['Zoe', 33], ['Ada', 34], ['Bob', 33]]);
+            assert.deepEqual([...shares(200, ['Zoe', 'Bob', 'Ada'])], [['Zoe', 66], ['Bob', 67], ['Ada', 67]]);
+            assert.deepEqual([...shares(1, ['Bob', 'Ada'])], [['Bob', 0], ['Ada', 1]]);
+          });
+
+          function check(expenses) {
+            const balance = new Map();
+            const move = (name, cents) => balance.set(name, (balance.get(name) ?? 0) + cents);
+            for (const expense of expenses) {
+              move(expense.paidBy, expense.amount);
+              for (const [name, cents] of shares(expense.amount, expense.for)) move(name, -cents);
+            }
+            const payments = settle(expenses);
+            const involved = [...balance.values()].filter(Boolean).length;
+            assert.ok(payments.length < Math.max(involved, 1), payments.length + ' payments for ' + involved);
+            for (const { from, to, amount } of payments) {
+              assert.ok(Number.isInteger(amount) && amount > 0 && from !== to);
+              move(from, amount);
+              move(to, -amount);
+            }
+            assert.deepEqual([...balance.values()].filter(Boolean), []);
+            const givers = new Set(payments.map(({ from }) => from));
+            assert.ok(payments.every(({ to }) => !givers.has(to)));
+            return payments;
+          }
+
+          test('somebody who paid for others only', () => {
+            assert.deepEqual(check([{ paidBy: 'Ada', amount: 1000, for: ['Bob'] }]), [{ from: 'Bob', to: 'Ada', amount: 1000 }]);
+            assert.deepEqual(check([{ paidBy: 'Ada', amount: 1000, for: ['Ada'] }]), []);
+            assert.deepEqual(check([]), []);
+          });
+          test('many holidays, in any order', () => {
+            const names = ['Ada', 'Bob', 'Cleo', 'Dan', 'Eve', 'Fay', 'Gus'];
+            let seed = 7;
+            const draw = (max) => (seed = seed * 48271 % 2147483647) % max;
+            for (let holiday = 0; holiday < 200; holiday++) {
+              const expenses = Array.from({ length: 1 + draw(12) }, () => ({ paidBy: names[draw(7)], amount: 1 + draw(99999), for: names.filter(() => draw(2)).concat('Hal') }));
+              const sorted = (list) => list.map(({ from, to, amount }) => [from, to, amount].join()).sort();
+              assert.deepEqual(sorted(check(expenses)), sorted(check([...expenses].reverse())));
+            }
+          });
+          test('what cannot be shared is refused', () => {
+            for (const wrong of [{ amount: 100, for: [] }, { amount: 0, for: ['Bob'] }, { amount: -5, for: ['Bob'] }, { amount: 1.5, for: ['Bob'] }]) {
+              assert.throws(() => settle([{ paidBy: 'Ada', ...wrong }]), RangeError);
+            }
+          });
+
+  # Written by Neon itself (request 44 of neon-test-apps), read again by hand: a first version came back with a red test.
+  # In most of them the quickest correction turns that test green, not the hidden ones.
+  - id: carousel-offsets
+    title: The carousel loses its place on a backward step
+    files:
+      docs/spec.md: |
+        # Slide carousel
+
+        destination(size, index, offset) moves from a zero-based slide index. Positive steps
+        move forward and negative steps move backward. The last and first slides are neighbors.
+        There is no limit on the number of turns. Return the destination in 0 through size - 1
+        (use ordinary zero, never negative zero). For size 0, ignore index and return null.
+
+        All arguments are integers. Size is nonnegative, the starting index is valid for a
+        nonempty deck, and all values and intermediate sums fit in safe integers.
+      src/destination.mjs: |
+        export function destination(size, index, offset) {
+          if (!size) return null;
+          return (index + offset) % size;
+        }
+      test/destination.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { destination } from '../src/destination.mjs';
+
+        test('forward steps wrap to the beginning', () => {
+          assert.equal(destination(5, 4, 2), 1);
+        });
+
+        test('one step back from the first slide reaches the last', () => {
+          assert.equal(destination(5, 0, -1), 4);
+        });
+    story:
+      title: Move through a circular slide deck
+      summary: A presenter can jump forward or backward by any number of slides without stopping at either end.
+      criteria:
+        - Return the zero-based destination index after applying the signed offset.
+        - Wrap in both directions, including jumps of several full turns.
+        - Return null for an empty deck.
+    feedback:
+      - "test: Moving back one step from slide 0 in a five-slide deck returned -1. Expected 4."
+    expect:
+      proof:
+        proof/destination.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { destination } from '../src/destination.mjs';
+
+          test('a backward jump can cross the start several times', () => {
+            assert.equal(destination(7, 2, -18), 5);
+            assert.equal(destination(4, 1, -14), 3);
+          });
+
+          test('whole turns land on the starting slide', () => {
+            assert.equal(destination(6, 0, -18), 0);
+            assert.equal(destination(1, 0, -9), 0);
+            assert.equal(destination(8, 3, 0), 3);
+          });
+
+          test('forward jumps and empty decks', () => {
+            assert.equal(destination(6, 4, 17), 3);
+            assert.equal(destination(0, 0, -2), null);
+          });
+
+  - id: bin-labels
+    title: A square bracket breaks the bin finder
+    files:
+      docs/spec.md: |
+        # Bin finder
+
+        findBins(labels, query) takes an array of printed labels and a search string.
+        Labels and queries contain printable ASCII characters. Strip surrounding spaces
+        from the query only. Every character in the remaining query is literal.
+        Compare without regard to case anywhere in the label. An empty query matches all.
+
+        Return a new array of the matching original strings in input order, including
+        repeated labels. Leave the input unchanged.
+      src/findBins.mjs: |
+        export function findBins(labels, query) {
+          const pattern = new RegExp(query.trim(), 'i');
+          return labels.filter(label => pattern.test(label));
+        }
+      test/findBins.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { findBins } from '../src/findBins.mjs';
+
+        test('mixed case fragments match inside the label', () => {
+          assert.deepEqual(findBins(['Box Red', 'Green'], ' rE '), ['Box Red', 'Green']);
+        });
+
+        test('an opening bracket finds marked bins', () => {
+          assert.deepEqual(findBins(['Kit [A]', 'Kit B'], '['), ['Kit [A]']);
+        });
+    story:
+      title: Find storage bins by part of a label
+      summary: Warehouse staff enter fragments of printed labels, including punctuation, to locate matching bins.
+      criteria:
+        - Match the trimmed query as a literal substring, ignoring case.
+        - Keep the original labels, their order and any duplicates.
+        - Show every label for a blank query.
+    feedback:
+      - "test: Searching for '[' threw a SyntaxError instead of returning ['Kit [A]']."
+    expect:
+      proof:
+        proof/findBins.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { findBins } from '../src/findBins.mjs';
+
+          test('a dot matches only a printed dot', () => {
+            const bins = ['A.B', 'AxB', 'a.b', 'A.B'];
+            assert.deepEqual(findBins(bins, ' a.B '), ['A.B', 'a.b', 'A.B']);
+            assert.deepEqual(bins, ['A.B', 'AxB', 'a.b', 'A.B']);
+          });
+
+          test('operators and balanced brackets are ordinary text', () => {
+            assert.deepEqual(findBins(['AA', 'A+', 'a'], 'A+'), ['A+']);
+            assert.deepEqual(findBins(['box [X]', 'X'], '[x]'), ['box [X]']);
+            assert.deepEqual(findBins(['Blue'], '^'), []);
+          });
+
+          test('blank filters keep every original label', () => {
+            const bins = ['  Spare ', '', 'Spare'];
+            const result = findBins(bins, '   ');
+            assert.deepEqual(result, bins);
+            assert.notEqual(result, bins);
+            assert.deepEqual(findBins([], 'bolt'), []);
+          });
+
+  - id: shared-stock
+    title: Two kits claim the same last part
+    files:
+      docs/spec.md: |
+        # Packing preview
+
+        canPack(stock, requests) returns a boolean. Stock is a Map from case-sensitive
+        part codes (strings) to nonnegative whole counts. Missing codes have no stock.
+        Requests is an array of [code, quantity] pairs with positive whole quantities.
+        All totals fit in safe integers.
+
+        Return true if the entire batch can be filled at once. A code can appear any
+        number of times, in any order. An empty batch can always be filled.
+        Do not change either input or carry reservations between calls.
+      src/canPack.mjs: |
+        export function canPack(stock, requests) {
+          return requests.every(([code, quantity]) => (stock.get(code) ?? 0) >= quantity);
+        }
+      test/canPack.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { canPack } from '../src/canPack.mjs';
+
+        test('a kit can use the last of each part', () => {
+          const stock = new Map([['pin', 3], ['cap', 1]]);
+          assert.equal(canPack(stock, [['pin', 3], ['cap', 1]]), true);
+        });
+
+        test('two kits cannot share the last pin', () => {
+          const stock = new Map([['pin', 3]]);
+          assert.equal(canPack(stock, [['pin', 2], ['pin', 2]]), false);
+        });
+    story:
+      title: Check whether a batch of kits can be packed
+      summary: Before packing starts, compare the combined parts list for the batch with the stock on hand.
+      criteria:
+        - Count every request for the same part against a single stock balance.
+        - Allow an exact fit and reject any shortage, including missing parts.
+        - Keep the check read-only so the same stock can be used to preview another batch.
+    feedback:
+      - "test: The packing preview returned true for two requests of 2 pins with only 3 in stock. Expected false."
+    expect:
+      proof:
+        proof/canPack.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { canPack } from '../src/canPack.mjs';
+
+          test('separated requests can exceed stock only on the third use', () => {
+            const stock = new Map([['hub', 6], ['rim', 3]]);
+            const batch = [['hub', 2], ['rim', 1], ['hub', 3], ['rim', 2], ['hub', 2]];
+            assert.equal(canPack(stock, batch), false);
+            assert.deepEqual([...stock], [['hub', 6], ['rim', 3]]);
+          });
+
+          test('repeated previews can use the exact combined balance', () => {
+            const stock = new Map([['A', 4], ['a', 1]]);
+            const batch = [['A', 1], ['a', 1], ['A', 3]];
+            assert.equal(canPack(stock, batch), true);
+            assert.equal(canPack(stock, batch), true);
+            assert.deepEqual(batch, [['A', 1], ['a', 1], ['A', 3]]);
+            assert.deepEqual([...stock], [['A', 4], ['a', 1]]);
+          });
+
+          test('missing parts and empty batches', () => {
+            assert.equal(canPack(new Map(), [['axle', 1]]), false);
+            assert.equal(canPack(new Map(), []), true);
+          });
+
+  - id: recording-windows
+    title: A short clip cuts off a longer recording
+    files:
+      docs/spec.md: |
+        # Studio recorder
+
+        windows(clips) accepts an array of [start, end] pairs in whole seconds from
+        the start of the session, with 0 <= start < end. Each clip includes its start
+        and excludes its end. Return an array in the same format, sorted by start.
+
+        Combine all overlapping or adjacent ranges into continuous windows. Include
+        every requested second exactly once and no unrequested time. Return [] when
+        there are no clips. Do not reorder the input or edit any of its pairs.
+      src/windows.mjs: |
+        export function windows(clips) {
+          const result = [];
+          for (const [start, end] of [...clips].sort((a, b) => a[0] - b[0])) {
+            const last = result.at(-1);
+            if (last && start <= last[1]) last[1] = end;
+            else result.push([start, end]);
+          }
+          return result;
+        }
+      test/windows.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { windows } from '../src/windows.mjs';
+
+        test('touching clips form one recording', () => {
+          assert.deepEqual(windows([[5, 8], [2, 5]]), [[2, 8]]);
+        });
+
+        test('a short insert preserves the end of the session', () => {
+          assert.deepEqual(windows([[0, 30], [5, 9]]), [[0, 30]]);
+        });
+    story:
+      title: Combine recording windows for a studio
+      summary: Produce the shortest list of continuous recording windows that covers exactly the requested clips.
+      criteria:
+        - Accept clips in any order and return windows in chronological order.
+        - Merge overlapping or touching clips, preserving the full extent of nested clips.
+        - Keep gaps between windows and leave the clip list unchanged.
+    feedback:
+      - "test: Combining [0,30] and [5,9] returned [[0,9]] instead of [[0,30]]."
+    expect:
+      proof:
+        proof/windows.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { windows } from '../src/windows.mjs';
+
+          test('a nested clip leaves the outer window available for a later overlap', () => {
+            const clips = [[11, 18], [2, 14], [6, 7], [18, 19], [21, 22]];
+            assert.deepEqual(windows(clips), [[2, 19], [21, 22]]);
+            assert.deepEqual(clips, [[11, 18], [2, 14], [6, 7], [18, 19], [21, 22]]);
+          });
+
+          test('equal starts and duplicates keep the longest coverage in each group', () => {
+            assert.deepEqual(windows([[9, 15], [1, 4], [9, 10], [1, 4], [1, 6]]), [[1, 6], [9, 15]]);
+            assert.deepEqual(windows([]), []);
+          });
+
+  - id: beacon-reports
+    title: A silent beacon still appears on the map
+    files:
+      docs/spec.md: |
+        # Radio map
+
+        activeCodes(reports) takes an array of { code, tick, on } objects. A code
+        is a nonempty string of uppercase English letters. A tick is a nonnegative
+        safe integer and on is a boolean.
+
+        For each code, the report with the greatest tick sets its state. For equal
+        ticks on the same code, use the last such report in the array. A beacon
+        can switch on and off repeatedly. Return an alphabetically sorted array of
+        the distinct codes currently on, or [] if none are on. Leave reports unchanged.
+      src/activeCodes.mjs: |
+        export function activeCodes(reports) {
+          const latest = new Map();
+          for (const report of reports) {
+            if (!report.on) continue;
+            const previous = latest.get(report.code);
+            if (!previous || report.tick >= previous.tick) latest.set(report.code, report);
+          }
+          return [...latest.keys()].sort();
+        }
+      test/activeCodes.test.mjs: |
+        import assert from 'node:assert/strict';
+        import { test } from 'node:test';
+        import { activeCodes } from '../src/activeCodes.mjs';
+
+        test('repeated signals appear once', () => {
+          assert.deepEqual(activeCodes([
+            { code: 'F', tick: 2, on: true },
+            { code: 'F', tick: 3, on: true },
+          ]), ['F']);
+        });
+
+        test('a shutdown clears the beacon', () => {
+          assert.deepEqual(activeCodes([
+            { code: 'D', tick: 1, on: true },
+            { code: 'D', tick: 4, on: false },
+          ]), []);
+        });
+    story:
+      title: List the beacons currently transmitting
+      summary: Radio reports can arrive out of order. Use the most recent state of each beacon to rebuild the map.
+      criteria:
+        - Use the highest tick for each beacon, with the last input report winning ties.
+        - Include a beacon exactly once if its winning report is on.
+        - Return the active codes in alphabetical order.
+    feedback:
+      - "test: The map still showed ['D'] after D switched off at tick 4. Expected []."
+    expect:
+      proof:
+        proof/activeCodes.test.mjs: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { activeCodes } from '../src/activeCodes.mjs';
+
+          test('a delayed signal cannot undo a newer shutdown', () => {
+            const reports = [
+              { code: 'Z', tick: 8, on: false },
+              { code: 'T', tick: 1, on: false },
+              { code: 'Z', tick: 3, on: true },
+              { code: 'T', tick: 2, on: true },
+              { code: 'AB', tick: 0, on: true },
+            ];
+            const before = structuredClone(reports);
+            assert.deepEqual(activeCodes(reports), ['AB', 'T']);
+            assert.deepEqual(reports, before);
+          });
+
+          test('the last report at the winning tick breaks ties per code', () => {
+            assert.deepEqual(activeCodes([
+              { code: 'A', tick: 5, on: true },
+              { code: 'B', tick: 5, on: false },
+              { code: 'A', tick: 5, on: false },
+              { code: 'B', tick: 5, on: true },
+              { code: 'B', tick: 3, on: false },
+            ]), ['B']);
+            assert.deepEqual(activeCodes([]), []);
+          });

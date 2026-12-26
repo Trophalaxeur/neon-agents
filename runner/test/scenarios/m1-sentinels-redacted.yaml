@@ -1,0 +1,25 @@
+id: m1-sentinels-redacted
+title: Credentials and private data echoed by the agent or the maintainer never reach the journal, exports or Neon comments
+covers: [P8c-sentinels, M1-redaction]
+steps:
+  - issue:
+      title: Document the fictional account status
+      body: |
+        Set the status. Internal note NEON_SENTINEL_ISSUE_BODY, contact owner@example.org.
+        neon-sim: leak
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - check: { runs: { "1": { status: waiting_input, question: Q1 } }, botComments: { "1": 1 } }
+  - comment: { issue: 1, author: maintainer, body: "/neon answer Q1 Use Ready. NEON_SENTINEL_ANSWER token=hunter2hunter2" }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  noLeak:
+    - NEON_SENTINEL_AGENT_OUTPUT
+    - NEON_SENTINEL_ANSWER
+    - NEON_SENTINEL_ISSUE_BODY
+    - owner@example.org
+    - ops@example.org
+    - Z9Z9Z9Z9Z9Z9Z9Z9
+    - q7q7q7q7q7q7
+    - hunter2hunter2

@@ -1,0 +1,35 @@
+id: auto-lots-kept
+title: A lot over the story limit and a lot with a story the contract keeps for the maintainer both wait for an approval, with a mail
+covers: [P5, P8a]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+    contract: { humanStops: ["docs/spec.md#commands"] }
+  - key: small
+    seed: shelf
+    autonomy: autonomous
+    budgets: { storiesPerInstruction: 2 }
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.", project: small }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon start, project: small }
+  - settle: true
+  - check:
+      runs: { "1": { status: waiting_approval } }
+      gates: [{ issue: 1, rule: human-stop, verdict: deferred }]
+      commented: { "1": ["**This lot needs you**: The project contract keeps US3 for you.", "**Next**: comment `/neon execute lot-1@v1`"] }
+      mailed: [lot-1@v1 needs your approval, lot-1@v1 needs your approval]
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-1@v1 }
+  - settle: true
+expect:
+  - lots: { lot-1: { status: done, merged: [US1, US2, US3] } }
+    mainAt: neon/integration
+    closed: [1, 2, 3, 4]
+  - project: small
+    runs: { "1": { status: waiting_approval } }
+    gates: [{ issue: 1, rule: stories-per-instruction, verdict: deferred }]
+    commented: { "1": ["The request reaches 3 stories; Neon goes up to 2 by itself."] }
+    mainUnchanged: true

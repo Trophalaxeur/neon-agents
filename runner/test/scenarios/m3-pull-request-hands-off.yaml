@@ -1,0 +1,43 @@
+id: m3-pull-request-hands-off
+title: A pull request closed or changed by a human blocks its story; Neon goes on once it is back in order, within its budget
+covers: [P7c, P11]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - close: 5
+  - settle: true
+  - check: { runs: { "1": { status: blocked } }, commented: { "1": ["was closed without a merge"] } }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+  - check:
+      runs: { "1": { status: blocked } }
+      gates: [{ issue: 1, rule: pr-per-story, verdict: refused }]
+      counters: { pullCreates: 1 }
+  - reopen: 5
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+  - check: { runs: { "1": { status: pr_open, prHeadVerified: true } } }
+  - commit: { branch: neon/lot-pilote/v1-us1, path: docs/extra.md, content: "By hand.\n" }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+  - check:
+      runs: { "1": { status: blocked } }
+      gates: [{ issue: 1, rule: pr-head, verdict: refused }]
+      counters: { pushes: 1, merges: 0 }
+  - merge: { pr: 5, squash: true }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  lots: { lot-pilote: { merged: [US1] } }
+  contents: { "neon/integration:docs/extra.md": By hand. }
+  journal: [.neon/journal/lot-pilote/v1-us1.md]
+  counters: { pullCreates: 2 }
