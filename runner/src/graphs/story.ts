@@ -73,7 +73,7 @@ export type StoryOutcome =
   /** `qaRework` and `lookRework`: the concerns that sent an earlier candidate back to dev. */
   | { kind: 'candidate'; sha: string; cycles: number; checks: CheckResult[]; qa: QaVerdict[]; qaRework?: string; look?: LookVerdict; lookRework?: string; review?: Review }
   | { kind: 'needs_input'; question: string; cycles: number }
-  /** `baseRed`: the checks already failed on the base, and the story did not repair them. `failed`: the checks that stopped it. */
+  /** `baseRed`: the checks already failed on the base, and no candidate repaired them. `failed`: the checks that stopped it. */
   | { kind: 'blocked'; reason: string; cycles: number; baseRed?: boolean; failed?: { name: string; log: string }[] };
 
 export interface DevInput {
@@ -180,11 +180,16 @@ function synthesize(state: Story): Partial<Story> {
     ...(look.verdict?.verdict === 'concerns' ? ['look: ' + look.verdict.notes] : []),
   ];
   const smaller = review && review.verdict === 'simplify' ? ['proportionality: ' + review.reason + ' Smaller option: ' + review.alternative] : [];
-  return { feedback: failed.map((item) => item.name + ': ' + item.log).concat(smaller, notes) };
+  // A candidate with every check green repaired the base, whatever stops the story after it.
+  return { feedback: failed.map((item) => item.name + ': ' + item.log).concat(smaller, notes), ...(failed.length ? {} : { redBase: false }) };
 }
 
 export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointSaver, options: StoryGraphOptions = {}) {
   const policy = { retryPolicy: options.retry ?? { maxAttempts: 2 }, ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }) };
+  const examined = async (check: CheckSpec, sha: string, cycle: number): Promise<CheckResult> => {
+    const { passed, log } = await ports.check(check, sha, cycle);
+    return { name: check.name, sha, passed, blocking: check.blocking, log: log.slice(-logLimit) };
+  };
   /** What runs in parallel on a candidate. */
   const examine = (state: Story): Send[] | 'synthesis' => {
     const sha = state.candidateSha;
@@ -202,10 +207,9 @@ export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointS
     }))
     .addNode('baseline', async (state: Story): Promise<Partial<Story>> => {
       const { brief } = state;
-      const results = await Promise.all(brief.checks.map(async (check) => ({ check, result: await ports.check(check, brief.baseSha, 0) })));
-      const red = results.filter(({ check, result }) => check.blocking && !result.passed);
-      return { redBase: red.length > 0, feedback: state.feedback.concat(
-        red.map(({ check, result }) => 'Already failing before this story, repair it first. ' + check.name + ': ' + result.log.slice(-logLimit))) };
+      const checkResults = await Promise.all(brief.checks.map((check) => examined(check, brief.baseSha, 0)));
+      const red = checkResults.filter((item) => item.blocking && !item.passed);
+      return { redBase: red.length > 0, checkResults, feedback: state.feedback.concat(red.map(({ name, log }) => 'Already failing before this story, repair it first. ' + name + ': ' + log)) };
     })
     .addNode('dev', async (state: Story): Promise<Partial<Story>> => {
       const cycle = state.cycle + 1;
@@ -213,21 +217,16 @@ export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointS
       if (result.kind === 'candidate') return { cycle, candidateSha: result.sha, needsReview: result.review === true, feedback: [] };
       if (result.kind === 'needs_input') return { cycle, outcome: { kind: 'needs_input', question: result.question, cycles: cycle } };
       if (result.kind === 'refused' && cycle <= state.brief.fixCycles) return { cycle, candidateSha: undefined, feedback: ['boundary: ' + result.reason] };
-      // Dev gave up: what the checks said about the last candidate they saw is what the maintainer needs to judge that.
-      const examined = state.checkResults.at(-1)?.sha;
-      const failed = state.brief.checks.flatMap(({ name }) => state.checkResults.findLast((item) => item.sha === examined && item.name === name) ?? [])
+      // Dev gave up: what the checks said about the last commit they saw, be it the base, is what the maintainer needs to judge that.
+      const seen = state.checkResults.at(-1)?.sha;
+      const failed = state.brief.checks.flatMap(({ name }) => state.checkResults.findLast((item) => item.sha === seen && item.name === name) ?? [])
         .filter((item) => item.blocking && !item.passed);
       return { cycle, outcome: {
         kind: 'blocked', reason: result.reason, cycles: cycle, ...(state.redBase ? { baseRed: true } : {}),
         ...(failed.length ? { failed: failed.map(({ name, log }) => ({ name, log })) } : {}),
       } };
     })
-    .addNode('check', async (task: CheckTask): Promise<Partial<Story>> => {
-      const { passed, log } = await ports.check(task.check, task.sha, task.cycle);
-      return { checkResults: [{
-        name: task.check.name, sha: task.sha, passed, blocking: task.check.blocking, log: log.slice(-logLimit),
-      }] };
-    }, policy)
+    .addNode('check', async (task: CheckTask): Promise<Partial<Story>> => ({ checkResults: [await examined(task.check, task.sha, task.cycle)] }), policy)
     .addNode('qa', async (task: QaTask): Promise<Partial<Story>> => {
       const { verdict, notes, manual } = await ports.qa(task.sha, task.criteria, task.cycle);
       return { qaVerdicts: [{ sha: task.sha, verdict, notes: notes.slice(0, logLimit), ...(manual?.length ? { manual } : {}) }] };

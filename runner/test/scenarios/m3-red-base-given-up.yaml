@@ -1,0 +1,20 @@
+id: m3-red-base-given-up
+title: When dev gives up on an integration branch that was already red, the comment says so and shows the failed check
+covers: [P12]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us2 blocked" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - merge: { pr: 5, squash: true }
+  - commit: { branch: neon/integration, path: src/draft.ts, content: "// TODO finish this\n" }
+  - settle: true
+expect:
+  runs: { "1": { status: blocked } }
+  commented: { "1": ["The scripted agent cannot proceed. The checks already failed on `neon/integration` before this story.", "log</summary>", "src/draft.ts"] }
+  paused: true
