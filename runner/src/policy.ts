@@ -127,7 +127,8 @@ export function silencedTests(changes: ChangeStat[], announced: string, versions
   return changes.map(({ path }) => path).filter((path) => {
     if (!testFile.test(path) || !testCode.test(path) || namesPath(announced, path)) return false;
     const [before, after] = versions(path);
-    const more = (count: (text: string) => number) => count(after ?? '') > count(before ?? '');
+    const python = path.endsWith('.py');
+    const more = (count: (text: string, python: boolean) => number) => count(after ?? '', python) > count(before ?? '', python);
     return more(silencersIn) || (before !== undefined && more(replacersIn));
   });
 }
@@ -139,16 +140,17 @@ const settingsFile = new RegExp('(?:^|/)(?:' + [
   'pyproject\\.toml', 'pytest\\.ini', 'tox\\.ini', 'setup\\.cfg', 'conftest\\.py', '\\.?ruff\\.toml',
 ].join('|') + ')$');
 
+/** The words of a path that is about tests or checks: `runtests`, `test1`, `testHarness`, `typecheck`, but not `latest`, `testimonials`, `checkout` or `checklist`. */
+const ofTests = /^(?:tests?(?!imon|ament|if)\w*|\w*(?<!^(?:la|con|pro|at|de|fas|grea|shor))tests?\d*|\w*specs?|(?:run|pre|all|self|type)?checks?(?:all|\d+)?|(?:run|pre|all|es|style)?lint(?:ers?|ing|all|\d+)?|verify\w*|e2e)$/i;
+
 /** The application itself, which a script may build or start: every story changes it. What runs the tests is not part of it, wherever it is kept. */
 function isApplication(path: string): boolean {
   const folders = path.split('/');
   const file = folders.pop()!;
   const home = folders.findIndex((name) => /^(?:src|lib|app)$/i.test(name));
   const wordsOf = (name: string) => name.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/);
-  // `packages/latest` and `apps/checkout` hold an application; a file is named more freely: `runtests.js`, `test1.js`, `checkall.sh`.
   return home >= 0 && !folders.slice(0, home).some((name) => /^(?:scripts?|tools?)$/i.test(name))
-    && !folders.flatMap(wordsOf).some((word) => /^(?:tests?(?:\d+|ing|suites?|runners?)?|specs?|checks?|lint|linters?|verify|e2e)$/i.test(word))
-    && !wordsOf(file).some((word) => /^(?:tests?|check(?!out)|lint|specs?$|verify$|e2e$)|tests?\d*$/i.test(word)) && !/^run(?:ner|all)?$/i.test(wordsOf(file)[0]!);
+    && ![...folders, file].flatMap(wordsOf).some((word) => ofTests.test(word)) && !/^run(?:ner|all)?$/i.test(wordsOf(file)[0]!);
 }
 
 /** The commands a check runs, through the scripts of the manifest it names, whatever calls them: `npm run --silent unit`, `node --run unit`, `run-s unit`. */

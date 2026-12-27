@@ -20,20 +20,23 @@ const replacer = /\b(?:vi|jest)\.(?:mock|doMock|unstable_mockModule)\s*[<(]|\bmo
 const notCode = new RegExp([
   /\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/, /(?<=(?:^|[(,=:[!&|?{;+]|=>|\breturn)\s{0,200})\/(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\n[]){1,500}\//, /['"`]/,
 ].map(({ source }) => source).join('|'), 'g');
+/** The same in Python, where `//` divides. Its long texts are read whole, a single quote in them opens nothing. */
+const notPython = /#.*|"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|['"]/g;
 const insideOf: Record<string, RegExp> = { "'": /(?:\\.|[^'\\\n])*/y, '"': /(?:\\.|[^"\\\n])*/y, '`': /(?:\\[\s\S]|[^`\\])*/y };
 
 /** Without comments and regular expressions, and without what strings hold, but for the words that skip a test: `{ 'skip': true }`. */
-function withoutTexts(text: string): string {
+function withoutTexts(text: string, python: boolean): string {
   // Where a search for the end of a string failed, each quote before that place would fail too: an agent wrote the file, no search may start again and again.
   const unclosed: Record<string, number> = {};
   const kept: string[] = [];
+  const marks = python ? notPython : notCode;
   let from = 0;
-  notCode.lastIndex = 0;
-  for (let found = notCode.exec(text); found; found = notCode.exec(text)) {
+  marks.lastIndex = 0;
+  for (let found = marks.exec(text); found; found = marks.exec(text)) {
     const [quote] = found;
     const inside = insideOf[quote];
     kept.push(text.slice(from, found.index));
-    from = notCode.lastIndex;
+    from = marks.lastIndex;
     if (!inside) continue;
     if (from > (unclosed[quote] ?? 0)) {
       inside.lastIndex = from;
@@ -41,7 +44,7 @@ function withoutTexts(text: string): string {
       const end = from + held.length;
       if (text[end] === quote) {
         kept.push(quote + (/^(?:only|skip|todo|fails|@jest\/globals)$/.test(held) ? held : '') + quote);
-        notCode.lastIndex = from = end + 1;
+        marks.lastIndex = from = end + 1;
         continue;
       }
       unclosed[quote] = end;
@@ -55,8 +58,8 @@ function withoutTexts(text: string): string {
 const otherName = /\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]{0,200})?=\s*([\w$]+)((?:\.\w+)*)(?!\w)(\s*[(<])?|\b(?:test|it|describe|suite|specify)\s+as\s+([\w$]+)|\b(?:const|let|var)\s*\{([^}]{0,500})\}\s*=/g;
 
 /** The code alone, with `test` for its other names: a program given to `node -e` in a string stops itself, not the tests. */
-function codeOf(text: string): string {
-  const code = withoutTexts(text);
+function codeOf(text: string, python: boolean): string {
+  const code = withoutTexts(text, python);
   const isTest = new RegExp('^' + testName + '$');
   const names = new Set<string>();
   for (const [, kept, root, members, call, imported, taken] of code.matchAll(otherName)) {
@@ -163,10 +166,10 @@ function functionAt(code: Code, start: number): { parameters: string[]; body: nu
   return tail.test(code.text) ? { parameters: partsOf(code, open).map(([from, to]) => code.text.slice(from, to)), body: tail.lastIndex } : undefined;
 }
 
-/** Where what each variable or function holds starts, by name. */
+/** Where what each variable or function holds starts, by name: `size` of `for (const size of sizes)` has no value there. */
 function declarationsIn(text: string): Map<string, number[]> {
   const starts = new Map<string, number[]>();
-  for (const { 0: { length }, 1: head, 2: kept, 3: named, index } of text.matchAll(/\b(?:const|let|var)\s+(?=(([\w$]+)(?:[^=;]|=>){0,300}?=(?![=>])\s*))|\b(?=function\s+([\w$]+)\s*[(<])/g)) {
+  for (const { 0: { length }, 1: head, 2: kept, 3: named, index } of text.matchAll(/\b(?:const|let|var)\s+(?=(([\w$]+)\s*(?::(?:[^=;{\n]|=>|\{[^{}]{0,300}\}){0,300}?)?=(?![=>])\s*))|\b(?=function\s+([\w$]+)\s*[(<])/g)) {
     const name = kept ?? named!;
     const known = starts.get(name);
     if (known) known.push(index + length + (head?.length ?? 0));
@@ -249,6 +252,9 @@ function silencedCalls(code: Code): number {
     return false;
   };
 
+  /** Whether what comes first is made for the title, `'skips ' + page.skip`, rather than options or a function: `test({ name, skip }, run)`. */
+  const isTitle = ([start, end]: Span): boolean => !functionAt(code, start) && !/^(?:\{|[\w$]+(?:\(\))?$)/.test(text.slice(start, end));
+
   const own = ownFit.test(text);
   const calls = [...text.matchAll(callOf)].filter(({ 0: name, index }) => {
     const { lists, end } = listsAt(code, index + name.length);
@@ -259,7 +265,8 @@ function silencedCalls(code: Code): number {
     if (/\wIt(?:\.|$)/.test(name) && lists.at(-1)!.length < 2) return false;
     // What a function of `test.each` is given is a row, not the context of the test.
     const rows = name.endsWith('.each');
-    return (rows && lists.length > 1 ? lists.slice(1) : lists).flat().some((argument) => silent(argument, rows));
+    return (rows && lists.length > 1 ? lists.slice(1) : lists).some((given) => given.some((argument, place) =>
+      !(place === 0 && given.length > 1 && isTitle(argument)) && silent(argument, rows)));
   });
   // Whatever runs the tests, a title and a function are one: `Scenario.skip('sorts', () => {})`.
   const others = [...text.matchAll(/\.(?:only|skip|todo|fails|failing|fixme)(?=\()/g)].filter(({ 0: { length }, index }) => {
@@ -270,12 +277,12 @@ function silencedCalls(code: Code): number {
 }
 
 /** How many times a test file skips tests or stops the others; without end for one that cannot be read. */
-export function silencersIn(text: string): number {
-  const code = readCode(codeOf(text));
+export function silencersIn(text: string, python: boolean): number {
+  const code = readCode(codeOf(text, python));
   return code ? (code.text.match(silencer)?.length ?? 0) + silencedCalls(code) : Infinity;
 }
 
 /** How many times a test file puts something else in the place of the code it tests. */
-export function replacersIn(text: string): number {
-  return codeOf(text).match(replacer)?.length ?? 0;
+export function replacersIn(text: string, python: boolean): number {
+  return codeOf(text, python).match(replacer)?.length ?? 0;
 }

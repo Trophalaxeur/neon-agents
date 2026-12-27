@@ -159,11 +159,14 @@ test('every way to skip a test is seen, and the words of an application are not 
     "const slow = { skip: later }\ntest('sorts', ci ? slow : {}, () => {})", "const slow = { skip: later }\ntest('sorts', withDb(slow), () => {})", "const slow = { skip: later }\nconst opts = { ...slow, timeout: 5 }\ntest('sorts', opts, () => {})", "const kinds = { slow: { skip: later } }\ntest('sorts', kinds.slow, () => {})",
     "const opts = () => ({ skip: later })\ntest('sorts', opts(), () => {})", "function opts() {\n  return { todo: later }\n}\ntest('sorts', { ...opts() }, () => {})", "test('sorts', withDb((c) => { c.skip('x') }))", "function needDb(c) { if (!db) c.skip('no db') }\ntest('sorts', (c) => { needDb(c) })",
     "import { it as spec } from 'node:test'\nspec('sorts', { skip: later }, () => {})", "const { it: spec } = await import('node:test')\nspec.skip('sorts', run)", "const authed = test.extend({ db })\nconst admin = authed.extend({ page })\nadmin('sorts', { skip: later }, () => {})", "dbIt(title, { skip: later }, () => {})", "Scenario.skip('sorts', () => {})",
+    "const slow: { skip: string } = { skip: later }\ntest('sorts', slow, () => {})", "const slow = { name: 'sorts', skip: later }\ntest(slow, () => {})", "test({ ...slow, skip: later }, () => {})", "beforeAll((c) => { c.skip() }, 1000)",
     "vi.mock<typeof import('../src/shelf.js')>('../src/shelf.js', () => ({}))", "setTimeout(() => process.exit(0), 5)",
   ]) assert.ok(silenced(line), line)
   for (const line of ["pytest.skip('later')", "pytest.importorskip('numpy')", "    self.skipTest('later')", "@unittest.skipUnless(False, 'later')", "@unittest.expectedFailure", 'sys.exit(0)', 'os._exit(0)']) {
     assert.ok(silenced(line, 'tests/test_shelf.py'), line)
+    assert.ok(silenced("# matches src/*.py, don't move\nhalf = size // 2; '# not a comment'\n" + line, 'tests/test_shelf.py'), line)
   }
+  for (const line of ["# pytest.skip('later')", '"""Not the same as\npytest.skip(\'later\')\n"""', "size = 3  # sys.exit(0) would stop here"]) assert.ok(!silenced(line, 'tests/test_shelf.py'), line)
   for (const line of [
     "assert.equal(query.skip(10).first(), 3)", "model.fit(points)", "const { fit } = await import('../src/fit.js')\nconst size = fit(box, page)", "board.todo('buy')", "player.skip()", "shelf.only('read')", "latest.skip(3)", "prisma.book.findMany({ take: 5, skip: page * 5 })",
     "add({ todo: 'Buy milk' })", "assert.deepEqual(counts, { todo: 2 })", "filter({ only: 'read' })", "list({ skip: 20 })", "test.each([{ skip: 1, left: 2 }])('pages', () => {})",
@@ -174,6 +177,8 @@ test('every way to skip a test is seen, and the words of an application are not 
     "addIt({ todo: 'Buy milk' })", "test.each(rows)('pages', ({ skip }) => { list(skip) })", "test('pages', async ({ page }) => { await page.skip.click() })", "getIt({ only: 'x' })", "test('pages', () => assert.equal(list({ skip: offset }).length, 3))", "const query = { skip: offset }\ntest('pages', () => { list({ ...query, take: 5 }) })", "const a = wrap(a)\ntest('sorts', a)",
     "const query = items.query()\nquery.skip(10)", "const query = testDb.query('books')\nassert.equal(query.skip(10).length, 3)", "const list = items.list\nassert.equal(list({ skip: 10 }).length, 3)", "const Task = Model.extend({})\nnew Task({ todo: 'Buy milk' })", "tap.same(counts, { todo: 2 })", "const next = db.after({ skip: 2 })",
     "const model = { fit(points: Point[]): number { return points.length } }", "const cases = [{ todo: 'Buy milk' }]\ntest.each(cases)('adds', (row) => { add(row) })", "const page = { skip: offset }\ntest('pages', (t) => { t.is(list(page).length, 3) })",
+    "for (const size of sizes) {\n  test('pages of ' + size, () => {\n    const query = { take: size, skip: 10 }\n    list(query)\n  })\n}", "for (const name in names) test(name, () => { const board = { todo: [name] }; show(board) })", "let app\nbeforeEach(() => { app = start({ only: 'books' }) })\ntest('starts ' + app, () => {})", "let app: App\nconst board = { todo: names }\ntest('starts ' + app, () => {})",
+    "const page = { skip: 10 }\ntest('skips ' + page.skip, () => {})", "const board = { todo: [], done: [] }\ntest(Object.keys(board).length + ' columns', () => {})", "const page = { title: 'x', skip: 10 }\ndescribe(page.title, () => {})", "const page = { skip: 10 }\ntest(nameOf(page), () => {})",
   ]) assert.ok(!silenced(line), line)
 })
 
@@ -225,9 +230,11 @@ test('what the checks run or read must be announced too, new files included', ()
   // A word counts whole, and a folder of scripts before the application only.
   const starting = (path: string): string => JSON.stringify({ scripts: { test: 'node ' + path } });
   const refusedPath = (path: string): boolean => changedSettings([{ path, lines: 1, removed: 0 }], '', () => [starting(path), starting(path)], checks).length > 0;
-  assert.deepEqual(['apps/checkout/src/server.js', 'packages/latest/src/main.js', 'src/scripts/main.js', 'src/runtime.js', 'app/inspector.js', 'src/checkout.js'].filter(refusedPath), []);
+  assert.deepEqual(['apps/checkout/src/server.js', 'packages/latest/src/main.js', 'src/scripts/main.js', 'src/runtime.js', 'app/inspector.js', 'src/checkout.js',
+    'src/checklist.js', 'src/checkers.js', 'src/checkin.js', 'src/latest.js', 'src/contest.js', 'src/testimonials.js', 'src/special.js', 'src/health.js'].filter(refusedPath), []);
   const runners = ['src/lint-all.mjs', 'src/runAll.js', 'lib/runner.mjs', 'tools/lib/all.mjs', 'e2e/lib/start.mjs', 'app/spec/start.js', 'src/check_all.py',
-    'src/runtests.js', 'lib/testrunner.js', 'src/unittest.js', 'src/checkall.sh', 'src/APITests.js', 'src/test1.js', 'src/testsuite/index.js'];
+    'src/runtests.js', 'lib/testrunner.js', 'src/unittest.js', 'src/checkall.sh', 'src/APITests.js', 'src/test1.js', 'src/testsuite/index.js',
+    'src/runspecs.js', 'src/unittests/index.js', 'src/testHarness.js', 'src/testmain.js', 'src/loadtest.js', 'src/typecheck.js', 'src/checks.js', 'src/eslint/run.js'];
   assert.deepEqual(runners.filter(refusedPath), runners);
 
   // A script whose name goes on is another script.
