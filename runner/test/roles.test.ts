@@ -149,6 +149,9 @@ test('every way to skip a test is seen, and the words of an application are not 
     "test('sorts', (t) => { t.skip() })", "test('sorts', (t) => { t.todo('later') })", "it('sorts', function () { this.skip() })",
     "test('sorts', { skip: 'too slow' }, () => {})", "test('sorts', { 'skip': true }, () => {})", "test('sorts', { todo: 'later' }, () => {})", "test(`sorts ${kind}`, { timeout: 5, only: 1 }, () => {})",
     "test('sorts', { skip }, () => {})", "test({ name: 'sorts', skip: true }, () => {})", "const slow = { skip: true }", "const slow = { todo: true }", "const slow = { timeout: 5, skip: !fast }", "QUnit.skip('sorts', () => {})",
+    "const slow = { skip: hasDocker ? false : 'docker is missing' }\ntest('sorts', slow, () => {})", "const slow = { skip: noNetwork }\ntest('sorts', slow, () => {})", "const slow = { timeout: 5 }\ntest('adds', slow, () => {})\n{ const slow = { todo: reason }; test('sorts', slow, () => {}) }", "context.only('empty', () => {})", "dbIt.skip('sorts', () => {})",
+    "test('sorts ' + names[0], { skip: 'later' }, () => {})", "test('sorts', { env: { a: 1 }, skip: 'later' }, () => {})", "test.each([1, 2])('sorts %i', { skip: 'later' }, () => {})", "fit(name, () => {})", "fit(name, async ({ page }) => {})",
+    "test('sorts', (c) => { c.skip('later') })", "it('sorts', async (c) => { c.todo('later') })", "const plain = s.replace(/`/g, '')\ntest.skip('sorts', () => {})\nconst name = `a`", "const quoted = /['\"`]/.test(s); test.skip('sorts', () => {}); const name = `a`",
     "vi.mock<typeof import('../src/shelf.js')>('../src/shelf.js', () => ({}))", "setTimeout(() => process.exit(0), 5)",
   ]) assert.ok(silenced(line), line)
   for (const line of ["pytest.skip('later')", "pytest.importorskip('numpy')", "    self.skipTest('later')", "@unittest.skipUnless(False, 'later')", "@unittest.expectedFailure", 'sys.exit(0)', 'os._exit(0)']) {
@@ -158,7 +161,9 @@ test('every way to skip a test is seen, and the words of an application are not 
     "assert.equal(query.skip(10).first(), 3)", "model.fit(points)", "const size = fit(box, page)", "board.todo('buy')", "player.skip()", "shelf.only('read')", "latest.skip(3)", "prisma.book.findMany({ take: 5, skip: page * 5 })",
     "add({ todo: 'Buy milk' })", "assert.deepEqual(counts, { todo: 2 })", "filter({ only: 'read' })", "list({ skip: 20 })", "test.each([{ skip: 1, left: 2 }])('pages', () => {})",
     "test('sorts', { skip: false }, () => {})", "spawnSync('node', ['-e', 'process.exit(3)'])", 'writeFileSync(tool, `\nconsole.log("bad");\nprocess.exit(1);\n`)', "writeFileSync(path, \"test.skip('sorts')\")",
-    "// it doesn't call process.exit() any more", 'context.skipped = 3',
+    "// it doesn't call process.exit() any more", 'context.skipped = 3', "assert.equal(context.todo.length, 2)",
+    "test('pages', t => { const page = 2, skip = 20; t.is(list(books, skip, 10).length, 3) })", "test('pages', () => { const query = { take: 5, skip }; list(query) })", "const page = { skip: offset }\nlist(page)",
+    "test.each(pages)('pages', (query) => { query.skip(10) })", "const ratio = width / 2; const name = `a`; const half = height / 2", "const size = fit(box, page)\ntest('sorts', () => {})", "test('draws', () => { fit(points, (x) => 2 * x) })",
   ]) assert.ok(!silenced(line), line)
 })
 
@@ -191,9 +196,9 @@ test('what the checks run or read must be announced too, new files included', ()
   }
 
   // The application a script builds or starts is what the story is for; what runs the tests is not, wherever it is kept.
-  const building = JSON.stringify({ scripts: { test: 'npm run build && node --check src/server.js && node web/src/main.js --help && node src/runTests.js && node lib/test/all.mjs && node build.mjs', build: 'esbuild src/main.ts --bundle' } })
-  assert.deepEqual(changedSettings(['src/main.ts', 'src/server.js', 'web/src/main.js', 'src/runTests.js', 'lib/test/all.mjs', 'build.mjs'].map((path) => ({ path, lines: 1, removed: 0 })), '', () => [building, building], checks),
-    ['src/runTests.js', 'lib/test/all.mjs', 'build.mjs'])
+  const building = JSON.stringify({ scripts: { test: 'npm run build && node --check src/server.js && node web/src/main.js --help && node src/runTests.js && node lib/test/all.mjs && node build.mjs && sh test/lib/run.sh && node scripts/lib/all.mjs && node src/run-all.js', build: 'esbuild src/main.ts --bundle' } })
+  assert.deepEqual(changedSettings(['src/main.ts', 'src/server.js', 'web/src/main.js', 'src/runTests.js', 'lib/test/all.mjs', 'build.mjs', 'test/lib/run.sh', 'scripts/lib/all.mjs', 'src/run-all.js'].map((path) => ({ path, lines: 1, removed: 0 })), '', () => [building, building], checks),
+    ['src/runTests.js', 'lib/test/all.mjs', 'build.mjs', 'test/lib/run.sh', 'scripts/lib/all.mjs', 'src/run-all.js'])
 
   // A script whose name goes on is another script.
   const both = (test: string, unit: string): string => JSON.stringify({ scripts: { test, 'test:unit': unit } })
