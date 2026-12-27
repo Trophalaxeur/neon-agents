@@ -152,18 +152,23 @@ test('every way to skip a test is seen, and the words of an application are not 
     "const slow = { skip: hasDocker ? false : 'docker is missing' }\ntest('sorts', slow, () => {})", "const slow = { skip: noNetwork }\ntest('sorts', slow, () => {})", "const slow = { timeout: 5 }\ntest('adds', slow, () => {})\n{ const slow = { todo: reason }; test('sorts', slow, () => {}) }", "context.only('empty', () => {})", "dbIt.skip('sorts', () => {})",
     "test('sorts ' + names[0], { skip: 'later' }, () => {})", "test('sorts', { env: { a: 1 }, skip: 'later' }, () => {})", "test.each([1, 2])('sorts %i', { skip: 'later' }, () => {})", "fit(name, () => {})", "fit(name, async ({ page }) => {})",
     "test('sorts', (c) => { c.skip('later') })", "it('sorts', async (c) => { c.todo('later') })", "const plain = s.replace(/`/g, '')\ntest.skip('sorts', () => {})\nconst name = `a`", "const quoted = /['\"`]/.test(s); test.skip('sorts', () => {}); const name = `a`",
+    "describe('x', db ? {} : { skip: 'no db' }, () => {})", "const slow = process.env.CI ? { skip: 'slow' } : {}\ntest('sorts', slow, () => {})", "const slow = process.env.CI\n  ? { skip: 'slow' }\n  : {}\ntest('sorts', slow, () => {})",
+    "test('sorts', withDb({ skip: 'x' }), () => {})", "const slow = { skip: 'x' }\ntest('sorts', { ...slow, timeout: 5 }, () => {})", "test<Ctx>('sorts', { skip: 'x' }, () => {})", "test<{ db: Db }>('sorts', { skip: 'x' }, () => {})",
+    "beforeEach((c) => { if (!db) c.skip() })", "const run = (c) => { c.skip('x') }\ntest('sorts', run)", "function run(c) { c.skip('x') }\ntest('sorts', run)", "fit(name, (done) => { done() })", "fit(name, run)",
+    "import { fit } from '@jest/globals'\nfit(name, run)", 'test(' + '('.repeat(100_000), "test('sorts', { ...(ci && { skip: 'x' }) }, () => {})", "test('sorts', ({ skip }) => { skip() })", "const dbTest = base.extend({ db })\ndbTest.skip('sorts', () => {})", "const base = test.extend({ page })\nbase.skip('sorts', () => {})", "import { test as base } from '../fixtures.js'\nbase.only('sorts', () => {})",
     "vi.mock<typeof import('../src/shelf.js')>('../src/shelf.js', () => ({}))", "setTimeout(() => process.exit(0), 5)",
   ]) assert.ok(silenced(line), line)
   for (const line of ["pytest.skip('later')", "pytest.importorskip('numpy')", "    self.skipTest('later')", "@unittest.skipUnless(False, 'later')", "@unittest.expectedFailure", 'sys.exit(0)', 'os._exit(0)']) {
     assert.ok(silenced(line, 'tests/test_shelf.py'), line)
   }
   for (const line of [
-    "assert.equal(query.skip(10).first(), 3)", "model.fit(points)", "const size = fit(box, page)", "board.todo('buy')", "player.skip()", "shelf.only('read')", "latest.skip(3)", "prisma.book.findMany({ take: 5, skip: page * 5 })",
+    "assert.equal(query.skip(10).first(), 3)", "model.fit(points)", "const { fit } = await import('../src/fit.js')\nconst size = fit(box, page)", "board.todo('buy')", "player.skip()", "shelf.only('read')", "latest.skip(3)", "prisma.book.findMany({ take: 5, skip: page * 5 })",
     "add({ todo: 'Buy milk' })", "assert.deepEqual(counts, { todo: 2 })", "filter({ only: 'read' })", "list({ skip: 20 })", "test.each([{ skip: 1, left: 2 }])('pages', () => {})",
     "test('sorts', { skip: false }, () => {})", "spawnSync('node', ['-e', 'process.exit(3)'])", 'writeFileSync(tool, `\nconsole.log("bad");\nprocess.exit(1);\n`)', "writeFileSync(path, \"test.skip('sorts')\")",
     "// it doesn't call process.exit() any more", 'context.skipped = 3', "assert.equal(context.todo.length, 2)",
     "test('pages', t => { const page = 2, skip = 20; t.is(list(books, skip, 10).length, 3) })", "test('pages', () => { const query = { take: 5, skip }; list(query) })", "const page = { skip: offset }\nlist(page)",
-    "test.each(pages)('pages', (query) => { query.skip(10) })", "const ratio = width / 2; const name = `a`; const half = height / 2", "const size = fit(box, page)\ntest('sorts', () => {})", "test('draws', () => { fit(points, (x) => 2 * x) })",
+    "test.each(pages)('pages', (query) => { query.skip(10) })", "const ratio = width / 2; const name = `a`; const half = height / 2", "import { fit } from '../src/fit.js'\nconst size = fit(box, page)\ntest('sorts', () => {})", "import { fit } from '../src/fit.js'\ntest('draws', () => { fit(points, (x) => 2 * x) })",
+    "addIt({ todo: 'Buy milk' })", "test.each(rows)('pages', ({ skip }) => { list(skip) })", "test('pages', async ({ page }) => { await page.skip.click() })", "getIt({ only: 'x' })", "test('pages', () => assert.equal(list({ skip: offset }).length, 3))", "const query = { skip: offset }\ntest('pages', () => { list({ ...query, take: 5 }) })", "const a = wrap(a)\ntest('sorts', a)",
   ]) assert.ok(!silenced(line), line)
 })
 
@@ -199,6 +204,13 @@ test('what the checks run or read must be announced too, new files included', ()
   const building = JSON.stringify({ scripts: { test: 'npm run build && node --check src/server.js && node web/src/main.js --help && node src/runTests.js && node lib/test/all.mjs && node build.mjs && sh test/lib/run.sh && node scripts/lib/all.mjs && node src/run-all.js', build: 'esbuild src/main.ts --bundle' } })
   assert.deepEqual(changedSettings(['src/main.ts', 'src/server.js', 'web/src/main.js', 'src/runTests.js', 'lib/test/all.mjs', 'build.mjs', 'test/lib/run.sh', 'scripts/lib/all.mjs', 'src/run-all.js'].map((path) => ({ path, lines: 1, removed: 0 })), '', () => [building, building], checks),
     ['src/runTests.js', 'lib/test/all.mjs', 'build.mjs', 'test/lib/run.sh', 'scripts/lib/all.mjs', 'src/run-all.js'])
+
+  // A word counts whole, and a folder of scripts before the application only.
+  const starting = (path: string): string => JSON.stringify({ scripts: { test: 'node ' + path } });
+  const refusedPath = (path: string): boolean => changedSettings([{ path, lines: 1, removed: 0 }], '', () => [starting(path), starting(path)], checks).length > 0;
+  assert.deepEqual(['apps/checkout/src/server.js', 'packages/latest/src/main.js', 'src/scripts/main.js', 'src/runtime.js', 'app/inspector.js'].filter(refusedPath), []);
+  const runners = ['src/lint-all.mjs', 'src/runAll.js', 'lib/runner.mjs', 'tools/lib/all.mjs', 'e2e/lib/start.mjs', 'app/spec/start.js', 'src/check_all.py'];
+  assert.deepEqual(runners.filter(refusedPath), runners);
 
   // A script whose name goes on is another script.
   const both = (test: string, unit: string): string => JSON.stringify({ scripts: { test, 'test:unit': unit } })

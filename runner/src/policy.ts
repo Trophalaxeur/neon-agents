@@ -3,6 +3,7 @@
 import type { ChangeStat } from './candidate.js';
 import type { Check, RepoContractV2 } from './config.js';
 import { changedRuns, lockFile, scriptsOf } from './packages.js';
+import { replacersIn, silencersIn } from './silenced.js';
 import type { LotStory } from './state.js';
 
 export type Profile = 'prepare-backlog' | 'fix' | 'story';
@@ -117,87 +118,17 @@ function namesPath(text: string, path: string): boolean {
 type Versions = (path: string) => [before: string | undefined, after: string | undefined];
 
 const testCode = /\.(?:[cm]?[jt]sx?|py)$/;
-/** What test runners call a test or a group, and longer names such as `dbTest`. */
-const testCall = String.raw`(?<![\w$])(?:(?:\w+_)?test|\w+Test|(?:\w+_)?describe|\w+Describe|it|\w+It|suite|specify|QUnit)(?:\.\w+)*`;
-const silencer = new RegExp([
-  String.raw`\b(?:process|sys)\.exit\s*\(`, String.raw`\bos\._exit\s*\(`,
-  // Whatever follows: `it.skip.each(…)`, `const later = test.skip`. An application has its own `query.skip(10)` and `board.todo('buy')`.
-  testCall + String.raw`\.(?:only|skip(?:If|Unless)?|runIf|todo|fails|failing|fixme)\b`, String.raw`(?<![\w$.])(?:t|ctx|context|this)\.(?:skip|todo)\s*\(`, String.raw`(?<![\w$.])context\.only\s*[.(]`,
-  String.raw`(?<![\w$.])(?:x(?:it|test|describe|context)|f(?:test|describe|context))\s*[.(]`, String.raw`(?<![\w$.])fit\.each\b`,
-  String.raw`\b(?:mark|pytest)\.(?:skip|xfail|importorskip)`, String.raw`\bself\.skipTest\b`, String.raw`@(?:\w+\.)*(?:skip(?:If|Unless)?|expectedFailure)\b`,
-  // Options kept for the tests of another file. Elsewhere `skip: 20` is a page of results and `todo: 'Buy milk'` an entry of a list.
-  String.raw`[{,]\s*['"]?(?:only|skip|todo)['"]?\s*:\s*(?:true\b|!|process\.)`,
-].join('|'), 'g');
-const replacer = /\b(?:vi|jest)\.(?:mock|doMock|unstable_mockModule)\s*[<(]|\bmock\.module\s*\(/g;
-
-/** Comments, regular expressions, strings: whichever starts first holds the marks of the others. */
-const notCode = new RegExp([
-  /\/\/.*|\/\*[\s\S]*?\*\//, /(?<=(?:^|[(,=:[!&|?{;+]|=>|\breturn)\s*)\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//,
-  /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/,
-].map(({ source }) => source).join('|'), 'g');
-
-/** The code of a test without its comments and what its strings hold: a program given to `node -e` stops itself, not the tests. */
-function codeOf(text: string): string {
-  return text.replace(notCode, (found) => /^\//.test(found) ? '' : /^.(?:only|skip|todo|fails).$/.test(found) ? found : found.slice(0, 1).repeat(2));
-}
-
-/** The parts between the brackets that open at `start`, and where these close, in what `codeOf` returns. */
-function partsOf(code: string, start: number): { parts: string[]; end: number } {
-  const parts: string[] = [];
-  let [from, depth, at] = [start + 1, 0, start + 1];
-  for (; at < code.length; at++) {
-    if ('([{'.includes(code[at]!)) depth++;
-    else if (')]}'.includes(code[at]!) && depth-- === 0) break;
-    else if (code[at] === ',' && depth === 0) {
-      parts.push(code.slice(from, at).trim());
-      from = at + 1;
-    }
-  }
-  return { parts: [...parts, code.slice(from, at).trim()], end: at + 1 };
-}
-
-/** Whether the options of a test, in the call or in a variable it names, skip it or stop the others. */
-function silences(code: string, argument: string): boolean {
-  if (/^[\w$]+$/.test(argument)) {
-    const named = new RegExp('\\b(?:const|let|var)\\s+' + argument.replaceAll('$', '\\$') + '(?![\\w$])[^=;]*=\\s*(?=\\{)', 'g');
-    return [...code.matchAll(named)].some(({ 0: text, index }) => silences(code, code.slice(index + text.length)));
-  }
-  return argument.startsWith('{') && partsOf(argument, 0).parts.some((part) => /^['"]?(?:only|skip|todo|fails)['"]?\s*(?:$|:(?!\s*(?:false|0|null|undefined)$))/.test(part));
-}
-
-const callOf = new RegExp('(' + testCall + String.raw`|(?<![\w$.])fit)(?=\s*(?:\(|\x60))`, 'g');
-
-/** How many calls of a test skip it or stop the others by what they are given: options, or a function that skips through its own context. */
-function silencedCalls(code: string): number {
-  return [...code.matchAll(callOf)].filter(({ 0: name, index }) => {
-    // `test.each(rows)(title, run)` holds two lists of arguments.
-    const lists: string[][] = [];
-    const opening = /(?:\s|``)*\(/y;
-    opening.lastIndex = index + name.length;
-    while (opening.test(code)) {
-      const { parts, end } = partsOf(code, opening.lastIndex - 1);
-      lists.push(parts);
-      opening.lastIndex = end;
-    }
-    if (name === 'fit') return lists.some(([title, ...others]) => /^['"`]/.test(title!) || others.some((part) => /^(?:async\b|function\b|\(\s*\)\s*=>)/.test(part)));
-    return lists.flat().some((argument) => {
-      const context = name.endsWith('.each') ? undefined : /^(?:async\s+)?(?:function\b\s*\w*\s*)?\(?\s*([\w$]+)/.exec(argument)?.[1];
-      return silences(code, argument) || (context !== undefined && new RegExp('(?<![\\w$.])' + context.replaceAll('$', '\\$') + '\\.(?:skip|todo)\\s*\\(').test(argument));
-    });
-  }).length;
-}
 
 /**
  * Test files where added lines stop or skip tests, or put something else in the place of the code an existing file tests:
  * the tests stay green and prove nothing. A new file may replace what it needs, and nothing more.
  */
 export function silencedTests(changes: ChangeStat[], announced: string, versions: Versions): string[] {
-  const count = (code: string, pattern: RegExp) => code.match(pattern)?.length ?? 0;
   return changes.map(({ path }) => path).filter((path) => {
     if (!testFile.test(path) || !testCode.test(path) || namesPath(announced, path)) return false;
     const [before, after] = versions(path);
-    const [was, is] = [codeOf(before ?? ''), codeOf(after ?? '')];
-    return count(is, silencer) > count(was, silencer) || silencedCalls(is) > silencedCalls(was) || (before !== undefined && count(is, replacer) > count(was, replacer));
+    const more = (count: (text: string) => number) => count(after ?? '') > count(before ?? '');
+    return more(silencersIn) || (before !== undefined && more(replacersIn));
   });
 }
 
@@ -209,7 +140,13 @@ const settingsFile = new RegExp('(?:^|/)(?:' + [
 ].join('|') + ')$');
 
 /** The application itself, which a script may build or start: every story changes it. What runs the tests is not part of it, wherever it is kept. */
-const application = /^(?!.*(?:test|spec|check|lint|verify|e2e|(?:^|\/)(?:scripts?|tools?)\/|\/run(?:ner|all)?[-_.][^/]*$))(?:.*\/)?(?:src|lib|app)\//i;
+function isApplication(path: string): boolean {
+  const wordsOf = (name: string) => name.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/);
+  const folders = path.split('/');
+  const home = folders.findIndex((name, index) => index < folders.length - 1 && /^(?:src|lib|app)$/i.test(name));
+  return home >= 0 && !folders.slice(0, home).some((name) => /^(?:scripts?|tools?)$/i.test(name))
+    && !wordsOf(path).some((word) => /^(?:tests?|testing|specs?|checks?|lint|linters?|verify|e2e)$/i.test(word)) && !/^run(?:ner|all)?$/i.test(wordsOf(folders.at(-1)!)[0]!);
+}
 
 /** The commands a check runs, through the scripts of the manifest it names, whatever calls them: `npm run --silent unit`, `node --run unit`, `run-s unit`. */
 function commandsOf(run: string, scripts: Record<string, string>, seen = new Set<string>()): string[] {
@@ -230,7 +167,7 @@ export function changedSettings(changes: ChangeStat[], announced: string, versio
   const scripts = scriptsOf(versions('package.json')[0]);
   const called = new Set(checkFiles(checks.flatMap((check) => commandsOf(check.run, scripts).map((run) => ({ ...check, run })))));
   return changes.flatMap(({ path }) => /(?:^|\/)package\.json$/.test(path) ? changedRuns(...versions(path)).map((entry) => path + '#' + entry)
-    : settingsFile.test(path) || (called.has(path) && !application.test(path)) ? [path] : []).filter((name) => !namesPath(announced, name));
+    : settingsFile.test(path) || (called.has(path) && !isApplication(path)) ? [path] : []).filter((name) => !namesPath(announced, name));
 }
 
 const lockFiles = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum)$/;

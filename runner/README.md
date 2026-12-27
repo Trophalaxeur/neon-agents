@@ -292,8 +292,8 @@ what was allowed for another story allows nothing here. New tests and added line
 
 The same goes for what the checks run or read on their own (rule `check-settings`): the scripts behind them and the files these call, a
 `Makefile`, the configuration of a test runner, of a linter or of TypeScript. The application a script builds or starts, in `src/`, `lib/` or
-`app/`, is not one of these files, unless its path speaks of tests, checks, scripts or tools, or the file is named after `run`. In a
-`package.json`, each entry counts by itself and is named as
+`app/`, is not one of these files, unless a word of its path is about tests or checks, it is kept under `scripts/` or `tools/`, or its name
+starts with `run`. In a `package.json`, each entry counts by itself and is named as
 `package.json#scripts.test` or `package.json#devDependencies.mocha`: a story that adds a package says nothing about the scripts. A new script
 and a new package are free. These rules read the change, not what the tests do: a test emptied in another way is left to Bernard.
 
