@@ -21,7 +21,7 @@ const notCode = new RegExp([
   /\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/, /(?<=(?:^|[(,=:[!&|?{;+]|=>|\breturn)\s{0,200})\/(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\n[]){1,500}\//, /['"`]/,
 ].map(({ source }) => source).join('|'), 'g');
 /** The same in Python, where `//` divides. Its long texts are read whole, a single quote in them opens nothing. */
-const notPython = /#.*|"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|['"]/g;
+const notPython = /#.*|"""(?:[^"\\]|\\(?:[\s\S]|$)|"(?!""))*(?:"""|$)|'''(?:[^'\\]|\\(?:[\s\S]|$)|'(?!''))*(?:'''|$)|['"]/g;
 const insideOf: Record<string, RegExp> = { "'": /(?:\\.|[^'\\\n])*/y, '"': /(?:\\.|[^"\\\n])*/y, '`': /(?:\\[\s\S]|[^`\\])*/y };
 
 /** Without comments and regular expressions, and without what strings hold, but for the words that skip a test: `{ 'skip': true }`. */
@@ -166,14 +166,39 @@ function functionAt(code: Code, start: number): { parameters: string[]; body: nu
   return tail.test(code.text) ? { parameters: partsOf(code, open).map(([from, to]) => code.text.slice(from, to)), body: tail.lastIndex } : undefined;
 }
 
+/** Where the type that starts there ends: with its line, unless one of its brackets, `|` or `&` goes on. */
+function afterType({ text, closings }: Code, start: number): number {
+  const goesOn = /\s{0,200}[|&=]/y;
+  let at = start;
+  for (let [steps, depth, last] = [0, 0, ':']; steps < 500 && at < text.length; steps++, at++) {
+    const char = text[at]!;
+    goesOn.lastIndex = at;
+    if (char === '<') depth++;
+    else if (char === '>' && last !== '=') depth--;
+    else if (/[;:]/.test(char) || (depth <= 0 && (/[,)\]}]/.test(char) || (char === '=' && text[at + 1] !== '>') || (char === '\n' && !':|&'.includes(last) && !goesOn.test(text))))) break;
+    at = closings.get(at) ?? at;
+    if (/\S/.test(text[at] ?? '')) last = text[at]!;
+  }
+  return at;
+}
+
 /** Where what each variable or function holds starts, by name: `size` of `for (const size of sizes)` has no value there. */
-function declarationsIn(text: string): Map<string, number[]> {
+function declarationsIn(code: Code): Map<string, number[]> {
   const starts = new Map<string, number[]>();
-  for (const { 0: { length }, 1: head, 2: kept, 3: named, index } of text.matchAll(/\b(?:const|let|var)\s+(?=(([\w$]+)\s*(?::(?:[^=;{\n]|=>|\{[^{}]{0,300}\}){0,300}?)?=(?![=>])\s*))|\b(?=function\s+([\w$]+)\s*[(<])/g)) {
-    const name = kept ?? named!;
+  const value = /=(?![=>])\s*/y;
+  // `options = { skip }` on a line of its own gives a value to a name declared before.
+  for (const { 0: { length }, 1: kept, 2: named, 3: given, index } of code.text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*(?=[:=])|\bfunction\s+([\w$]+)(?=\s*[(<])|^[ \t]*([\w$]+)[ \t]*(?==)/gm)) {
+    const name = kept ?? named ?? given!;
+    let start = index;
+    if (!named) {
+      const end = index + length;
+      value.lastIndex = code.text[end] === ':' ? afterType(code, end + 1) : end;
+      if (!value.test(code.text)) continue;
+      start = value.lastIndex;
+    }
     const known = starts.get(name);
-    if (known) known.push(index + length + (head?.length ?? 0));
-    else starts.set(name, [index + length + (head?.length ?? 0)]);
+    if (known) known.push(start);
+    else starts.set(name, [start]);
   }
   return starts;
 }
@@ -186,37 +211,43 @@ const ownFit = /\b(?:import\b[^;()'"]{0,1000}?|(?:const|let|var|function|def)\s+
 /** The calls of a test that skip it or stop the others by what they are given, in place or by its name; without end when following the names takes too long. */
 function silencedCalls(code: Code): number {
   const { text, closings } = code;
-  const declared = declarationsIn(text);
+  const declared = declarationsIn(code);
   const known = new Map<string, boolean>();
   let depth = 0;
   let left = 2_000_000;
   /** Whether so many characters more may be read: the same ones count each time, for a name declared a thousand times over the rest of the file. */
   const mayRead = (length: number): boolean => (left -= length + 100) > 0;
 
-  /** What a name holds, `called` for what its function returns. */
-  const silentName = (name: string, called: boolean, rows: boolean, deep = false): boolean => {
-    const key = [name, called, rows, deep].join(' ');
+  /** Whether something a name holds is so. `question` tells the questions asked about it apart. */
+  const holds = (name: string, question: string, isSo: (value: Span) => boolean): boolean => {
+    const key = name + ' ' + question;
     const verdict = known.get(key);
     // Names that lead to one another further than anybody writes are not followed.
     if (verdict !== undefined || depth > 50) return verdict ?? true;
     known.set(key, false);
     depth++;
     const found = (declared.get(name) ?? []).some((start) => {
-      const run = functionAt(code, start);
       const end = expressionEnd(code, start);
-      if (!mayRead(end - start)) return true;
-      if (!run) return silent([start, end], rows, deep);
-      if (!called) return !rows && skipsItself(run, end);
-      if (text[run.body] !== '{') return silent([run.body, end], rows);
-      return [...text.slice(run.body, end).matchAll(/\breturn\b\s*/g)].some(({ 0: { length }, index }) => {
-        const from = run.body + index + length;
-        return !mayRead(0) || silent([from, expressionEnd(code, from)], rows);
-      });
+      return !mayRead(end - start) || isSo([start, end]);
     });
     depth--;
     known.set(key, found);
     return found;
   };
+
+  /** Whether something a function returns is so. */
+  const returns = ({ body }: { body: number }, end: number, isSo: (value: Span) => boolean): boolean => text[body] !== '{' ? isSo([body, end])
+    : [...text.slice(body, end).matchAll(/\breturn\b\s*/g)].some(({ 0: { length }, index }) => {
+      const from = body + index + length;
+      return !mayRead(0) || isSo([from, expressionEnd(code, from)]);
+    });
+
+  /** What a name holds, `called` for what its function returns. */
+  const silentName = (name: string, called: boolean, rows: boolean, deep = false): boolean => holds(name, [called, rows, deep].join(' '), ([start, end]) => {
+    const run = functionAt(code, start);
+    if (!run) return silent([start, end], rows, deep);
+    return called ? returns(run, end, (value) => silent(value, rows)) : !rows && skipsItself(run, end);
+  });
 
   /** Whether a function skips its test through the context it is given, whatever its name, or hands it to one that does. */
   const skipsItself = ({ parameters, body }: { parameters: string[]; body: number }, end: number): boolean => parameters.some((parameter) => {
@@ -252,8 +283,69 @@ function silencedCalls(code: Code): number {
     return false;
   };
 
+  /** What is read of a name, `.db` or `[0]`, and where that ends. A place that is only known when the test runs is empty: `[kind]`. */
+  const membersAt = (start: number): { path: string[]; end: number } => {
+    const path: string[] = [];
+    const member = /\s{0,200}\??\.([\w$]+)/y;
+    for (let end = start; ;) {
+      member.lastIndex = end;
+      const found = path.length < 20 ? member.exec(text) : null;
+      if (!found && (text[end] !== '[' || path.length >= 20)) return { path, end };
+      path.push(found ? found[1]! : /^\[(\d{1,9})\]/.exec(text.slice(end, end + 11))?.[1] ?? '');
+      end = found ? member.lastIndex : closings.get(end)! + 1;
+    }
+  };
+
+  /** Whether an expression is itself what skips a test, `ci ? { skip } : {}` or `cases.db`, and not a title made with it: `page.name`, `title(page)`. */
+  const silentValue = ([start, end]: Span, rows: boolean): boolean => {
+    if (!mayRead(end - start)) return true;
+    const names: (() => boolean)[] = [];
+    let isSum = false;
+    const word = /(?<![\w$.])[A-Za-z_$][\w$]*/y;
+    for (let at = start; at < end; at++) {
+      word.lastIndex = at;
+      const name = word.exec(text)?.[0];
+      if (text[at] === '+') isSum = true;
+      if (text[at] === '{' && silent([at, closings.get(at)! + 1], rows)) return true;
+      if (text[at] === '(' && partsOf(code, at).some((part) => silentValue(part, rows))) return true;
+      if (name === undefined) {
+        at = closings.get(at) ?? at;
+        continue;
+      }
+      const { path, end: after } = membersAt(at + name.length);
+      at = after;
+      if (text[at] !== '(') {
+        names.push(() => path.length ? holds(name, ['member', rows, ...path].join(' '), (value) => silentMember(value, path, rows)) : silentName(name, false, rows));
+        at--;
+        continue;
+      }
+      const given = partsOf(code, at);
+      const handsOver = /^(?:Object\.(?:freeze|seal|assign)|structuredClone)$/.test([name, ...path].join('.'));
+      at = closings.get(at)!;
+      // `Object.keys(board).length` is not what the call returns.
+      if (/^\??[.[]/.test(text.slice(at + 1, at + 3))) continue;
+      names.push(() => given.some((part) => (handsOver || text[part[0]] === '{') && silentValue(part, rows)) || (!path.length && holds(name, 'returned value ' + rows, (value) => {
+        const run = functionAt(code, value[0]);
+        return run !== undefined && returns(run, value[1], (returned) => silentValue(returned, rows));
+      })));
+    }
+    // A sum is a text.
+    return !isSum && names.some((isSilent) => isSilent());
+  };
+
+  /** The same for what an object or a list holds there, anything it holds for an empty place. */
+  const silentMember = ([start, end]: Span, [key, ...path]: string[], rows: boolean): boolean => {
+    if (key === undefined) return silentValue([start, end], rows);
+    if (!mayRead(end - start) || !'{['.includes(text[start]!)) return false;
+    return partsOf(code, start).some(([from, to], place) => {
+      if (text[start] === '[') return (!key || Number(key) === place) && silentMember([from, to], path, rows);
+      const found = /^['"]?([\w$]*)['"]?\s{0,200}(:\s{0,200})?/.exec(text.slice(from, Math.min(to, from + 500)))!;
+      return (!key || found[1] === key) && silentMember([found[2] ? from + found[0].length : from, to], path, rows);
+    });
+  };
+
   /** Whether what comes first is made for the title, `'skips ' + page.skip`, rather than options or a function: `test({ name, skip }, run)`. */
-  const isTitle = ([start, end]: Span): boolean => !functionAt(code, start) && !/^(?:\{|[\w$]+(?:\(\))?$)/.test(text.slice(start, end));
+  const mayBeTitle = ([start, end]: Span): boolean => !functionAt(code, start) && !/^(?:\{|[\w$]+(?:\(\))?$)/.test(text.slice(start, end));
 
   const own = ownFit.test(text);
   const calls = [...text.matchAll(callOf)].filter(({ 0: name, index }) => {
@@ -266,7 +358,7 @@ function silencedCalls(code: Code): number {
     // What a function of `test.each` is given is a row, not the context of the test.
     const rows = name.endsWith('.each');
     return (rows && lists.length > 1 ? lists.slice(1) : lists).some((given) => given.some((argument, place) =>
-      !(place === 0 && given.length > 1 && isTitle(argument)) && silent(argument, rows)));
+      place === 0 && given.length > 1 && mayBeTitle(argument) ? silentValue(argument, rows) : silent(argument, rows)));
   });
   // Whatever runs the tests, a title and a function are one: `Scenario.skip('sorts', () => {})`.
   const others = [...text.matchAll(/\.(?:only|skip|todo|fails|failing|fixme)(?=\()/g)].filter(({ 0: { length }, index }) => {
