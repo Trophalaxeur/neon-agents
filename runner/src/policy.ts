@@ -37,22 +37,29 @@ export function intersectPaths(left: string[], right: string[]): string[] {
 
 /**
  * Repository files named in the checks' command lines: a check must not be weakened by the change it judges.
- * Only explicit paths are found (`scripts/lint.sh`, `./test/run.mjs`); what a tool reads on its own, such as
- * `package.json` behind `npm test`, is for `changedSettings`.
+ * Only explicit paths are found (`scripts/lint.sh`, `./test/run.mjs`), without extension where a command is expected, since
+ * `test/unit` elsewhere is a folder. What a tool reads on its own, such as `package.json` behind `npm test`, is for `changedSettings`.
  */
 export function checkFiles(checks: Check[]): string[] {
   const files = new Set<string>();
   for (const check of checks) {
     let folder = '';
     let before = '';
-    for (const raw of check.run.split(/[\s;&|()]+/)) {
-      const token = raw.replace(/^['"]|['"]$/g, '').replace(/^\.\//, '');
+    for (const raw of check.run.split(/\s+|([;&|()])/).filter(Boolean)) {
+      if (/^[;&|()]$/.test(raw)) {
+        before = '';
+        continue;
+      }
+      // The value of an option or of a variable is a file too: `--import=./test/setup.mjs`.
+      const token = raw.replace(/^(?:[\w-]+=)+/, '').replace(/^['"]|['"]$/g, '').replace(/^\.\//, '');
+      if (!token || token.startsWith('-')) continue;
       const entered = before === 'cd';
+      const file = /\.[A-Za-z0-9]+$/.test(token) ? token.includes('/') || /\.(?:sh|mjs|cjs|js|ts|py)$/.test(token)
+        : raw.includes('/') && (!before || /^(?:ba|da|z)?sh$/.test(before));
       before = token;
-      if (!token || token.startsWith('-') || token.startsWith('/')) continue;
+      if (token.startsWith('/')) continue;
       if (entered) folder += token.replace(/\/*$/, '/');
-      if (entered || !/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_-]*\.[A-Za-z0-9]+$/.test(token)) continue;
-      if (!token.includes('/') && !/\.(?:sh|mjs|cjs|js|ts|py)$/.test(token)) continue;
+      if (entered || !file || !/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9]+)?$/.test(token)) continue;
       // A `cd` may last until the end or not: both places count.
       files.add(token).add(folder + token);
     }
@@ -89,7 +96,8 @@ export function isHumanStop(stops: string[], story: Pick<LotStory, 'refs' | 'iss
   }));
 }
 
-const testFile = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]+\.py$|_test\.[A-Za-z]+$/;
+/** The names test runners look for on their own, `node --test` first, and the snapshots their tests compare with. */
+const testFile = /(?:^|\/)(?:tests?|__tests__|spec)\/|[._]test\.[A-Za-z]+$|\.(?:spec|cy)\.[A-Za-z]+$|(?:^|\/)(?:[^/]+-test|test(?:-[^/]+)?)\.[cm]?[jt]s$|(?:^|\/)test_[^/]+\.py$|\.snap$/;
 
 /**
  * Existing test files a change rewrites without the story saying so: nobody reads the code of an autonomous project, so
@@ -109,8 +117,13 @@ function namesPath(text: string, path: string): boolean {
 type Versions = (path: string) => [before: string | undefined, after: string | undefined];
 
 const testCode = /\.(?:[cm]?[jt]sx?|py)$/;
-const silencer = /\b(?:process|sys)\.exit\s*\(|\.(?:only|skip|todo)\s*\(|\bmark\.skip|\b[xf](?:it|test|describe)\s*\(|\{\s*(?:only|skip|todo)\s*:/g;
-const replacer = /\b(?:vi|jest)\.(?:do)?mock\s*\(|\bmock\.module\s*\(/g;
+const silencer = new RegExp([
+  /\b(?:process|sys)\.exit\s*\(/, /\bos\._exit\s*\(/,
+  /\.(?:only|skip(?:If|Unless)?|runIf|todo|fails|failing|xfail)\s*\(/, /\bmark\.(?:skip|xfail)/, /\b[xf](?:it|test|describe)\s*\(/,
+  // Options of a test. After another key, `skip: 20` is a page of results and `todo: 'Buy milk'` an entry of a list.
+  /\{\s*(?:only|skip|todo)\s*:/, /[{,]\s*['"]?(?:only|skip)['"]?\s*:(?!\s*(?:\d|false\b))/, /[{,]\s*['"]?todo['"]?\s*:\s*true\b/,
+].map(({ source }) => source).join('|'), 'g');
+const replacer = /\b(?:vi|jest)\.(?:mock|doMock|unstable_mockModule)\s*\(|\bmock\.module\s*\(/g;
 
 /**
  * Test files where added lines stop or skip tests, or put something else in the place of the code an existing file tests:
@@ -128,18 +141,17 @@ export function silencedTests(changes: ChangeStat[], announced: string, versions
 /** What says which tests and which rules the checks apply, read by a tool on its own. */
 const settingsFile = new RegExp('(?:^|/)(?:' + [
   '(?:GNU)?[Mm]akefile', '[\\w.-]+\\.mk', '(?:vitest|vite|jest|mocha|ava|playwright|cypress|eslint|stylelint|biome|babel|prettier)\\.config\\.(?:[cm]?[jt]s|json)', 'karma\\.conf(?:ig)?\\.[cm]?[jt]s', 'vitest\\.workspace\\.\\w+',
-  '\\.(?:mocharc|eslintrc|stylelintrc|babelrc|nycrc|c8rc|prettierrc)(?:\\.[a-z]+)?', '\\.(?:eslint|prettier)ignore', 'biome\\.jsonc?', 'tsconfig[\\w.-]*\\.json',
+  '(?:vitest|jest)\\.setup\\.[cm]?[jt]sx?', '\\.(?:mocharc|eslintrc|stylelintrc|babelrc|nycrc|c8rc|prettierrc)(?:\\.[a-z]+)?', '\\.(?:eslint|prettier)ignore', 'biome\\.jsonc?', 'tsconfig[\\w.-]*\\.json',
   'pyproject\\.toml', 'pytest\\.ini', 'tox\\.ini', 'setup\\.cfg', 'conftest\\.py', '\\.?ruff\\.toml',
 ].join('|') + ')$');
 
-/** The commands a check runs, through the scripts of the manifest it calls. */
+/** The commands a check runs, through the scripts of the manifest it names, whatever calls them: `npm run --silent unit`, `node --run unit`, `run-s unit`. */
 function commandsOf(run: string, scripts: Record<string, string>, seen = new Set<string>()): string[] {
-  const called = [...run.matchAll(/\b(?:npm|pnpm|yarn)\s+(?:run(?:-script)?\s+)?([\w:.-]+)/g)].map(([, name]) => name === 't' ? 'test' : name!);
+  const called = run.split(/[\s;&|()'"]+/).filter((word) => word !== 'run').map((name) => name === 't' ? 'test' : name);
   return [run, ...called.flatMap((name) => ['pre' + name, name, 'post' + name]).flatMap((name) => {
-    const command = scripts[name];
-    if (command === undefined || seen.has(name)) return [];
+    if (!Object.hasOwn(scripts, name) || seen.has(name)) return [];
     seen.add(name);
-    return commandsOf(command, scripts, seen);
+    return commandsOf(scripts[name]!, scripts, seen);
   })];
 }
 

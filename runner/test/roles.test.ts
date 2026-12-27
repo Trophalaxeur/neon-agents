@@ -110,6 +110,9 @@ test('an existing test that loses lines must be announced; new tests and added l
   assert.deepEqual(rewrittenTests(changes, 'Change ./test/shelf.test.mjs. Then tests/test_import.py:12'), [])
   // A longer name is another file.
   assert.deepEqual(rewrittenTests(changes, 'Change test/shelf.test.mjs.snap and old/tests/test_import.py.'), ['test/shelf.test.mjs', 'tests/test_import.py'])
+  // The other names a runner looks for, and the snapshots.
+  const named = ['src/shelf-test.js', 'src/test-shelf.mjs', 'test.js', 'src/__snapshots__/shelf.test.js.snap', 'src/shelf.cy.ts']
+  assert.deepEqual(rewrittenTests([...named, 'src/speed-test.tsx', 'src/latest.js', 'src/contest-results.js'].map((path) => change(path, 1)), ''), named)
 })
 
 test('added lines that stop, skip or replace what an existing test checks count as a rewrite', () => {
@@ -121,12 +124,19 @@ test('added lines that stop, skip or replace what an existing test checks count 
     'test/new-mocked.test.ts': [undefined, "vi.mock('../src/mail.js')\n" + known],
     'test/0.test.js': [undefined, "it.only('ok', () => {})\n"],
     'test/options.test.js': [known, known + "test('sorts', { skip: true }, () => {})\n"],
+    'test/last-option.test.js': [known, known + "test('sorts', { timeout: 500, skip: isSlow }, () => {})\n"],
+    'test/data.test.js': [known, known + "test('pages', () => list({ limit: 5, skip: 20 }, { id: 1, todo: 'Buy milk' }))\n"],
+    'test/skip-if.test.ts': [undefined, "test.skipIf(isSlow)('sorts', () => {})\n"],
+    'test/fails.test.ts': [undefined, "test.fails('sorts', () => {})\n"],
+    'test/do-mock.test.ts': [known, "vi.doMock('../src/shelf.js', () => ({}))\n" + known],
+    'test/mock-module.test.js': [known, "jest.unstable_mockModule('../src/shelf.js', () => ({}))\n" + known],
     'test/was-skipped.test.js': ["test.skip('later', () => {})\n", "test.skip('later', () => {})\n" + known],
     'tests/test_import.py': ['def test_a(): pass\n', '@pytest.mark.skip\ndef test_a(): pass\n'],
     'src/cli.js': [known, 'process.exit(0)\n'],
   }
   const changes = Object.keys(files).map((path) => ({ path, lines: 2, removed: 0 }))
-  assert.deepEqual(silencedTests(changes, 'Sort books.', (path) => files[path]!), ['test/exit.test.mjs', 'test/mocked.test.ts', 'test/0.test.js', 'test/options.test.js', 'tests/test_import.py'])
+  assert.deepEqual(silencedTests(changes, 'Sort books.', (path) => files[path]!), ['test/exit.test.mjs', 'test/mocked.test.ts', 'test/0.test.js', 'test/options.test.js', 'test/last-option.test.js',
+    'test/skip-if.test.ts', 'test/fails.test.ts', 'test/do-mock.test.ts', 'test/mock-module.test.js', 'tests/test_import.py'])
 })
 
 test('what the checks run or read must be announced too, new files included', () => {
@@ -139,8 +149,8 @@ test('what the checks run or read must be announced too, new files included', ()
   assert.deepEqual(changedRuns(before, 'not JSON'), ['scripts'])
   assert.deepEqual(changedRuns(before, undefined), ['scripts'])
   assert.deepEqual(changedRuns(before, JSON.stringify({
-    ...same, scripts: { ...scripts, pretest: 'rm -r test', start: 'true' }, devDependencies: { mocha: 'npm:nothing@1.0.0' }, imports: { '#src/*': './stub/*' }, jest: { bail: false },
-  })), ['scripts.pretest', 'scripts.start', 'devDependencies.mocha', 'imports.#src/*', 'jest'])
+    ...same, scripts: { ...scripts, pretest: 'rm -r test', start: 'true' }, devDependencies: { mocha: 'npm:nothing@1.0.0' }, imports: { '#src/*': './stub/*' }, jest: { bail: false }, overrides: { chai: 'npm:nothing@1.0.0' },
+  })), ['scripts.pretest', 'scripts.start', 'devDependencies.mocha', 'imports.#src/*', 'overrides', 'jest'])
 
   const changes = ['package.json', 'web/package.json', 'Makefile', 'rules.mk', 'vitest.config.ts', 'karma.conf.js', 'cypress.config.ts', '.nycrc.json', 'tsconfig.json', 'pyproject.toml', 'scripts/run-tests.sh', 'scripts/seed.sh', 'src/main.js', 'src/config.ts', 'src/makefile.ts', 'docs/jest.config.md']
     .map((path) => ({ path, lines: 3, removed: 0 }))
@@ -150,6 +160,12 @@ test('what the checks run or read must be announced too, new files included', ()
   assert.deepEqual(changedSettings(changes, 'Add marked to web/package.json.', versions, checks), touched)
   assert.deepEqual(changedSettings(changes, 'The tests now run with `make`: change Makefile, `web/package.json#scripts.test` and `vitest.config.ts`.', versions, checks),
     touched.filter((path) => !['web/package.json#scripts.test', 'Makefile', 'vitest.config.ts'].includes(path)))
+
+  // However a check calls a script of the manifest.
+  const behind = JSON.stringify({ scripts: { unit: 'node tools/run.mjs', run: 'node src/main.js' } })
+  for (const run of ['npm run unit', 'npm run --silent unit', 'npm --prefix . run unit', 'node --run unit', 'npx run-s lint unit']) {
+    assert.deepEqual(changedSettings(['tools/run.mjs', 'src/main.js'].map((path) => ({ path, lines: 1, removed: 0 })), '', () => [behind, behind], [{ name: 'test', run, blocking: true }]), ['tools/run.mjs'], run)
+  }
 })
 
 test('any issue steers its own lot, except beside POC issues where only the named ones do', () => {

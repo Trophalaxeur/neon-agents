@@ -36,8 +36,8 @@ export function namesPackages(manifest: string): boolean {
   return !parsed.success || [parsed.data.dependencies, parsed.data.devDependencies, parsed.data.optionalDependencies, parsed.data.peerDependencies].some((group) => group && Object.keys(group).length > 0);
 }
 
-/** Tools of the checks that keep their settings in the manifest. */
-const toolFields = ['jest', 'mocha', 'ava', 'c8', 'nyc', 'eslintConfig', 'eslintIgnore', 'stylelint', 'babel', 'prettier', 'standard', 'xo', 'config'];
+/** Tools of the checks that keep their settings in the manifest, and what puts another package in the place of one of theirs. */
+const toolFields = ['overrides', 'jest', 'mocha', 'ava', 'c8', 'nyc', 'eslintConfig', 'eslintIgnore', 'stylelint', 'babel', 'prettier', 'standard', 'xo', 'config'];
 
 /**
  * What a manifest had and that decides what its scripts run, once it is not the same any more, as `scripts.test` or `jest`:
