@@ -1,0 +1,7 @@
+Avec Neon, j’expérimente la possibilité de transformer une idée, exprimée en quelques phrases, en un POC fonctionnel et déployé.
+
+Derrière, une équipe d’agents IA spécialisés s’organise comme une équipe de développement classique. Elle précise le besoin, définit les spécifications, développe, relit le code, teste l’application et corrige les anomalies.
+
+L’objectif est de pouvoir expérimenter des idées rapidement, tout en conservant des exigences de qualité logicielle.
+
+À la fin, on récupère une URL pour essayer le prototype et décider si l’idée mérite d’aller plus loin.
