@@ -2,11 +2,12 @@
 // or checks run on the exported candidate archive. It executes them without a container, so it is only meant for
 // the synthetic seeds under runner/fixtures/.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { PlayReport, Visit } from '../look.js';
 import { keyOf, lockFile, manifestFile } from '../packages.js';
+import { readReport, type ReportedTest } from '../test-report.js';
 import type { WorkerRequest, WorkerResponse } from '../worker/index.js';
 import { maxCheckLog, type Change } from '../worker/protocol.js';
 import { scriptedRole, scriptedSearch, scriptedTurn } from './script.js';
@@ -69,8 +70,8 @@ export class InProcessWorker {
         return { ok: true, state: 'running' };
       }
       case 'checkStart': {
-        const { passed, exitCode, output } = this.examine(request.runId, request.sha, ['-o', 'pipefail', '-c', request.command], request.packages);
-        this.finish(request.attemptId, { outcome: 'check', sha: request.sha, passed, exitCode, log: output.slice(-maxCheckLog) });
+        const { passed, exitCode, output, tests } = this.examine(request.runId, request.sha, ['-o', 'pipefail', '-c', request.command], request.packages);
+        this.finish(request.attemptId, { outcome: 'check', sha: request.sha, passed, exitCode, log: output.slice(-maxCheckLog), ...(request.report && tests ? { tests } : {}) });
         return { ok: true, state: 'running' };
       }
       case 'installStart':
@@ -121,8 +122,9 @@ export class InProcessWorker {
   }
 
   /** Runs bash with these arguments in the exported candidate. */
-  private examine(runId: string, sha: string, script: string[], packages?: string): { passed: boolean; exitCode: number; output: string } {
+  private examine(runId: string, sha: string, script: string[], packages?: string): { passed: boolean; exitCode: number; output: string; tests?: ReportedTest[] } {
     const dir = mkdtempSync(join(tmpdir(), 'neon-sim-verify-'));
+    const report = dir + '.xml';
     try {
       execFileSync('tar', ['--extract', '--file', join(this.spool, runId, 'candidate.tar'), '--directory', dir,
         // Commits carry the virtual clock, ahead of the real one.
@@ -133,14 +135,15 @@ export class InProcessWorker {
         writeFileSync(join(dir, 'node_modules', name, 'index.js'), '');
       }
       const run = spawnSync('/bin/bash', script, {
-        cwd: dir, env: { PATH: dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL: 'C' }, encoding: 'utf8', timeout: 60_000,
+        cwd: dir, env: { PATH: dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL: 'C', NEON_REPORT: report }, encoding: 'utf8', timeout: 60_000,
       });
       const passed = run.status === 0;
       const output = run.stdout + run.stderr;
       this.verifications.push({ runId, sha, passed, output: output.slice(-2000) });
-      return { passed, exitCode: run.status ?? 1, output };
+      return { passed, exitCode: run.status ?? 1, output, ...(existsSync(report) ? { tests: readReport(readFileSync(report, 'utf8'), dir) } : {}) };
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      rmSync(report, { force: true });
     }
   }
 }

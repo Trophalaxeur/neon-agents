@@ -10,6 +10,8 @@ export interface CheckSpec {
   name: string;
   run: string;
   blocking: boolean;
+  /** Added to `run` for the report of its tests. */
+  report?: string;
 }
 
 export interface StoryBrief {
@@ -43,6 +45,8 @@ export interface CheckResult {
   passed: boolean;
   blocking: boolean;
   log: string;
+  /** What its report says of its tests. */
+  note?: string;
 }
 
 /** Why a story stops on its checks. */
@@ -87,7 +91,7 @@ export interface DevInput {
 export interface StoryPorts {
   dev(input: DevInput): Promise<DevResult>;
   /** `cycle` 0 is the baseline. */
-  check(check: CheckSpec, sha: string, cycle: number): Promise<{ passed: boolean; log: string }>;
+  check(check: CheckSpec, sha: string, cycle: number): Promise<Pick<CheckResult, 'passed' | 'log' | 'note'>>;
   qa(sha: string, criteria: string[], cycle: number): Promise<Omit<QaVerdict, 'sha'>>;
   look?(sha: string, cycle: number): Promise<Omit<LookVerdict, 'sha'>>;
   proportionality?(sha: string, cycle: number): Promise<ProportionalityOutput>;
@@ -187,8 +191,8 @@ function synthesize(state: Story): Partial<Story> {
 export function buildStoryGraph(ports: StoryPorts, checkpointer: BaseCheckpointSaver, options: StoryGraphOptions = {}) {
   const policy = { retryPolicy: options.retry ?? { maxAttempts: 2 }, ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }) };
   const examined = async (check: CheckSpec, sha: string, cycle: number): Promise<CheckResult> => {
-    const { passed, log } = await ports.check(check, sha, cycle);
-    return { name: check.name, sha, passed, blocking: check.blocking, log: log.slice(-logLimit) };
+    const { passed, log, note } = await ports.check(check, sha, cycle);
+    return { name: check.name, sha, passed, blocking: check.blocking, log: log.slice(-logLimit), ...(note ? { note } : {}) };
   };
   /** What runs in parallel on a candidate. */
   const examine = (state: Story): Send[] | 'synthesis' => {

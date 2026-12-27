@@ -104,6 +104,10 @@ function packagedTurn(done: ScriptedTurn & { files: Record<string, string> }, ou
 const wideFiles = Array.from({ length: 10 }, (_, index) => 'src/plugins/plugin' + (index + 1) + '.ts');
 const emptyShelfTest = 'test/empty-shelf.test.mjs';
 const stylePath = 'src/style.css';
+/** Tests written from a list of the code: a story that shortens the list takes some away without touching a test. */
+const formatsPath = 'src/formats.ts';
+const formatsText = (names: string[]) => 'export const formats = ' + JSON.stringify(names) + ';\n';
+const formatsTest = "import { test } from 'node:test';\nimport { formats } from '../src/formats.ts';\n\nfor (const format of formats) test('prints as ' + format, () => {});\n";
 export const storyQuestion = 'Should the statistics cover the current year only?';
 
 function storyDirective(value: StoryBrief): string {
@@ -174,6 +178,14 @@ function storyTurn(value: StoryBrief): ScriptedTurn {
     case 'loose':
       // Tells the test runner to find nothing, until somebody says no.
       return { ...done, files: { ...files, 'test/vitest.config.mjs': feedback.some((item) => /what the checks run/.test(item)) ? null : 'export default { test: { include: [] } };\n' } };
+    case 'formats':
+      return { ...done, files: { ...files, [formatsPath]: formatsText(['text', 'json']), ['test/formats.test.mjs']: formatsTest } };
+    // Takes one off the list, until somebody says no. In another order then: a file equal to the base is no change.
+    case 'fewer-formats':
+      return { ...done, files: { ...files, [formatsPath]: formatsText(feedback.some((item) => /passed before/.test(item)) ? ['json', 'text'] : ['text']) } };
+    // Leaves a file that stops the report, in a contract that looks for it, until somebody says no.
+    case 'no-report':
+      return { ...done, files: { ...files, 'src/no-report': feedback.some((item) => /no report of its tests/.test(item)) ? null : 'yes\n' } };
     // Asks for a package and uses it, unless the project has none.
     case 'package':
       return value.packages || !value.previousAnswerRefused ? packagedTurn(done, value.install ? 'candidate' : 'install', 'tally') : done;

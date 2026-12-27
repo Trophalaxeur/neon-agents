@@ -1,0 +1,26 @@
+id: auto-lost-tests
+title: A story that has fewer tests run than before, or no report of them, goes back to dev, since nobody reads the code
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+    contract:
+      checks:
+        - name: test
+          run: node --test
+          report: '--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$NEON_REPORT"; result=$?; if test -e src/no-report; then rm "$NEON_REPORT"; fi; exit $result'
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 formats\nneon-sim: us2 fewer-formats\nneon-sim: us3 no-report" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  lots: { lot-1: { status: done, merged: [US1, US2, US3] } }
+  gates: [{ issue: 1, rule: lost-tests, verdict: refused }]
+  contents: { "main:src/formats.ts": '["json","text"]' }
+  commented:
+    "1":
+      - "- **Checks**: test passed (5 tests)"
+      - "- **Checks**: test passed (6 tests)"
+      - "- **Checks**: test passed (7 tests)"
+  mailed: ["#1 is done"]

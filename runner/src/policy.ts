@@ -5,6 +5,7 @@ import type { Check, RepoContractV2 } from './config.js';
 import { changedRuns, lockFile, scriptsOf } from './packages.js';
 import { replacersIn, silencersIn } from './silenced.js';
 import type { LotStory } from './state.js';
+import { comparedTests, type ReportedTest } from './test-report.js';
 
 export type Profile = 'prepare-backlog' | 'fix' | 'story';
 
@@ -36,6 +37,11 @@ export function intersectPaths(left: string[], right: string[]): string[] {
   return [...result].filter((entry) => ![...result].some((other) => other !== entry && covers(other, entry))).sort();
 }
 
+/** The whole command of a check, with what writes the report of its tests. */
+export function commandOf({ run, report }: Pick<Check, 'run' | 'report'>): string {
+  return report ? run + ' ' + report : run;
+}
+
 /**
  * Repository files named in the checks' command lines: a check must not be weakened by the change it judges.
  * Only explicit paths are found (`scripts/lint.sh`, `./test/run.mjs`), without extension where a command is expected, since
@@ -46,7 +52,7 @@ export function checkFiles(checks: Check[]): string[] {
   for (const check of checks) {
     let folder = '';
     let before = '';
-    for (const raw of check.run.split(/\s+|([;&|()])/).filter(Boolean)) {
+    for (const raw of commandOf(check).split(/\s+|([;&|()])/).filter(Boolean)) {
       if (/^[;&|()]$/.test(raw)) {
         before = '';
         continue;
@@ -131,6 +137,15 @@ export function silencedTests(changes: ChangeStat[], announced: string, versions
     const more = (count: (text: string, python: boolean) => number) => count(after ?? '', python) > count(before ?? '', python);
     return more(silencersIn) || (before !== undefined && more(replacersIn));
   });
+}
+
+/** The tests that passed before a change and do not any more, and the new ones it skips, unless the story names their file. */
+export function lostTests(before: ReportedTest[], after: ReportedTest[], changes: ChangeStat[], announced: string): { lost: ReportedTest[]; skipped: ReportedTest[] } {
+  const allowed = changes.map(({ path }) => path).filter((path) => testFile.test(path) && namesPath(announced, path));
+  // Some test runners tell a path from their own folder, or none.
+  const unannounced = ({ file }: ReportedTest) => !allowed.some((path) => file === undefined || path === file || path.endsWith('/' + file)) && !(file !== undefined && namesPath(announced, file));
+  const { lost, skipped } = comparedTests(before, after);
+  return { lost: lost.filter(unannounced), skipped: skipped.filter(unannounced) };
 }
 
 /** What says which tests and which rules the checks apply, read by a tool on its own. */

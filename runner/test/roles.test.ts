@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { followsIssue, parseControlConfig, projectSchema, repoContractV2Schema, steeringLot } from '../src/config.js'
 import { parseOutput } from '../src/outputs.js'
 import { changedRuns } from '../src/packages.js'
-import { changedSettings, checkFiles, intersectPaths, isHumanStop, mayWrite, reviewRules, rewrittenTests, rightsFor, silencedTests } from '../src/policy.js'
+import { changedSettings, checkFiles, intersectPaths, isHumanStop, lostTests, mayWrite, reviewRules, rewrittenTests, rightsFor, silencedTests } from '../src/policy.js'
 import { buildPrompt, loadRoles, parseRole, resolveRole } from '../src/roles.js'
 import { selectRoute } from '../src/routing.js'
 
@@ -252,6 +252,24 @@ test('what the checks run or read must be announced too, new files included', ()
   const renamed = (announced: string) => changedSettings([{ path: 'package.json', lines: 2, removed: 2 }], announced, () => [both('npm run test:unit', 'node --test'), both('true', 'true')], checks)
   assert.deepEqual(renamed('Change `package.json#scripts.test:unit`.'), ['package.json#scripts.test'])
   assert.deepEqual(renamed('Change package.json#scripts.test: it now runs nothing.'), ['package.json#scripts.test:unit'])
+})
+
+test('a test that is lost or skipped is refused unless the story names its file', () => {
+  const before = [{ name: 'adds', file: 'test/shelf.test.js' }, { name: 'sorts', file: 'test/shelf.test.js' }, { name: 'counts', file: 'test/stats.test.js' }]
+  const after = [before[0]!, { name: 'exports', file: 'test/csv.test.js', skipped: true as const }]
+  const lost = { lost: before.slice(1), skipped: after.slice(1) }
+  const changes = ['src/shelf.js', 'test/shelf.test.js', 'test/csv.test.js'].map((path) => ({ path, lines: 3, removed: 3 }))
+  assert.deepEqual(lostTests(before, after, changes, 'Sort books, see src/shelf.js.'), lost)
+  assert.deepEqual(lostTests(before, after, changes, 'Drop the sort: change test/shelf.test.js.'), { lost: before.slice(2), skipped: lost.skipped })
+  assert.deepEqual(lostTests(before, after, changes, 'Drop the statistics and test/stats.test.js.').lost, before.slice(1, 2), 'the file itself may be left as it is')
+
+  // Some test runners tell the path from their own folder, or no path at all.
+  const nested = [{ path: 'web/test/shelf.test.js', lines: 3, removed: 3 }]
+  assert.deepEqual(lostTests([{ name: 'sorts', file: 'test/shelf.test.js' }], [], nested, 'Change web/test/shelf.test.js.').lost, [])
+  assert.deepEqual(lostTests([{ name: 'sorts' }], [], nested, 'Change web/test/shelf.test.js.').lost, [])
+  assert.deepEqual(lostTests([{ name: 'sorts' }], [], nested, 'Sort books.').lost, [{ name: 'sorts' }])
+
+  assert.deepEqual(checkFiles([{ name: 'test', run: 'node --test', blocking: true, report: '--test-reporter=./test/junit.mjs --test-reporter-destination="$NEON_REPORT"' }]), ['test/junit.mjs'])
 })
 
 test('any issue steers its own lot, except beside POC issues where only the named ones do', () => {

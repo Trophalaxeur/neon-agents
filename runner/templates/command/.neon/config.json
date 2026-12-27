@@ -4,7 +4,11 @@
   "stories": { "source": "markdown" },
   "checks": [
     { "name": "lint", "run": "node scripts/lint.mjs" },
-    { "name": "test", "run": "node --test" }
+    {
+      "name": "test",
+      "run": "node --test",
+      "report": "--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=\"$NEON_REPORT\""
+    }
   ],
   "writePaths": ["src/", "test/", "package.json", "README.md"],
   "packages": "npm"
