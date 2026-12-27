@@ -95,7 +95,8 @@ it was, with the same pull request. A command that needs what GitHub refuses end
 later commands on the same issue wait for it meanwhile.
 
 What nobody can resume is never given up: the comment that ends a lot and starts its promotion, the issue for the rest of a request, the start of
-the next story, a POC issue. A mail says so once, Neon tries again at least every quarter of an hour, and goes on by itself.
+the next story, a POC issue. A mail says so once, unless the story is blocked and its mail said it already. Neon tries again at least every
+quarter of an hour, and goes on by itself.
 
 An outage or a rate limit holds everything until it is over. The heartbeat goes `down` when no pass over GitHub has been complete for 15 minutes. Deleting an issue counts as closing it.
 

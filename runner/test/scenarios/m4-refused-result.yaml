@@ -1,0 +1,19 @@
+id: m4-refused-result
+title: One mail tells what a story that GitHub refuses waits for, however many writes wait with it
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - tick: 3
+  - refuse: 1
+  - tick: 60
+expect:
+  runs: { "1": { status: blocked } }
+  mailed: ["lot-pilote@v1 needs your approval", "US1 of lot-pilote is blocked"]

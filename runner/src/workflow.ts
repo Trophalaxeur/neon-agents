@@ -785,9 +785,9 @@ export class Controller {
     this.block(run, reason + (again ? '' : ' Put it right on GitHub, then reply `/neon resume`.'), rule);
   }
 
-  /** A blocked run was resumed, by itself or by another run. One that was dropped is not: the reason of its block still tells why. */
+  /** A blocked run was merged, or resumed by itself or by another run. One that was dropped was not: the reason of its block still tells why. */
   private wentOn(run: Run): boolean {
-    return run.status === 'closed' ? this.state.listRunsForIssue(run.repoId, run.issueNumber).some(({ resumedFrom }) => resumedFrom === run.runId) : run.status !== 'blocked';
+    return run.status === 'closed' ? run.journalSha !== undefined || this.state.listRunsForIssue(run.repoId, run.issueNumber).some(({ resumedFrom }) => resumedFrom === run.runId) : run.status !== 'blocked';
   }
 
   /** How to go on after a block, unless its reason says so. */
@@ -1319,7 +1319,9 @@ export class Controller {
     this.refusals.set(key, times);
     this.state.tx(() => {
       this.state.saveEffect({ ...effect, nextAt: this.now() + minute * 2 ** Math.min(times - 1, 4) });
-      if (times !== refusalsBeforeGivingUp) return;
+      // The mail of a block says what to do already, and the other writes of the run wait for the same thing.
+      if (times < refusalsBeforeGivingUp || (run.status === 'blocked' && !run.recovery)) return;
+      if (this.state.unsentEffects().some((other) => other.runId === run.runId && this.state.getEffect(run.runId, 'mail-refused-' + other.actionKey))) return;
       this.mailEffect(run, 'refused-' + effect.actionKey, '#' + run.issueNumber + ' needs you',
         refusal + ' What Neon has to write there waits (`' + effect.actionKey + '`). Put it right on GitHub: Neon tries again every quarter of an hour, and goes on by itself.');
     });

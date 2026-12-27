@@ -708,8 +708,10 @@ export class StoryFlow extends GraphFlow {
   private async endEmptied(project: Project): Promise<void> {
     for (const lot of this.ctx.state.listLots(project.id, 'proposed')) {
       const last = this.lastMerged(lot);
-      if (!last || this.requireRun(lot.runId).status !== 'waiting_approval') continue;
+      const active = this.ctx.state.findRun(project.id, lot.steeringIssue);
+      if (!last || lot.version !== this.ctx.state.latestLot(project.id, lot.lot)!.version || (active?.status !== 'closed' && active?.runId !== lot.runId)) continue;
       await this.ctx.contained('end ' + lot.runId, async () => {
+        if ((await this.ctx.gh.issue(project, lot.steeringIssue)).state !== 'open') return;
         const remote = await this.remoteStories(project, lot, new Set());
         if ([...remote.values()].every(({ state }) => state !== 'open')) this.ctx.state.tx(() => this.endDropped(project, lot, last));
       }, () => undefined);

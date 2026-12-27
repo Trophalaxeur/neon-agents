@@ -1,0 +1,24 @@
+id: m4-merged-after-refusal
+title: A pause is not announced once the maintainer merged the story it was about
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - refuse: 1
+  - tick: 60
+  - check: { runs: { "1": { status: blocked } }, mailed: ["lot-pilote@v1 needs your approval", "US1 is ready to merge", "US1 of lot-pilote is blocked"] }
+  - show: 1
+  - merge: { pr: 5 }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - tick: 40
+expect:
+  lots: { lot-pilote: { status: approved, merged: [US1] } }
+  # The proposal and the results of US1 and US2.
+  counters: { commentPosts: 3 }

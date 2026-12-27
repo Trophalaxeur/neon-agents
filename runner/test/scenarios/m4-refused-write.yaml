@@ -16,7 +16,7 @@ steps:
   - tick: 40
   - check:
       runs: { "1": { status: blocked } }
-      mailed: ["lot-2@v1 needs your approval", "The preparation is blocked", "#1 needs you"]
+      mailed: ["lot-2@v1 needs your approval", "The preparation is blocked"]
       heartbeat: up
   - show: 1
   - comment: { issue: 1, author: maintainer, body: /neon resume }
