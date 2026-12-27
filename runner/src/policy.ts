@@ -141,14 +141,15 @@ const settingsFile = new RegExp('(?:^|/)(?:' + [
 ].join('|') + ')$');
 
 /** The words of a path that is about tests or checks: `runtests`, `test1`, `testHarness`, `typecheck`, but not `latest`, `testimonials`, `checkout` or `checklist`. */
-const ofTests = /^(?:tests?(?!imon|ament|if)\w*|\w*(?<!^(?:la|con|pro|at|de|fas|grea|shor))tests?\d*|\w*specs?|(?:run|pre|all|self|type)?checks?(?:all|\d+)?|(?:run|pre|all|es|style)?lint(?:ers?|ing|all|\d+)?|verify\w*|e2e)$/i;
+const ofTests = /^(?:tests?(?!imon|ament|if)\w*|\w*(?<!^(?:la|con|pro|at|de|fas|grea|shor|back))tests?\d*|\w*(?<!^open)specs?|(?:run|pre|all|self|type)?check(?!s?(?:out|list|ins?$|ers?$|box|point|sum|mate|mark|up|book))\w*|(?:run|pre|all|es|style)?lint(?!el)\w*|verify\w*|e2e)$/i;
 
 /** The application itself, which a script may build or start: every story changes it. What runs the tests is not part of it, wherever it is kept. */
 function isApplication(path: string): boolean {
   const folders = path.split('/');
   const file = folders.pop()!;
   const home = folders.findIndex((name) => /^(?:src|lib|app)$/i.test(name));
-  const wordsOf = (name: string) => name.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/);
+  // The plugin is what the project makes; `eslint/run.js` runs the linter.
+  const wordsOf = (name: string) => name.replace(/^eslint-plugin/i, '').split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/);
   return home >= 0 && !folders.slice(0, home).some((name) => /^(?:scripts?|tools?)$/i.test(name))
     && ![...folders, file].flatMap(wordsOf).some((word) => ofTests.test(word)) && !/^run(?:ner|all)?$/i.test(wordsOf(file)[0]!);
 }
