@@ -1,0 +1,32 @@
+id: m4-refused-start
+title: Each story whose issue GitHub refuses to show is told once by mail, however long it lasts and whatever restarts meanwhile, and starts when it can be read
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - tick: 1
+  - refuse: 3
+  - tick: 25
+  - restart: true
+  - tick: 10
+  - check:
+      lots: { lot-pilote: { merged: [US1] } }
+      mailed: ["lot-pilote@v1 needs your approval", "The next story of lot-pilote@v1 cannot start"]
+  - refuse: 4
+  - show: 3
+  - tick: 25
+  - check:
+      lots: { lot-pilote: { merged: [US1, US2] } }
+      mailed: ["lot-pilote@v1 needs your approval", "The next story of lot-pilote@v1 cannot start", "The next story of lot-pilote@v1 cannot start"]
+  - show: 4
+  - settle: true
+expect:
+  lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
+  heartbeat: up

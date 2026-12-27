@@ -1,0 +1,25 @@
+id: m4-last-story-dropped
+title: Dropping the last story ends the lot with what was merged, which can then be promoted by its name
+covers: [P7c, P13]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us3 red" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check: { runs: { "1": { status: blocked } }, lots: { lot-pilote: { merged: [US1, US2] } } }
+  - close: 4
+  - settle: true
+  - check:
+      lots: { lot-pilote: { version: 1, status: done, merged: [US1, US2] } }
+      commented: { "1": ["Lot `lot-pilote@v1` is done: 2 stories are merged into `neon/integration`."] }
+  - comment: { issue: 1, author: maintainer, body: /neon promote lot-pilote@v1 }
+  - settle: true
+expect:
+  mainAt: neon/integration
+  counters: { promotions: 1 }

@@ -3,6 +3,7 @@
 import type { ChangeStat } from './candidate.js';
 import type { Check, RepoContractV2 } from './config.js';
 import { changedRuns, lockFile, scriptsOf } from './packages.js';
+import { replacersIn, silencersIn } from './silenced.js';
 import type { LotStory } from './state.js';
 
 export type Profile = 'prepare-backlog' | 'fix' | 'story';
@@ -108,33 +109,26 @@ export function rewrittenTests(changes: ChangeStat[], announced: string): string
   return changes.filter((change) => change.removed > 0 && testFile.test(change.path) && !namesPath(announced, change.path)).map((change) => change.path);
 }
 
-/** `test/a.js` is not named by `test/a.json`, nor by `old/test/a.js`. */
+/** `test/a.js` is not named by `test/a.json`, nor by `old/test/a.js`; nor the entry `package.json#scripts.test` by `package.json#scripts.test:unit`. */
 function namesPath(text: string, path: string): boolean {
-  return new RegExp('(?:^|[^\\w./-])(?:\\./)?' + path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w/-]|\\.\\w)').test(text);
+  return new RegExp('(?:^|[^\\w./-])(?:\\./)?' + path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w/-]|\\.\\w' + (path.includes('#') ? '|:\\w' : '') + ')').test(text);
 }
 
 /** A file before and after the change. */
 type Versions = (path: string) => [before: string | undefined, after: string | undefined];
 
 const testCode = /\.(?:[cm]?[jt]sx?|py)$/;
-const silencer = new RegExp([
-  /\b(?:process|sys)\.exit\s*\(/, /\bos\._exit\s*\(/,
-  /\.(?:only|skip(?:If|Unless)?|runIf|todo|fails|failing|xfail)\s*\(/, /\bmark\.(?:skip|xfail)/, /\b[xf](?:it|test|describe)\s*\(/,
-  // Options of a test. After another key, `skip: 20` is a page of results and `todo: 'Buy milk'` an entry of a list.
-  /\{\s*(?:only|skip|todo)\s*:/, /[{,]\s*['"]?(?:only|skip)['"]?\s*:(?!\s*(?:\d|false\b))/, /[{,]\s*['"]?todo['"]?\s*:\s*true\b/,
-].map(({ source }) => source).join('|'), 'g');
-const replacer = /\b(?:vi|jest)\.(?:mock|doMock|unstable_mockModule)\s*\(|\bmock\.module\s*\(/g;
 
 /**
  * Test files where added lines stop or skip tests, or put something else in the place of the code an existing file tests:
  * the tests stay green and prove nothing. A new file may replace what it needs, and nothing more.
  */
 export function silencedTests(changes: ChangeStat[], announced: string, versions: Versions): string[] {
-  const count = (text: string | undefined, pattern: RegExp) => text?.match(pattern)?.length ?? 0;
   return changes.map(({ path }) => path).filter((path) => {
     if (!testFile.test(path) || !testCode.test(path) || namesPath(announced, path)) return false;
     const [before, after] = versions(path);
-    return count(after, silencer) > count(before, silencer) || (before !== undefined && count(after, replacer) > count(before, replacer));
+    const more = (count: (text: string) => number) => count(after ?? '') > count(before ?? '');
+    return more(silencersIn) || (before !== undefined && more(replacersIn));
   });
 }
 
@@ -144,6 +138,18 @@ const settingsFile = new RegExp('(?:^|/)(?:' + [
   '(?:vitest|jest)\\.setup\\.[cm]?[jt]sx?', '\\.(?:mocharc|eslintrc|stylelintrc|babelrc|nycrc|c8rc|prettierrc)(?:\\.[a-z]+)?', '\\.(?:eslint|prettier)ignore', 'biome\\.jsonc?', 'tsconfig[\\w.-]*\\.json',
   'pyproject\\.toml', 'pytest\\.ini', 'tox\\.ini', 'setup\\.cfg', 'conftest\\.py', '\\.?ruff\\.toml',
 ].join('|') + ')$');
+
+/** The application itself, which a script may build or start: every story changes it. What runs the tests is not part of it, wherever it is kept. */
+function isApplication(path: string): boolean {
+  const folders = path.split('/');
+  const file = folders.pop()!;
+  const home = folders.findIndex((name) => /^(?:src|lib|app)$/i.test(name));
+  const wordsOf = (name: string) => name.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/);
+  // `packages/latest` and `apps/checkout` hold an application; a file is named more freely: `runtests.js`, `test1.js`, `checkall.sh`.
+  return home >= 0 && !folders.slice(0, home).some((name) => /^(?:scripts?|tools?)$/i.test(name))
+    && !folders.flatMap(wordsOf).some((word) => /^(?:tests?(?:\d+|ing|suites?|runners?)?|specs?|checks?|lint|linters?|verify|e2e)$/i.test(word))
+    && !wordsOf(file).some((word) => /^(?:tests?|check(?!out)|lint|specs?$|verify$|e2e$)|tests?\d*$/i.test(word)) && !/^run(?:ner|all)?$/i.test(wordsOf(file)[0]!);
+}
 
 /** The commands a check runs, through the scripts of the manifest it names, whatever calls them: `npm run --silent unit`, `node --run unit`, `run-s unit`. */
 function commandsOf(run: string, scripts: Record<string, string>, seen = new Set<string>()): string[] {
@@ -164,7 +170,7 @@ export function changedSettings(changes: ChangeStat[], announced: string, versio
   const scripts = scriptsOf(versions('package.json')[0]);
   const called = new Set(checkFiles(checks.flatMap((check) => commandsOf(check.run, scripts).map((run) => ({ ...check, run })))));
   return changes.flatMap(({ path }) => /(?:^|\/)package\.json$/.test(path) ? changedRuns(...versions(path)).map((entry) => path + '#' + entry)
-    : settingsFile.test(path) || called.has(path) ? [path] : []).filter((name) => !namesPath(announced, name));
+    : settingsFile.test(path) || (called.has(path) && !isApplication(path)) ? [path] : []).filter((name) => !namesPath(announced, name));
 }
 
 const lockFiles = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|Cargo\.lock|go\.sum)$/;

@@ -1,0 +1,33 @@
+id: auto-refused-end
+title: What ends a lot and what starts the rest of a request wait as long as GitHub refuses them, and nothing of the request is lost
+covers: [P7c, P13]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - tick: 8
+  - check: { lots: { lot-1: { status: done, merged: [US1] } }, counters: { promotions: 0 } }
+  - refuse: 1
+  - tick: 60
+  - check:
+      counters: { promotions: 0 }
+      mailed: ["#1 needs you"]
+      heartbeat: up
+  - restart: true
+  - tick: 60
+  - check: { mailed: ["#1 needs you"] }
+  - show: 1
+  - writes: refused
+  - tick: 60
+  - check: { counters: { promotions: 0 }, mailed: ["#1 needs you"] }
+  - writes: allowed
+  - tick: 16
+  - settle: true
+expect:
+  lots: { lot-1: { status: done, merged: [US1] }, lot-4: { status: done, merged: [US1] } }
+  counters: { issueCreates: 3, pullCreates: 2, promotions: 2 }
+  mainAt: neon/integration
+  mailed: ["#1 needs you", "#4 is done"]

@@ -127,18 +127,23 @@ const stepSchema = z.union([
     issue: issueNumber, title: z.string().min(1).optional(), replace: z.strictObject({ from: z.string().min(1), to: z.string() }).optional(),
   }) }),
   z.strictObject({ close: z.union([issueNumber, z.strictObject({ issue: issueNumber, project: projectKey })]) }),
-  /** The maintainer deletes an issue, or GitHub no longer lets Neon read it. */
+  /** The maintainer deletes an issue, or GitHub no longer lets Neon read it, then does again. */
   z.strictObject({ delete: issueNumber }),
   z.strictObject({ refuse: issueNumber }),
+  z.strictObject({ show: issueNumber }),
   /** The operator runs `neon admin note`. */
   z.strictObject({ note: z.string().min(1) }),
   /** The maintainer gives the App the right to create repositories, or takes it back. */
   z.strictObject({ creation: z.enum(['allowed', 'refused']) }),
+  /** The same for the right to write issues and pull requests: Neon still reads them. */
+  z.strictObject({ writes: z.enum(['allowed', 'refused']) }),
   /** Somebody creates a repository Neon knows nothing about. */
   z.strictObject({ repository: z.string().min(1) }),
   z.strictObject({ reopen: issueNumber }),
   /** A human commits a file to a branch. */
   z.strictObject({ commit: z.strictObject({ branch: z.string().min(1), path: z.string().min(1), content: z.string() }) }),
+  /** Somebody takes the last commit off a branch. */
+  z.strictObject({ rewind: z.string().min(1) }),
   /** A human merges a branch into another one, without a pull request. */
   z.strictObject({ mergeBranch: z.strictObject({ from: z.string().min(1), into: z.string().min(1) }) }),
   /** The state is copied while the controller runs, or a stopped controller starts again on the last copy. */
@@ -365,6 +370,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
         const { title, body, labels, project, author: by } = step.issue;
         byKey(project).gh.createIssue(title, body, labels, by === 'maintainer' ? maintainerId : by === 'bot' ? botAuthorId : by);
       } else if ('creation' in step) primary.gh.allowCreation(step.creation === 'allowed');
+      else if ('writes' in step) primary.gh.allowWrites(step.writes === 'allowed');
       else if ('repository' in step) SimulatedGithub.create(join(accountDir, step.repository), { owner: 'neon-sim', name: step.repository, id: 9000 }, 'Somebody else’s');
       else if ('comment' in step) {
         const { issue, author: by } = step.comment;
@@ -402,9 +408,11 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
         else byKey(step.close.project).gh.closeIssue(step.close.issue);
       } else if ('delete' in step) primary.gh.deleteIssue(step.delete);
       else if ('refuse' in step) primary.gh.refuseIssue(step.refuse);
+      else if ('show' in step) primary.gh.showIssue(step.show);
       else if ('note' in step) state.appendEvent({ type: 'intervention.recorded', at: time, actor: 'operator', repoId: primary.repo.id, data: { reason: step.note } });
       else if ('reopen' in step) primary.gh.reopenIssue(step.reopen);
       else if ('commit' in step) primary.gh.commitFile(step.commit.branch, step.commit.path, step.commit.content);
+      else if ('rewind' in step) primary.gh.rewindBranch(step.rewind);
       else if ('mergeBranch' in step) primary.gh.mergeBranch(step.mergeBranch.from, step.mergeBranch.into);
       else if ('busy' in step) busyMs = step.busy * 1000;
       else if ('crash' in step) {

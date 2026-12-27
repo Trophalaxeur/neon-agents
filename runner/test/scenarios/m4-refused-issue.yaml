@@ -1,5 +1,5 @@
 id: m4-refused-issue
-title: GitHub refuses to show the issue of one story; that story stops and says so, the other project goes on
+title: GitHub refuses to show the issue of one story; that story stops and says so, the other project goes on, and what was merged meanwhile counts
 covers: [P7c, P9]
 projects:
   - key: shelf
@@ -21,10 +21,24 @@ steps:
   - comment: { issue: 3, author: maintainer, body: /neon start, project: pantry }
   - tick: 30
   - settle: true
+  - check:
+      runs: { "1": { status: blocked } }
+      commented: { "1": ["GitHub refused to read issue (HTTP 403), several times in a row. Put it right on GitHub, then reply `/neon resume`."] }
+      heartbeat: up
+      mailed: ["lot-pilote@v1 needs your approval", "US1 is ready to merge", "alerts@v1 needs your approval", "US1 of lot-pilote is blocked"]
+  - show: 2
+  - merge: { pr: 5, squash: true }
+  - close: 2
+  - tick: 12
+  - check:
+      runs: { "1": { status: blocked } }
+      mailed: ["lot-pilote@v1 needs your approval", "US1 is ready to merge", "alerts@v1 needs your approval", "US1 of lot-pilote is blocked"]
+  - comment: { issue: 1, author: maintainer, body: /neon resume, project: shelf }
+  - settle: true
 expect:
   - project: shelf
-    runs: { "1": { status: blocked } }
-    commented: { "1": ["GitHub refused to read issue (HTTP 403), several times in a row."] }
-    heartbeat: up
+    runs: { "1": { status: pr_open } }
+    lots: { lot-pilote: { version: 1, merged: [US1] } }
+    journal: [.neon/journal/lot-pilote/v1-us1.md]
   - project: pantry
     runs: { "3": { status: waiting_approval } }

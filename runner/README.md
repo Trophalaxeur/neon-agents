@@ -92,8 +92,15 @@ All operator commands take `--config /etc/neon/config.json` and run as `neon-con
 | `neon admin usage [--day <YYYY-MM-DD>] [--mail]` | What the agents used that day (yesterday by default, in the time zone of `TZ`): tokens by request and by agent with what they would cost through the API, share of the Codex quota taken while Neon worked and the rest of the time, the last seven days. `--mail` sends it too. The prices are a dated table in `src/usage.ts`. |
 
 GitHub may refuse something about one request for good: an issue it no longer shows, a right that is missing. That request alone stops: it is
-blocked after five refusals in a row, with a comment and a mail (rule `github-refused`), and the others go on. An outage or a rate limit holds them all until
-it is over. The heartbeat goes `down` when no pass over GitHub has been complete for 15 minutes. Deleting an issue counts as closing it.
+blocked after five refusals in a row, with a comment and a mail (rule `github-refused`), and the others go on. `/neon resume` then goes on where
+it was, with the same pull request. A command that needs what GitHub refuses ends the same way, with a reply and a mail: comment it again. The
+later commands on the same issue wait for it meanwhile.
+
+What nobody can resume is never given up: the comment that ends a lot and starts its promotion, the issue for the rest of a request, the start of
+the next story, a POC issue. A mail says so once, unless the story is blocked and its mail said it already. Neon tries again at least every
+quarter of an hour, and goes on by itself.
+
+An outage or a rate limit holds everything until it is over. The heartbeat goes `down` when no pass over GitHub has been complete for 15 minutes. Deleting an issue counts as closing it.
 
 A failed state write freezes the controller: it writes `<statePath>.frozen`, pushes Kuma `down`, mails
 once, and starts nothing until `neon admin resume`. More than three runs blocked since the last resume
@@ -237,7 +244,8 @@ replies `/neon resume`, and a branch already in use is left alone for the next n
 **When it stops.** A blocked run says why on the steering issue and by mail. Red checks on `neon/integration` that a story
 could not repair, or more than three blocked runs, pause Neon. Closing the issue of a blocked story, or its steering
 issue, drops it: the run ends and no longer counts. With the steering issue still open, the lot is proposed again without
-that story; a closed steering issue holds its lot until it is reopened.
+that story, or ends with what is merged when nothing else is left, without an approval; a closed steering issue holds its lot until it is
+reopened. A story whose pull request was merged by hand before that is merged, not dropped.
 
 In simulation, `neon-sim: us2 <directive>` in the steering issue scripts the dev role of one story: `question`, `red`,
 `red-once`, `outside`, `leak`, `assume`, `wide`, `oversized`, `shared`, `blocked`; and the quality review: `untested`
@@ -283,10 +291,12 @@ not merged stays open: Neon does not touch it any more.
 **Tests nobody reads.** A change that rewrites or deletes lines of an existing test goes back to dev, unless the story or an answer
 about it names that file (rule `existing-tests`). The title of the story counts, and the answers given while the lot was prepared or to that story:
 what was allowed for another story allows nothing here. New tests and added lines are free, except those that stop or skip tests (`process.exit`,
-`.only`, `.skip`…) or replace the code an existing file tests (`vi.mock`…).
+`test.only`, `it.skip.each`…) or replace the code an existing file tests (`vi.mock`…). What a string holds and what the application calls `skip` or `todo` do not count.
 
 The same goes for what the checks run or read on their own (rule `check-settings`): the scripts behind them and the files these call, a
-`Makefile`, the configuration of a test runner, of a linter or of TypeScript. In a `package.json`, each entry counts by itself and is named as
+`Makefile`, the configuration of a test runner, of a linter or of TypeScript. The application a script builds or starts, in `src/`, `lib/` or
+`app/`, is not one of these files, unless a word of its path is about tests or checks, it is kept under `scripts/` or `tools/`, or its name
+starts with `run`. In a `package.json`, each entry counts by itself and is named as
 `package.json#scripts.test` or `package.json#devDependencies.mocha`: a story that adds a package says nothing about the scripts. A new script
 and a new package are free. These rules read the change, not what the tests do: a test emptied in another way is left to Bernard.
 
@@ -338,7 +348,8 @@ anything:
    added to the candidate by Neon; an agent cannot change it.
 
 A dev agent that forgets to ask is not a problem: the candidate is installed before its checks. A refused installation (a name that does not
-exist, a package with nothing to download) goes back to dev with the reason; it may ask five times before it hands a change in. The result comment names the
+exist, a package with nothing to download) goes back to dev with the reason; it may ask five times before it hands a change in. So does a change that puts
+another package behind a name (`"mocha": "npm:something-else"`, rule `package-names`); those the project already had stay. The result comment names the
 packages a story adds. The worker keeps the last twelve sets of packages; the test environment installs those of a version once, beside it.
 
 **Outside data.** `sources [{name, description}]` in `config.json` lists directories of the host that projects may read. A project names those it

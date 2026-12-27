@@ -55,6 +55,8 @@ export interface FlowContext {
   effect(run: Run, actionKey: string, type: string, payload?: Record<string, unknown>): void;
   /** `rule` names the cause, for the resume that follows; `details` are lines for the comment only: what the agents say, logs. */
   block(run: Run, reason: string, rule?: string, details?: string[]): void;
+  /** GitHub refuses what the run needs, several times in a row: `reason` says what. */
+  blockRefused(run: Run, reason: string, rule: 'github-refused' | 'effect'): void;
   /** A heads-up mail with a link to the issue, sent once per key. */
   mail(run: Run, key: string, subject: string, body: string): void;
   hypotheses(run: Run, attempt: Attempt, hypotheses: Hypothesis[]): void;
@@ -62,7 +64,7 @@ export interface FlowContext {
    * Runs what concerns one request only: a refusal of GitHub holds that request, not the others, and `giveUp` gets the
    * reason once it came back for several passes. An outage goes through.
    */
-  contained(key: string, operation: () => Promise<void>, giveUp: (reason: string) => void): Promise<void>;
+  contained(key: string, operation: () => Promise<void>, giveUp: (reason: string) => void | Promise<void>): Promise<void>;
   /** Handles a failure of the state itself (freeze and alert); false for any other error. */
   storageFailed(error: unknown): Promise<boolean>;
 }

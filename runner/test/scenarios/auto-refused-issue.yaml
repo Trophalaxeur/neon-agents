@@ -1,0 +1,31 @@
+id: auto-refused-issue
+title: In an autonomous project a story GitHub refuses is tried once more, on the same pull request, before the maintainer is asked
+covers: [P7c, P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - tick: 6
+  - check: { runs: { "1": { status: pr_open, prHeadVerified: true } } }
+  - refuse: 2
+  - tick: 5
+  - check:
+      runs: { "1": { status: blocked } }
+      mailed: []
+  - tick: 12
+  - check:
+      runs: { "1": { status: blocked } }
+      commented:
+        "1":
+          - "GitHub refused to read issue (HTTP 403), several times in a row.\n\n**Next**: nothing to do. Neon tries again by itself in about a minute, once."
+          - "GitHub refused to read issue (HTTP 403), several times in a row. Put it right on GitHub, then reply `/neon resume`."
+      mailed: ["US1 of lot-1 is blocked"]
+  - show: 2
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+expect:
+  lots: { lot-1: { status: done, merged: [US1] } }
+  pulls: { "3": merged }

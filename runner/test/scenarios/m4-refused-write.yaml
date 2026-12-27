@@ -1,0 +1,26 @@
+id: m4-refused-write
+title: GitHub refuses the issue a comment goes to; that request stops and says so by mail, the others go on, and it goes on where it was
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+steps:
+  - issue: { title: Add reading statistics, body: Shelf should show how much I read. }
+  - issue: { title: Add a wish list, body: Shelf should hold the books I want. }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - comment: { issue: 2, author: maintainer, body: /neon start }
+  - tick: 1
+  - refuse: 1
+  - tick: 3
+  - check: { runs: { "1": { status: proposing }, "2": { status: waiting_approval } }, heartbeat: up }
+  - tick: 40
+  - check:
+      runs: { "1": { status: blocked } }
+      mailed: ["lot-2@v1 needs your approval", "The preparation is blocked"]
+      heartbeat: up
+  - show: 1
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval } }
+  counters: { issueCreates: 6 }

@@ -1,0 +1,24 @@
+id: m4-refused-decision
+title: What a story says to the maintainer is posted once GitHub accepts it, except that it is paused when it is not any more
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 unconvinced" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - tick: 3
+  - refuse: 1
+  - tick: 60
+  - show: 1
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - tick: 16
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open } }
+  commented: { "1": ["answer D1 above"] }
+  # The proposal, D1 and the result.
+  counters: { commentPosts: 3 }

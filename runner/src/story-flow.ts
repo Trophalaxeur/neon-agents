@@ -16,7 +16,7 @@ import {
 import { amendLot, driftedStories, followUpDraft, type RemoteStories } from './lot.js';
 import type { App, PlayReport, Visit } from './look.js';
 import type { LookOutput, ProportionalityOutput, QaOutput, VisitOutput } from './outputs.js';
-import { directPackages, lockFile, manifestFile } from './packages.js';
+import { directPackages, lockFile, manifestFile, newAliases } from './packages.js';
 import { changedSettings, mayWrite, reviewRules, rewrittenTests, rightsFor, silencedTests, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import { hasFindings } from './research.js';
@@ -48,7 +48,7 @@ const outcomeSchema = 'story-outcome@1';
 const deploymentArtifact = 'deployment@1';
 const installSchema = 'install@1';
 /** Blocks about the pull request itself: once it is back in order the run goes on where it was. */
-const pullRules = ['pr-closed', 'pr-head', 'merge-refused', 'merge-proof', 'integration-missing'];
+const pullRules = ['pr-closed', 'pr-head', 'merge-refused', 'merge-proof', 'integration-missing', 'github-refused'];
 
 /** A turn that cannot succeed (a check that never runs): the thread ends blocked, with the reason. */
 class TurnBlocked extends Error {}
@@ -81,6 +81,7 @@ export class StoryFlow extends GraphFlow {
   }
 
   async dispatch(project: Project): Promise<void> {
+    await this.endEmptied(project);
     await this.start(project);
     this.driveRuns(project);
   }
@@ -343,9 +344,15 @@ export class StoryFlow extends GraphFlow {
   async promotions(project: Project): Promise<void> {
     for (const item of this.ctx.state.listInbox('deferred_promote')) {
       if (item.repoId !== project.id) continue;
-      await this.ctx.contained('promote ' + item.commentId, () => this.moveBase(project, item), (reason) => this.ctx.state.tx(() => this.judge(item, 'promote',
-        { gate: 'promotion', rule: 'github-refused', verdict: 'refused', reason }, (decided) => this.ctx.state.saveInbox(decided))));
+      await this.ctx.contained('promote ' + item.commentId, () => this.moveBase(project, item), (reason) => this.giveUp(item, 'promotion', reason));
     }
+  }
+
+  /** GitHub refuses what carrying out a command needs, several times in a row. */
+  giveUp(item: InboxItem, gate: 'approval' | 'promotion' | 'resume', refusal: string): void {
+    const what = item.lot ? ' ' + item.lot + '@v' + item.version : item.commit ? ' ' + item.commit : '';
+    const reason = refusal + ' Put it right on GitHub, then comment `/neon ' + item.command + what + '`.';
+    this.ctx.state.tx(() => this.judge(item, item.command!, { gate, rule: 'github-refused', verdict: 'refused', reason }, (decided) => this.ctx.state.putInbox(decided)));
   }
 
   private async moveBase(project: Project, item: InboxItem): Promise<void> {
@@ -550,8 +557,21 @@ export class StoryFlow extends GraphFlow {
       if (run.repoId !== project.id || !run.recovery || run.recovery.by === 'user' || justSent.has(run.runId)) continue;
       const commentId = state.getEffect(run.runId, run.recovery.key)?.remoteId;
       if (commentId === undefined) continue;
-      await this.resume(project, ownCommand(run, 'controller', commentId, this.ctx.now(), { command: 'resume' }), (item) => state.putInbox(item), false);
+      const command = ownCommand(run, 'controller', commentId, this.ctx.now(), { command: 'resume' });
+      await this.ctx.contained('recover ' + run.runId, () => this.resume(project, command, (item) => state.putInbox(item), false), (reason) => this.giveUp(command, 'resume', reason));
     }
+  }
+
+  /** The maintainer merged a story that was stopped, or waited for them: it goes on with the proof of the merge and its journal. */
+  takeMerge(run: Run): void {
+    this.ctx.state.tx(() => {
+      this.ctx.state.saveRun({ ...this.unblocked(run), stage: 'publish', status: 'pr_open' });
+      this.ctx.event('run.resumed', run, { data: { cause: 'merged', pr: run.prNumber } });
+    });
+  }
+
+  private unblocked(run: Run): Run {
+    return { ...run, recovery: undefined, feedback: undefined, blockedBy: undefined, blockedFrom: undefined, mergeRefusals: undefined, mergeVerdict: undefined, updatedAt: this.ctx.now() };
   }
 
   /** What the `user` role decided on a blocked story: less of it, or none. Called in the transaction that confirms its comment. */
@@ -593,7 +613,7 @@ export class StoryFlow extends GraphFlow {
     const cause = this.origin(item, 'resume', 'resumed');
     // The maintainer's own command opens a new round of recoveries.
     const recovered = item.by && run.recovery ? [...(run.recovered ?? []), run.recovery.by] : undefined;
-    const continued: Run = { ...run, recovery: undefined, recovered, feedback: undefined, blockedBy: undefined, blockedFrom: undefined, mergeRefusals: undefined, mergeVerdict: undefined, updatedAt: this.ctx.now() };
+    const continued: Run = { ...this.unblocked(run), recovered };
     if (settled) {
       state.tx(() => {
         this.judge(item, 'resume', allowed('pull-request', 'Pull request #' + run.prNumber + (pull.merged ? ' is merged.' : ' is open on the verified SHA.')), save);
@@ -655,9 +675,9 @@ export class StoryFlow extends GraphFlow {
     const version = state.latestLot(lot.repoId, lot.lot)!.version + 1;
     const amended = amendLot(lot, { version, runId: run.runId, createdAt: this.ctx.now() }, remote, merged);
     if ('refused' in amended) {
-      const last = isAutonomous(project) && lot.status === 'approved' ? this.lastMerged(lot) : undefined;
+      const last = this.lastMerged(lot);
       if (last && lot.stories.every((story) => merged.has(story.key) || remote.get(story.key)?.state !== 'open')) {
-        this.endLot(project, last, lot, last.journalSha!);
+        this.endDropped(project, lot, last);
         return;
       }
       // A proposed lot can still be fixed and approved; an approved one has nothing left that anyone approved.
@@ -674,14 +694,39 @@ export class StoryFlow extends GraphFlow {
     this.prepare.amend(run, lot, amended.lot);
   }
 
+  /** What was left of the lot is dropped, and so is the approval it may wait for: it ends with what is merged. Called in a transaction. */
+  private endDropped(project: Project, lot: Lot, last: Run): void {
+    const prepared = this.requireRun(lot.runId);
+    if (prepared.status !== 'closed') {
+      this.ctx.state.saveRun({ ...prepared, status: 'closed', updatedAt: this.ctx.now() });
+      this.ctx.event('run.finished', prepared, { data: { status: 'closed', reason: 'nothing-left' } });
+    }
+    this.endLot(project, last, lot, last.journalSha!);
+  }
+
+  /** Ends the lots proposed again after a merge whose last issues are closed since: nobody approves what is not there. */
+  private async endEmptied(project: Project): Promise<void> {
+    for (const lot of this.ctx.state.listLots(project.id, 'proposed')) {
+      const last = this.lastMerged(lot);
+      const active = this.ctx.state.findRun(project.id, lot.steeringIssue);
+      if (!last || lot.version !== this.ctx.state.latestLot(project.id, lot.lot)!.version || (active?.status !== 'closed' && active?.runId !== lot.runId)) continue;
+      await this.ctx.contained('end ' + lot.runId, async () => {
+        if ((await this.ctx.gh.issue(project, lot.steeringIssue)).state !== 'open') return;
+        const remote = await this.remoteStories(project, lot, new Set());
+        if ([...remote.values()].every(({ state }) => state !== 'open')) this.ctx.state.tx(() => this.endDropped(project, lot, last));
+      }, () => undefined);
+    }
+  }
+
   // One story: from the approved lot to a run.
 
   /** Opens the run of the next story of each approved lot with none active. */
   private async start(project: Project): Promise<void> {
     for (const lot of this.ctx.state.listLots(project.id, 'approved')) {
       const prepared = this.requireRun(lot.runId);
-      await this.ctx.contained('start ' + lot.runId, () => this.startNext(project, lot),
-        (reason) => this.ctx.mail(prepared, 'start-refused', 'The next story of ' + lotLabel(lot) + ' cannot start', reason + ' Neon keeps trying.'));
+      // One mail for each story that waits: the run before it tells them apart.
+      await this.ctx.contained('start ' + lot.runId, () => this.startNext(project, lot), (reason) => this.ctx.mail(prepared,
+        'start-refused-' + this.ctx.state.findRun(project.id, lot.steeringIssue)?.runId, 'The next story of ' + lotLabel(lot) + ' cannot start', reason + ' Neon keeps trying.'));
     }
   }
 
@@ -1017,9 +1062,15 @@ export class StoryFlow extends GraphFlow {
       return { kind: 'refused', reason: error.message };
     }
     const changes = this.ctx.work.stats(run.runId, run.baseSha!, sha);
+    const versions = (path: string): [string | undefined, string | undefined] => [this.ctx.work.read(run.runId, run.baseSha!, path), this.ctx.work.read(run.runId, sha, path)];
+    const aliases = newAliases(...versions(manifestFile));
+    if (aliases.length) {
+      const reason = 'A package goes by its own name, not under the one of another: ' + aliases.join(', ') + '.';
+      boundary({ rule: 'package-names', verdict: 'refused', reason });
+      return { kind: 'refused', reason };
+    }
     if (this.alone(run)) {
       const announced = this.announced(run);
-      const versions = (path: string): [string | undefined, string | undefined] => [this.ctx.work.read(run.runId, run.baseSha!, path), this.ctx.work.read(run.runId, sha, path)];
       const rewritten = rewrittenTests(changes, announced);
       const silenced = silencedTests(changes, announced, versions).filter((path) => !rewritten.includes(path));
       const settings = changedSettings(changes, announced, versions, checks);
@@ -1073,7 +1124,8 @@ export class StoryFlow extends GraphFlow {
         return;
       }
       if (outcome.kind === 'blocked') {
-        this.ctx.block({ ...run, ...(outcome.baseRed ? { baseRed: true } : {}) }, story.key + ' stopped. ' + plainText(outcome.reason, 500), 'story', [...this.voices(run), ...failedChecks(outcome.failed ?? [])]);
+        this.ctx.block({ ...run, ...(outcome.baseRed ? { baseRed: true } : {}) }, story.key + ' stopped. ' + plainText(outcome.reason, 500)
+          + (outcome.baseRed ? ' The checks already failed on `' + integrationBranch + '` before this story.' : ''), 'story', [...this.voices(run), ...failedChecks(outcome.failed ?? [])]);
         return;
       }
       const { sha, review, look } = outcome;
@@ -1132,7 +1184,7 @@ export class StoryFlow extends GraphFlow {
     for (const run of this.ctx.state.listRuns(['pr_open'])) {
       if (run.repoId !== project.id || run.profile !== storyProfile) continue;
       await this.ctx.contained('advance ' + run.runId, () => this.advanceRun(project, run, justSent.has(run.runId)),
-        (reason) => this.block(run, 'github-refused', reason + ' Put it right on GitHub, then reply `/neon resume`.'));
+        (reason) => this.ctx.state.tx(() => this.ctx.blockRefused(run, reason, 'github-refused')));
     }
   }
 
@@ -1240,7 +1292,7 @@ export class StoryFlow extends GraphFlow {
       proven = { ...run, stage: 'journal', mergeSha: pull.mergeSha, mergedBy: run.stage === 'merge' ? 'neon' : 'maintainer', updatedAt: this.ctx.now() };
       // Merged while the story was sent back, or while its newer version was in the works.
       if (run.rework) proven = { ...proven, mergedEarly: true };
-      if (publishedSha && pull.headSha === publishedSha && verifiedSha !== publishedSha) {
+      if (publishedSha && verifiedSha !== publishedSha && (!verifiedSha || pull.headSha === publishedSha)) {
         // Nothing is lost if the newer version only added the integration head.
         const mergedEarly = !verifiedSha || !await work.contains(project, run.runId, verifiedSha, publishedSha);
         proven = { ...proven, verifiedSha: publishedSha, ...(mergedEarly ? { mergedEarly } : {}) };

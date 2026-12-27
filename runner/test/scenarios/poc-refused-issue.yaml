@@ -1,0 +1,15 @@
+id: poc-refused-issue
+title: A verified change waits as long as GitHub refuses its issue, and is published once it can be read
+covers: [P7c]
+steps:
+  - issue: { title: Document the fictional account status, body: Set the status of the fictional account to Ready. }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - tick: 2
+  - refuse: 1
+  - tick: 60
+  - check: { mailed: ["#1 needs you"] }
+  - show: 1
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open } }
+  counters: { pushes: 1, pullCreates: 1 }

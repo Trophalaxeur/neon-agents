@@ -89,9 +89,13 @@ interface StoryBrief {
   install?: { installed?: unknown };
 }
 
+function packageManifest(dependencies: Record<string, string>): string {
+  return JSON.stringify({ private: true, dependencies }, null, 2) + '\n';
+}
+
 /** A change that needs a package: the code imports it, so its test only passes once it is installed. */
 function packagedTurn(done: ScriptedTurn & { files: Record<string, string> }, outcome: 'candidate' | 'install', ...names: string[]): ScriptedTurn {
-  const manifest = { ['package.json']: JSON.stringify({ private: true, dependencies: Object.fromEntries(names.map((name) => [name, '1.3.0'])) }, null, 2) + '\n' };
+  const manifest = { ['package.json']: packageManifest(Object.fromEntries(names.map((name) => [name, '1.3.0']))) };
   if (outcome === 'install') return { outcome, message: 'The statistics need ' + names.join(', ') + '.', files: manifest };
   const files = Object.entries(done.files).map(([path, text]) => [path, path.startsWith('src/') ? text.replace('\n', '\n' + names.map((name) => "import '" + name + "';\n").join('')) : text]);
   return { ...done, files: { ...Object.fromEntries(files) as Record<string, string>, ...manifest } };
@@ -176,6 +180,9 @@ function storyTurn(value: StoryBrief): ScriptedTurn {
     // The same, with a name that does not exist at first.
     case 'package-typo':
       return packagedTurn(done, value.install?.installed ? 'candidate' : 'install', value.install ? 'tally' : 'no-such-package');
+    // Puts another package behind the name of a known one, until somebody says no.
+    case 'package-alias':
+      return { ...done, files: { ...files, ['package.json']: packageManifest({ tally: feedback.some((item) => /its own name/.test(item)) ? '1.3.0' : 'npm:nothing@1.3.0' }) } };
     // Adds one more without a word.
     case 'package-silent':
       return packagedTurn(done, 'candidate', 'tally', 'counter');

@@ -1,0 +1,27 @@
+id: m4-last-stories-dropped
+title: Dropping the last stories one after the other ends the lot too, without an approval of what is not there any more
+covers: [P7c, P13]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us2 red" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - close: 3
+  - settle: true
+  - check: { runs: { "1": { status: waiting_approval } }, lots: { lot-pilote: { version: 2, status: proposed } } }
+  - close: 4
+  - settle: true
+  - check:
+      runs: { "1": { status: closed } }
+      lots: { lot-pilote: { version: 2, status: done, merged: [US1] } }
+  - comment: { issue: 1, author: maintainer, body: /neon promote lot-pilote@v2 }
+  - settle: true
+expect:
+  mainAt: neon/integration
+  counters: { promotions: 1 }

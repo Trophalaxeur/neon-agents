@@ -58,6 +58,21 @@ export function changedRuns(before: string | undefined, after: string | undefine
   ];
 }
 
+/** The package that stands behind each name, for `"mocha": "npm:something-else@1.0.0"`. */
+function aliasesOf(manifest: string | undefined): Record<string, string> {
+  const { dependencies, devDependencies, optionalDependencies } = manifestSchema.safeParse(decoded(manifest ?? '')).data ?? {};
+  return Object.fromEntries(Object.entries({ ...dependencies, ...devDependencies, ...optionalDependencies }).flatMap(([name, wanted]) => {
+    const target = /^npm:(@?[^@]+)/.exec(wanted)?.[1];
+    return target ? [[name, target]] : [];
+  }));
+}
+
+/** Names a change puts on another package than their own: a reader sees one package, and the project runs another one. */
+export function newAliases(before: string | undefined, after: string | undefined): string[] {
+  const had = aliasesOf(before);
+  return Object.entries(aliasesOf(after)).filter(([name, target]) => had[name] !== target).map(([name]) => name);
+}
+
 /** The scripts of a manifest, by name. */
 export function scriptsOf(manifest: string | undefined): Record<string, string> {
   return settingsSchema.safeParse(decoded(manifest ?? '')).data?.scripts ?? {};

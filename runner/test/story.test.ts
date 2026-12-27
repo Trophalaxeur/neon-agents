@@ -328,7 +328,11 @@ test('when dev gives up after a red check, the outcome holds the failed check an
   }
   const base = recorded([giveUp], { red: [briefFixture('run-red-base').baseSha] });
   assert.deepEqual(await runStory(buildStoryGraph(base.ports, saver, fast), 'red-base', { ...briefFixture('run-red-base'), baseline: true }),
-    { kind: 'blocked', reason: giveUp.reason, cycles: 1, baseRed: true });
+    { kind: 'blocked', reason: giveUp.reason, cycles: 1, baseRed: true, failed: [{ name: 'tests', log: 'expected 3, got 2' }] });
+  // The story had repaired the base before a review sent it back.
+  const repaired = recorded([{ kind: 'candidate', sha: sha1, review: true }, giveUp], { red: [briefFixture('run-repaired').baseSha], reviews: [simplify] });
+  assert.deepEqual(await runStory(buildStoryGraph(repaired.ports, saver, fast), 'repaired-base', { ...briefFixture('run-repaired'), baseline: true }),
+    { kind: 'blocked', reason: giveUp.reason, cycles: 2 });
 });
 
 test('a change outside its boundary goes back to dev without a check, within the correction budget', async (t) => {
