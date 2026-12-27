@@ -1,5 +1,7 @@
-# Claude PR review, on demand only: "@claude ..." in a PR comment
-# (e.g. "@claude review this PR"). No automatic review on this repo.
+# Claude on pull requests, on demand only.
+# - review: "@claude review", or any request with "review" or "revue" in it. Follows REVIEW.md, proves what it says, and cannot
+#   write to the branch. Covers what changed since its last review; add "full" or "complète" for the whole pull request.
+# - mention: every other "@claude ..." request, which may push to the branch. "@claude fix the review" goes there.
 # Auth: CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`), billed to the Pro plan.
 name: claude-review
 
@@ -9,11 +11,137 @@ on:
   pull_request_review_comment:
     types: [created]
 
+permissions: {}
+
+# Named, so that a failure inside a pipe counts.
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  review:
+    if: |
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      github.event.comment.user.login == github.repository_owner && contains(github.event.comment.body, '@claude') &&
+      (contains(github.event.comment.body, 'review') || contains(github.event.comment.body, 'revue')) &&
+      !startsWith(github.event.comment.body, '@claude fix') && !startsWith(github.event.comment.body, '@claude corrige')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: claude-review-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      PR: ${{ github.event.issue.number }}
+      REQUEST: ${{ github.event.comment.body }}
+    steps:
+      - id: pr
+        name: Read the pull request and its discussion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          # The reviewer runs the code of the branch: not the one of a stranger.
+          jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' "$RUNNER_TEMP/pr.json"
+          jq -r '"head=\(.head.sha)\ntarget=\(.base.sha)"' "$RUNNER_TEMP/pr.json" >> "$GITHUB_OUTPUT"
+          last=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews?per_page=100" --jq '.[]
+            | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- claude-review -->"))) | .commit_id' | tail -n 1)
+          echo "last=$last" >> "$GITHUB_OUTPUT"
+          for route in "issues/$PR/comments" "pulls/$PR/reviews" "pulls/$PR/comments"; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/$route?per_page=100" --jq '.[]
+              | select(.body != "" and (.user.login == env.GITHUB_REPOSITORY_OWNER or .user.type == "Bot"))
+              | "--- \(.user.login) \((.created_at // .submitted_at)[0:10]) \(.path // "")\n\(.body)"'
+          done | tail -c 60000 > "$RUNNER_TEMP/discussion.md"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.pr.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install the packages the tests need
+        working-directory: runner
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - id: range
+        name: Write down what to review
+        env:
+          HEAD: ${{ steps.pr.outputs.head }}
+          TARGET: ${{ steps.pr.outputs.target }}
+          LAST: ${{ steps.pr.outputs.last }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          base=$(git merge-base "$TARGET" "$HEAD")
+          from=$base
+          if [[ -n "$LAST" && "$LAST" != "$HEAD" ]] && git merge-base --is-ancestor "$LAST" "$HEAD" && ! grep -qiE '\bfull\b|compl[eè]te' <<< "$REQUEST"; then
+            from=$LAST
+          fi
+          printf 'base=%s\nfrom=%s\n' "$base" "$from" >> "$GITHUB_OUTPUT"
+          for file in .github/claude-review/prompt.md .github/claude-review/result.schema.json .github/claude-review/publish.jq REVIEW.md; do
+            # From the default branch; from the branch itself for the pull request that brings them.
+            git show "origin/$DEFAULT:$file" > "$RUNNER_TEMP/$(basename "$file")" || cp "$file" "$RUNNER_TEMP/"
+          done
+          {
+            cat "$RUNNER_TEMP/prompt.md" "$RUNNER_TEMP/REVIEW.md"
+            printf '\n# This review\n\nBASE=%s FROM=%s HEAD=%s\n\nAsked by the maintainer: %s\n' "$base" "$from" "$HEAD" "$REQUEST"
+            jq -r '"\n## The pull request\n\n\(.title)\n\n\(.body // "")"' "$RUNNER_TEMP/pr.json"
+            printf '\n## The discussion so far\n\n'
+            cat "$RUNNER_TEMP/discussion.md"
+          } > "$RUNNER_TEMP/input.md"
+
+      # Without the action of Anthropic, whose session holds a GitHub token: this one has none, and what it runs does not see
+      # the Claude login. No subagent: a review ended before they answered, and their findings were lost.
+      - name: Review
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+        run: |
+          # Hiding the login from the commands needs the sandbox of Claude Code: without these its shell does not start.
+          sudo apt-get install -y -qq bubblewrap socat > /dev/null
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund @anthropic-ai/claude-code-linux-x64@2.1.358
+          timeout 22m "$RUNNER_TEMP/cli/node_modules/@anthropic-ai/claude-code-linux-x64/claude" --print \
+            --restricted --strict-mcp-config --disable-slash-commands --no-session-persistence \
+            --tools Read,Grep,Glob,Bash,Write --allowedTools Read,Grep,Glob,Bash,Write \
+            --model opus --max-turns 80 --output-format json --json-schema "$(cat "$RUNNER_TEMP/result.schema.json")" \
+            < "$RUNNER_TEMP/input.md" > "$RUNNER_TEMP/response.json"
+          jq -r '"\(.num_turns) turns, \(.duration_ms / 1000 | floor) s, $\(.total_cost_usd) at API prices"' "$RUNNER_TEMP/response.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -e .structured_output "$RUNNER_TEMP/response.json" > "$RUNNER_TEMP/result.json"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ steps.pr.outputs.head }}
+          BASE: ${{ steps.range.outputs.base }}
+          FROM: ${{ steps.range.outputs.from }}
+        run: |
+          publish() {
+            jq --arg head "$HEAD" --arg base "$BASE" --arg from "$FROM" --argjson inline "$1" -f "$RUNNER_TEMP/publish.jq" "$RUNNER_TEMP/result.json" |
+              gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - --silent
+          }
+          # GitHub refuses the whole review when one line is not in the diff.
+          publish true || publish false
+
+      - name: Say that the review did not finish
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "La revue n'est pas allée au bout, rien n'a été publié. [Journal]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+
   mention:
     if: |
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude'))
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '@claude') &&
+       (startsWith(github.event.comment.body, '@claude fix') || startsWith(github.event.comment.body, '@claude corrige') ||
+        !(contains(github.event.comment.body, 'review') || contains(github.event.comment.body, 'revue'))))
     runs-on: ubuntu-latest
     concurrency:
       group: claude-mention-${{ github.event.pull_request.number || github.event.issue.number }}
@@ -35,5 +163,3 @@ jobs:
           claude_args: |
             --model opus
             --max-turns 40
-            --allowedTools "mcp__github_inline_comment__create_inline_comment"
-            --append-system-prompt "When reviewing a PR, post issue-specific feedback as inline comments on the relevant lines (with a suggestion block when the fix is short), and keep the tracking comment for the summary."
