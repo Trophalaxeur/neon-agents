@@ -2,153 +2,277 @@
 // for its own things (`query.skip(10)`, `{ todo: 'Buy milk' }`), so what counts is what each call of a test is given.
 
 /** What test runners call a test or a group, and longer names such as `dbTest`. */
-const testCall = String.raw`(?<![\w$])(?:(?:\w+_)?test|\w+Test|(?:\w+_)?describe|\w+Describe|it|\w+It|suite|specify|tap|QUnit)(?:\.\w+)*`;
+const testName = String.raw`(?<![\w$])(?:(?:\w+_)?test|\w+Test|(?:\w+_)?describe|\w+Describe|it|\w+It|suite|specify|tap|QUnit)(?![\w$])`;
 
 const silencer = new RegExp([
   String.raw`\b(?:process|sys)\.exit\s*\(`, String.raw`\bos\._exit\s*\(`,
   // Whatever follows: `it.skip.each(…)`, `const later = test.skip`.
-  testCall + String.raw`\.(?:only|skip(?:If|Unless)?|runIf|todo|fails|failing|fixme)\b`, String.raw`(?<![\w$.])(?:tc?|ctx|context|testContext|this)\.(?:skip|todo)\s*\(`, String.raw`(?<![\w$.])context\.only\s*[.(]`,
+  testName + String.raw`(?:\.\w+){0,5}\.(?:only|skip(?:If|Unless)?|runIf|todo|fails|failing|fixme)\b`, String.raw`(?<![\w$.])(?:tc?|ctx|context|testContext|this|self)\.(?:skip|todo)\s*\(`, String.raw`(?<![\w$.])context\.only\s*[.(]`,
   String.raw`(?<![\w$.])(?:x(?:it|test|describe|context)|f(?:test|describe|context))\s*[.(]`, String.raw`(?<![\w$.])fit\.each\b`,
   String.raw`\b(?:mark|pytest)\.(?:skip|xfail|importorskip)`, String.raw`\bself\.skipTest\b`, String.raw`@(?:\w+\.)*(?:skip(?:If|Unless)?|expectedFailure)\b`,
-  // Options kept for the tests of another file.
-  String.raw`[{,]\s*['"]?(?:only|skip|todo)['"]?\s*:\s*(?:true\b|!|process\.)`,
+  // Options kept for the tests of another file. A reason is a text; a page of results and an entry of a list are not told that way.
+  String.raw`[{,]\s*['"]?(?:only|skip|todo)['"]?\s*:\s*(?:true\b|!|process\.)`, String.raw`[{,]\s*['"]?skip['"]?\s*:[^,;(){}[\]'"\x60]{0,200}['"\x60]`,
 ].join('|'), 'g');
 
 const replacer = /\b(?:vi|jest)\.(?:mock|doMock|unstable_mockModule)\s*[<(]|\bmock\.module\s*\(/g;
 
-/** Comments, regular expressions, strings: whichever starts first holds the marks of the others. Every search here is bounded: an agent wrote the file. */
+/** A comment, a regular expression or the start of a string: whichever comes first holds the marks of the others. */
 const notCode = new RegExp([
-  /\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/, /(?<=(?:^|[(,=:[!&|?{;+]|=>|\breturn)\s{0,200})\/(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\n[]){1,500}\//,
-  /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/,
+  /\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/, /(?<=(?:^|[(,=:[!&|?{;+]|=>|\breturn)\s{0,200})\/(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\\n[]){1,500}\//, /['"`]/,
 ].map(({ source }) => source).join('|'), 'g');
+const insideOf: Record<string, RegExp> = { "'": /(?:\\.|[^'\\\n])*/y, '"': /(?:\\.|[^"\\\n])*/y, '`': /(?:\\[\s\S]|[^`\\])*/y };
 
-/** Other names of a test: `const dbTest = base.extend(…)`, `import { test as base }`. */
-const otherName = new RegExp(String.raw`\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:[\w$]+\.extend\b|` + testCall + String.raw`)|\btest\s+as\s+([\w$]+)`, 'g');
+/** Without comments and regular expressions, and without what strings hold, but for the words that skip a test: `{ 'skip': true }`. */
+function withoutTexts(text: string): string {
+  // Where a search for the end of a string failed, each quote before that place would fail too: an agent wrote the file, no search may start again and again.
+  const unclosed: Record<string, number> = {};
+  const kept: string[] = [];
+  let from = 0;
+  notCode.lastIndex = 0;
+  for (let found = notCode.exec(text); found; found = notCode.exec(text)) {
+    const [quote] = found;
+    const inside = insideOf[quote];
+    kept.push(text.slice(from, found.index));
+    from = notCode.lastIndex;
+    if (!inside) continue;
+    if (from > (unclosed[quote] ?? 0)) {
+      inside.lastIndex = from;
+      const [held] = inside.exec(text)!;
+      const end = from + held.length;
+      if (text[end] === quote) {
+        kept.push(quote + (/^(?:only|skip|todo|fails|@jest\/globals)$/.test(held) ? held : '') + quote);
+        notCode.lastIndex = from = end + 1;
+        continue;
+      }
+      unclosed[quote] = end;
+    }
+    kept.push(quote);
+  }
+  return kept.join('') + text.slice(from);
+}
 
-/** The code without its comments and what its strings hold, and with `test` for its other names: a program given to `node -e` stops itself, not the tests. */
+/** Another name kept (`const dbTest = base.extend(…)`), imported (`{ test as base }`) or taken out of a module (`const { it: spec } = …`). */
+const otherName = /\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]{0,200})?=\s*([\w$]+)((?:\.\w+)*)(?!\w)(\s*[(<])?|\b(?:test|it|describe|suite|specify)\s+as\s+([\w$]+)|\b(?:const|let|var)\s*\{([^}]{0,500})\}\s*=/g;
+
+/** The code alone, with `test` for its other names: a program given to `node -e` in a string stops itself, not the tests. */
 function codeOf(text: string): string {
-  const code = text.replace(notCode, (found) => /^\//.test(found) ? '' : /^.(?:only|skip|todo|fails|@jest\/globals).$/.test(found) ? found : found.slice(0, 1).repeat(2));
-  const names = [...code.matchAll(otherName)].map(([, kept, imported]) => escaped(kept ?? imported!));
-  return names.length ? code.replace(new RegExp('(?<![\\w$.])(?:' + names.join('|') + ')(?=\\s*[.(<`])', 'g'), 'test') : code;
+  const code = withoutTexts(text);
+  const isTest = new RegExp('^' + testName + '$');
+  const names = new Set<string>();
+  for (const [, kept, root, members, call, imported, taken] of code.matchAll(otherName)) {
+    if (imported) names.add(imported);
+    else if (taken) for (const [, name] of taken.matchAll(/(?<![\w$])(?:test|it|describe|suite|specify)\s*:\s*([\w$]+)/g)) names.add(name!);
+    else if ((names.has(root!) || isTest.test(root!)) && (!call || members!.endsWith('.extend'))) names.add(kept!);
+  }
+  return names.size ? code.replace(/(?<![\w$.])[\w$]+(?=\s*[.(<`])/g, (word) => names.has(word) ? 'test' : word) : code;
 }
 
-function escaped(name: string): string {
-  return name.replaceAll('$', '\\$');
+/** What `codeOf` returns, with where each of its brackets closes. */
+interface Code {
+  text: string;
+  closings: Map<number, number>;
 }
 
-/** The parts between the brackets that open at `start`, and where these close, in what `codeOf` returns. */
-function partsOf(code: string, start: number): { parts: string[]; end: number } {
-  const parts: string[] = [];
-  let [from, depth, at] = [start + 1, 0, start + 1];
-  for (; at < code.length; at++) {
-    if ('([{'.includes(code[at]!)) depth++;
-    else if (')]}'.includes(code[at]!) && depth-- === 0) break;
-    else if (code[at] === ',' && depth === 0) {
-      parts.push(code.slice(from, at).trim());
+/** Without a result for brackets nested deeper than anybody writes. */
+function readCode(text: string): Code | undefined {
+  const open: number[] = [];
+  const closings = new Map<number, number>();
+  for (let at = 0; at < text.length; at++) {
+    if ('([{'.includes(text[at]!)) open.push(at);
+    else if (')]}'.includes(text[at]!) && open.length) closings.set(open.pop()!, at);
+    if (open.length > 100) return undefined;
+  }
+  for (const start of open) closings.set(start, text.length);
+  return { text, closings };
+}
+
+/** Where a piece of the code starts and ends, without the spaces around it. */
+type Span = [start: number, end: number];
+
+/** The parts between the brackets that open there. */
+function partsOf({ text, closings }: Code, open: number): Span[] {
+  const spans: Span[] = [];
+  const close = closings.get(open)!;
+  const add = (start: number, end: number): void => {
+    while (start < end && /\s/.test(text[start]!)) start++;
+    while (start < end && /\s/.test(text[end - 1]!)) end--;
+    spans.push([start, end]);
+  };
+  let from = open + 1;
+  for (let at = from; at < close; at++) {
+    if (text[at] === ',') {
+      add(from, at);
       from = at + 1;
     }
+    at = closings.get(at) ?? at;
   }
-  return { parts: [...parts, code.slice(from, at).trim()], end: at + 1 };
+  add(from, close);
+  return spans;
 }
 
-/** The expression that starts there: it ends with its statement, or with its line when neither this one nor the next goes on with it. */
-function expressionAt(code: string, start: number): string {
-  let [depth, at] = [0, start];
-  for (; at < code.length; at++) {
-    if ('([{'.includes(code[at]!)) depth++;
-    else if (')]}'.includes(code[at]!)) {
-      if (depth-- === 0) break;
-    } else if (depth === 0 && (/[;,]/.test(code[at]!) || (code[at] === '\n' && !/[?:=&|>]\s*$/.test(code.slice(start, at)) && !/^\s*[?:.&|]/.test(code.slice(at, at + 200))))) break;
+/** Where an expression ends: with its statement, or with its line when neither this one nor the next goes on with it. */
+function expressionEnd({ text, closings }: Code, start: number): number {
+  const goesOn = /\s{0,200}[?:.&|+]/y;
+  let at = start;
+  for (let last = '='; at < text.length && at < start + 20_000; at++) {
+    if (/[;,)\]}]/.test(text[at]!)) break;
+    goesOn.lastIndex = at;
+    if (text[at] === '\n' && !'?:=&|>+'.includes(last) && !goesOn.test(text)) break;
+    at = closings.get(at) ?? at;
+    if (/\S/.test(text[at] ?? '')) last = text[at]!;
   }
-  return code.slice(start, at).trim();
+  return at;
+}
+
+/** After the types a function is given, `<Ctx>`, if there are any. */
+function afterTypes(text: string, start: number): number {
+  if (text[start] !== '<' || text[start + 1] === '/') return start;
+  for (let [at, depth] = [start, 0]; at < start + 300 && at < text.length && text[at] !== ';'; at++) {
+    if (text[at] === '<') depth++;
+    else if (text[at] === '>' && text[at - 1] !== '=' && --depth === 0) return at + 1;
+  }
+  return start;
+}
+
+/** The lists of arguments of a call, two in `test.each(rows)(title, run)`, and where it ends. */
+function listsAt(code: Code, start: number): { lists: Span[][]; end: number } {
+  const lists: Span[][] = [];
+  let end = start;
+  for (let at = start; ;) {
+    while (/\s/.test(code.text[at] ?? '')) at++;
+    at = afterTypes(code.text, at);
+    if (code.text.startsWith('``', at)) at += 2;
+    else if (code.text[at] === '(') {
+      lists.push(partsOf(code, at));
+      at = end = code.closings.get(at)! + 1;
+    } else return { lists, end };
+  }
+}
+
+/** The function written there, if there is one. */
+function functionAt(code: Code, start: number): { parameters: string[]; body: number } | undefined {
+  const head = /(?:async\b\s{0,200})?(?:(function)\b[\s*]{0,200}[\w$]*\s{0,200}|([\w$]+)\s{0,200}=>\s{0,200}|(?=[(<]))/y;
+  head.lastIndex = start;
+  const found = head.exec(code.text);
+  if (!found) return undefined;
+  if (found[2]) return { parameters: [found[2]], body: head.lastIndex };
+  const open = afterTypes(code.text, head.lastIndex);
+  if (code.text[open] !== '(') return undefined;
+  const tail = found[1] ? /[^{;]{0,300}(?=\{)/y : /\s{0,200}(?::[^=;]{1,300})?=>\s{0,200}/y;
+  tail.lastIndex = code.closings.get(open)! + 1;
+  return tail.test(code.text) ? { parameters: partsOf(code, open).map(([from, to]) => code.text.slice(from, to)), body: tail.lastIndex } : undefined;
 }
 
 /** Where what each variable or function holds starts, by name. */
-function declarationsIn(code: string): Map<string, number[]> {
+function declarationsIn(text: string): Map<string, number[]> {
   const starts = new Map<string, number[]>();
-  for (const { 0: { length }, 1: head, 2: kept, 3: named, index } of code.matchAll(/\b(?:const|let|var)\s+(?=(([\w$]+)[^=;]{0,300}?=(?![=>])\s*))|\b(?=function\s+([\w$]+)\s*\()/g)) {
+  for (const { 0: { length }, 1: head, 2: kept, 3: named, index } of text.matchAll(/\b(?:const|let|var)\s+(?=(([\w$]+)(?:[^=;]|=>){0,300}?=(?![=>])\s*))|\b(?=function\s+([\w$]+)\s*[(<])/g)) {
     const name = kept ?? named!;
-    starts.set(name, [...starts.get(name) ?? [], index + length + (head?.length ?? 0)]);
+    const known = starts.get(name);
+    if (known) known.push(index + length + (head?.length ?? 0));
+    else starts.set(name, [index + length + (head?.length ?? 0)]);
   }
   return starts;
 }
 
-const aFunction = /^(?:async\b\s*)?(?:function\b|[\w$]+\s*=>|\((?:[^()]|\([^()]*\))*\)\s*(?::[^=]+)?=>)/;
 const option = /^['"]?(?:only|skip|todo|fails)['"]?\s*(?:$|:(?!\s*(?:false|0|null|undefined)$))/;
-
-/** Whether an argument, wherever its object stands in it, is an option that skips a test or stops the others. What a function does is not one. */
-function hasOption(argument: string): boolean {
-  if (aFunction.test(argument)) return false;
-  for (let at = 0; at < argument.length; at++) {
-    if (!'([{'.includes(argument[at]!)) continue;
-    const { parts, end } = partsOf(argument, at);
-    // A list holds the rows of `test.each`.
-    if (argument[at] === '{' ? parts.some((part) => option.test(part) || (part.startsWith('...') && hasOption(part.slice(3)))) : argument[at] === '(' && parts.some(hasOption)) return true;
-    at = end - 1;
-  }
-  return false;
-}
-
-/** Whether a function skips its test through the context it is given, whatever its name. */
-function skipsItself(argument: string): boolean {
-  const context = /^(?:async\s+)?(?:function\b\s*[\w$]*\s*)?\(?\s*(?:([\w$]+)|\{[^}]{0,300}?\bskip\b)/.exec(argument);
-  if (context && context[1] === undefined) return /(?<![\w$.])skip\s*\(/.test(argument);
-  return context !== null && new RegExp('(?<![\\w$.])' + escaped(context[1]!) + '\\.(?:skip|todo)\\s*\\(').test(argument);
-}
-
-const callOf = new RegExp('(?:' + testCall + String.raw`|(?<![\w$])(?:before|after)(?:Each|All)?|(?<![\w$.])fit)(?=\s*[(<\x60])`, 'g');
+const callOf = new RegExp(testName + String.raw`(?:\.\w+)*|(?:(?<![\w$.])|(?<=\bt\.))(?:before|after)(?:Each|All)?(?![\w$])|(?<![\w$.])fit(?![\w$])`, 'g');
 /** `fit` stops the other tests, unless the file has its own: `import { fit } from '../src/fit.js'`. */
 const ownFit = /\b(?:import\b[^;()'"]{0,1000}?|(?:const|let|var|function|def)\s+(?:\{[^}]{0,1000}?)?)\bfit\b(?![^;\n]{0,1000}@jest\/globals)/;
 
-/** The calls of a test that skip it or stop the others by what they are given, in place or by its name. */
-function silencedCalls(code: string): number {
-  const silent = (argument: string, rows: boolean): boolean => hasOption(argument) || (!rows && skipsItself(argument));
-  const declared = declarationsIn(code);
+/** The calls of a test that skip it or stop the others by what they are given, in place or by its name; without end when following the names takes too long. */
+function silencedCalls(code: Code): number {
+  const { text, closings } = code;
+  const declared = declarationsIn(text);
   const known = new Map<string, boolean>();
-  const silentName = (name: string, rows: boolean): boolean => {
-    const key = name + ' ' + rows;
-    const verdict = known.get(key) ?? (declared.get(name) ?? []).some((start) => silent(expressionAt(code, start), rows));
-    known.set(key, verdict);
-    return verdict;
+  let depth = 0;
+  let left = 2_000_000;
+  /** Whether so many characters more may be read: the same ones count each time, for a name declared a thousand times over the rest of the file. */
+  const mayRead = (length: number): boolean => (left -= length + 100) > 0;
+
+  /** What a name holds, `called` for what its function returns. */
+  const silentName = (name: string, called: boolean, rows: boolean, deep = false): boolean => {
+    const key = [name, called, rows, deep].join(' ');
+    const verdict = known.get(key);
+    // Names that lead to one another further than anybody writes are not followed.
+    if (verdict !== undefined || depth > 50) return verdict ?? true;
+    known.set(key, false);
+    depth++;
+    const found = (declared.get(name) ?? []).some((start) => {
+      const run = functionAt(code, start);
+      const end = expressionEnd(code, start);
+      if (!mayRead(end - start)) return true;
+      if (!run) return silent([start, end], rows, deep);
+      if (!called) return !rows && skipsItself(run, end);
+      if (text[run.body] !== '{') return silent([run.body, end], rows);
+      return [...text.slice(run.body, end).matchAll(/\breturn\b\s*/g)].some(({ 0: { length }, index }) => {
+        const from = run.body + index + length;
+        return !mayRead(0) || silent([from, expressionEnd(code, from)], rows);
+      });
+    });
+    depth--;
+    known.set(key, found);
+    return found;
   };
-  return [...code.matchAll(callOf)].filter(({ 0: name, index }) => {
-    // `test.each(rows)(title, run)` holds two lists of arguments.
-    const lists: string[][] = [];
-    const opening = /(?:\s|``|<[^;()]{0,200}>){0,200}\(/y;
-    opening.lastIndex = index + name.length;
-    while (opening.test(code)) {
-      const { parts, end } = partsOf(code, opening.lastIndex - 1);
-      lists.push(parts);
-      opening.lastIndex = end;
+
+  /** Whether a function skips its test through the context it is given, whatever its name, or hands it to one that does. */
+  const skipsItself = ({ parameters, body }: { parameters: string[]; body: number }, end: number): boolean => parameters.some((parameter) => {
+    const name = parameter.startsWith('{') ? undefined : /^[\w$]+/.exec(parameter)?.[0].replaceAll('$', '\\$');
+    const taken = name ? null : /(?<![\w$])skip\b(?:\s*:\s*([\w$]+))?/.exec(parameter);
+    if (!name && !taken) return false;
+    if (!mayRead(end - body)) return true;
+    const inside = text.slice(body, end);
+    if (new RegExp('(?<![\\w$.])' + (name ? name + '\\.(?:skip|todo)' : (taken![1] ?? 'skip').replaceAll('$', '\\$')) + '\\s*\\(').test(inside)) return true;
+    return name !== undefined && [...inside.matchAll(new RegExp('(?<![\\w$.])([\\w$]+)\\s*\\((?=[^()]{0,200}(?<![\\w$.])' + name + '(?![\\w$]))', 'g'))].some(([, helper]) => silentName(helper!, false, false));
+  });
+
+  /** Whether what a test is given skips it or stops the others. A list holds the rows of a table, and what the functions of a test do is not an option. */
+  const silent = ([start, end]: Span, rows: boolean, deep = false): boolean => {
+    const run = functionAt(code, start);
+    if (run) return !rows && skipsItself(run, end);
+    const word = /(?<![\w$]|[^.]\.)[A-Za-z_$][\w$]*/y;
+    for (let at = start; at < end; at++) {
+      if (text[at] === '(' && partsOf(code, at).some((part) => silent(part, rows))) return true;
+      if (text[at] === '{' && partsOf(code, at).some(([from, to]) => {
+        const colon = text.indexOf(':', from);
+        return option.test(text.slice(from, Math.min(to, from + 200))) || (text.startsWith('...', from) && silent([from + 3, to], rows))
+          || (deep && colon > 0 && colon < to && silent([colon + 1, to], rows));
+      })) return true;
+      word.lastIndex = at;
+      const name = word.exec(text)?.[0];
+      if (name === undefined) at = closings.get(at) ?? at;
+      else {
+        at += name.length - 1;
+        if (declared.has(name) && silentName(name, text[at + 1] === '(', rows, /[.[]/.test(text[at + 1] ?? ''))) return true;
+      }
     }
-    if (name === 'fit') return lists.length > 0 && !ownFit.test(code);
+    return false;
+  };
+
+  const own = ownFit.test(text);
+  const calls = [...text.matchAll(callOf)].filter(({ 0: name, index }) => {
+    const { lists, end } = listsAt(code, index + name.length);
+    // `fit(points) {` is a method of the file, and `tap.same(…)` compares.
+    if (!lists.length || /^[ \t]{0,200}(?::[^={;\n]{0,200})?\{/.test(text.slice(end, end + 500)) || /^tap\.(?!test$)/.test(name)) return false;
+    if (name === 'fit') return !own;
     // `dbIt('sorts', …)` is a test; `addIt(book)` is not.
-    if (/\wIt(?:\.|$)/.test(name) && !/^['"`]/.test(lists.at(-1)?.[0] ?? '')) return false;
+    if (/\wIt(?:\.|$)/.test(name) && lists.at(-1)!.length < 2) return false;
     // What a function of `test.each` is given is a row, not the context of the test.
     const rows = name.endsWith('.each');
-    return lists.flat().some((argument) => {
-      const names = /^[\w$]+$/.test(argument) ? [argument] : aFunction.test(argument) ? [] : [...argument.matchAll(/\.\.\.([\w$]+)/g)].map((found) => found[1]!);
-      return silent(argument, rows) || names.some((kept) => silentName(kept, rows));
-    });
-  }).length;
-}
-
-/** Brackets nested deeper than anybody writes, which would take for ever to read. */
-function tooDeep(code: string): boolean {
-  let depth = 0;
-  for (const char of code) {
-    if ('([{'.includes(char)) depth++;
-    else if (')]}'.includes(char) && depth > 0) depth--;
-    if (depth > 100) return true;
-  }
-  return false;
+    return (rows && lists.length > 1 ? lists.slice(1) : lists).flat().some((argument) => silent(argument, rows));
+  });
+  // Whatever runs the tests, a title and a function are one: `Scenario.skip('sorts', () => {})`.
+  const others = [...text.matchAll(/\.(?:only|skip|todo|fails|failing|fixme)(?=\()/g)].filter(({ 0: { length }, index }) => {
+    const parts = partsOf(code, index + length);
+    return parts.length > 1 && (/['"`]/.test(text[parts[0]![0]]!) || functionAt(code, parts.at(-1)![0]) !== undefined);
+  });
+  return left > 0 ? calls.length + others.length : Infinity;
 }
 
 /** How many times a test file skips tests or stops the others; without end for one that cannot be read. */
 export function silencersIn(text: string): number {
-  const code = codeOf(text);
-  if (tooDeep(code)) return Infinity;
-  return (code.match(silencer)?.length ?? 0) + silencedCalls(code);
+  const code = readCode(codeOf(text));
+  return code ? (code.text.match(silencer)?.length ?? 0) + silencedCalls(code) : Infinity;
 }
 
 /** How many times a test file puts something else in the place of the code it tests. */

@@ -141,11 +141,14 @@ const settingsFile = new RegExp('(?:^|/)(?:' + [
 
 /** The application itself, which a script may build or start: every story changes it. What runs the tests is not part of it, wherever it is kept. */
 function isApplication(path: string): boolean {
-  const wordsOf = (name: string) => name.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/);
   const folders = path.split('/');
-  const home = folders.findIndex((name, index) => index < folders.length - 1 && /^(?:src|lib|app)$/i.test(name));
+  const file = folders.pop()!;
+  const home = folders.findIndex((name) => /^(?:src|lib|app)$/i.test(name));
+  const wordsOf = (name: string) => name.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/);
+  // `packages/latest` and `apps/checkout` hold an application; a file is named more freely: `runtests.js`, `test1.js`, `checkall.sh`.
   return home >= 0 && !folders.slice(0, home).some((name) => /^(?:scripts?|tools?)$/i.test(name))
-    && !wordsOf(path).some((word) => /^(?:tests?|testing|specs?|checks?|lint|linters?|verify|e2e)$/i.test(word)) && !/^run(?:ner|all)?$/i.test(wordsOf(folders.at(-1)!)[0]!);
+    && !folders.flatMap(wordsOf).some((word) => /^(?:tests?(?:\d+|ing|suites?|runners?)?|specs?|checks?|lint|linters?|verify|e2e)$/i.test(word))
+    && !wordsOf(file).some((word) => /^(?:tests?|check(?!out)|lint|specs?$|verify$|e2e$)|tests?\d*$/i.test(word)) && !/^run(?:ner|all)?$/i.test(wordsOf(file)[0]!);
 }
 
 /** The commands a check runs, through the scripts of the manifest it names, whatever calls them: `npm run --silent unit`, `node --run unit`, `run-s unit`. */
