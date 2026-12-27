@@ -1,0 +1,33 @@
+id: m4-refused-command
+title: GitHub refuses the issue of one command; the other requests start, even after a restart, and the command can be given again
+covers: [P7c, P9]
+projects:
+  - key: shelf
+    seed: shelf
+  - key: loft
+    seed: shelf
+steps:
+  - issue: { title: Add reading statistics, body: Shelf should show how much I read. }
+  - issue: { title: Add a wish list, body: Shelf should hold the books I want. }
+  - issue: { title: Add reading statistics, body: Loft should show how much I read., project: loft }
+  - refuse: 1
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - comment: { issue: 2, author: maintainer, body: /neon start }
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - tick: 1
+  - restart: true
+  - comment: { issue: 1, author: maintainer, body: /neon start, project: loft }
+  - tick: 3
+  - check: { noRun: [1], runs: { "2": { status: waiting_approval } }, heartbeat: up }
+  - check: { project: loft, runs: { "1": { status: waiting_approval } } }
+  - tick: 10
+  - check:
+      noRun: [1]
+      gates: [{ issue: 1, rule: github-refused, verdict: refused }]
+      mailed: ["lot-2@v1 needs your approval", "#1 needs you", "lot-1@v1 needs your approval"]
+  - show: 1
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval }, "2": { status: waiting_approval } }
+  heartbeat: up

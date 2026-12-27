@@ -1,0 +1,35 @@
+id: auto-refused-request
+title: GitHub refuses the issue of a story Neon tries again, then of a lot it approves; both are handed over, and another request goes on
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later\nneon-sim: us1 red" }
+  - issue: { title: Add a wish list, body: "Shelf should hold the books I want.\n\nneon-sim: later" }
+  - issue: { title: Lend a book, body: "Shelf should know who has my books.\n\nneon-sim: later" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - tick: 5
+  - check:
+      runs: { "1": { status: blocked } }
+      commented: { "1": ["Neon tries again by itself in about a minute, once."] }
+  - refuse: 1
+  - comment: { issue: 2, author: maintainer, body: /neon start }
+  - tick: 3
+  - check: { runs: { "2": { status: waiting_approval } }, lots: { lot-2: { status: proposed } } }
+  - refuse: 2
+  - comment: { issue: 3, author: maintainer, body: /neon start }
+  - tick: 12
+  - check:
+      runs: { "1": { status: blocked }, "2": { status: waiting_approval } }
+      lots: { lot-3: { merged: [US1] } }
+      gates: [{ issue: 1, rule: github-refused, verdict: refused }, { issue: 2, rule: github-refused, verdict: refused }]
+      mailed: ["#1 needs you", "#2 needs you"]
+      heartbeat: up
+  # Their comments were refused as well; the mails say what to do.
+  - show: 2
+  - comment: { issue: 2, author: maintainer, body: /neon execute lot-2@v1 }
+  - tick: 12
+expect:
+  lots: { lot-2: { merged: [US1] } }

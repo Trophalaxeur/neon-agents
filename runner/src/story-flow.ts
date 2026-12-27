@@ -48,7 +48,7 @@ const outcomeSchema = 'story-outcome@1';
 const deploymentArtifact = 'deployment@1';
 const installSchema = 'install@1';
 /** Blocks about the pull request itself: once it is back in order the run goes on where it was. */
-const pullRules = ['pr-closed', 'pr-head', 'merge-refused', 'merge-proof', 'integration-missing'];
+const pullRules = ['pr-closed', 'pr-head', 'merge-refused', 'merge-proof', 'integration-missing', 'github-refused'];
 
 /** A turn that cannot succeed (a check that never runs): the thread ends blocked, with the reason. */
 class TurnBlocked extends Error {}
@@ -343,9 +343,15 @@ export class StoryFlow extends GraphFlow {
   async promotions(project: Project): Promise<void> {
     for (const item of this.ctx.state.listInbox('deferred_promote')) {
       if (item.repoId !== project.id) continue;
-      await this.ctx.contained('promote ' + item.commentId, () => this.moveBase(project, item), (reason) => this.ctx.state.tx(() => this.judge(item, 'promote',
-        { gate: 'promotion', rule: 'github-refused', verdict: 'refused', reason }, (decided) => this.ctx.state.saveInbox(decided))));
+      await this.ctx.contained('promote ' + item.commentId, () => this.moveBase(project, item), (reason) => this.giveUp(item, 'promotion', reason));
     }
+  }
+
+  /** GitHub refuses what carrying out a command needs, several times in a row. */
+  giveUp(item: InboxItem, gate: 'approval' | 'promotion' | 'resume', refusal: string): void {
+    const what = item.lot ? ' ' + item.lot + '@v' + item.version : item.commit ? ' ' + item.commit : '';
+    const reason = refusal + ' Put it right on GitHub, then comment `/neon ' + item.command + what + '`.';
+    this.ctx.state.tx(() => this.judge(item, item.command!, { gate, rule: 'github-refused', verdict: 'refused', reason }, (decided) => this.ctx.state.putInbox(decided)));
   }
 
   private async moveBase(project: Project, item: InboxItem): Promise<void> {
@@ -550,8 +556,21 @@ export class StoryFlow extends GraphFlow {
       if (run.repoId !== project.id || !run.recovery || run.recovery.by === 'user' || justSent.has(run.runId)) continue;
       const commentId = state.getEffect(run.runId, run.recovery.key)?.remoteId;
       if (commentId === undefined) continue;
-      await this.resume(project, ownCommand(run, 'controller', commentId, this.ctx.now(), { command: 'resume' }), (item) => state.putInbox(item), false);
+      const command = ownCommand(run, 'controller', commentId, this.ctx.now(), { command: 'resume' });
+      await this.ctx.contained('recover ' + run.runId, () => this.resume(project, command, (item) => state.putInbox(item), false), (reason) => this.giveUp(command, 'resume', reason));
     }
+  }
+
+  /** The maintainer merged a story that was stopped, or waited for them: it goes on with the proof of the merge and its journal. */
+  takeMerge(run: Run): void {
+    this.ctx.state.tx(() => {
+      this.ctx.state.saveRun({ ...this.unblocked(run), stage: 'publish', status: 'pr_open' });
+      this.ctx.event('run.resumed', run, { data: { cause: 'merged', pr: run.prNumber } });
+    });
+  }
+
+  private unblocked(run: Run): Run {
+    return { ...run, recovery: undefined, feedback: undefined, blockedBy: undefined, blockedFrom: undefined, mergeRefusals: undefined, mergeVerdict: undefined, updatedAt: this.ctx.now() };
   }
 
   /** What the `user` role decided on a blocked story: less of it, or none. Called in the transaction that confirms its comment. */
@@ -593,7 +612,7 @@ export class StoryFlow extends GraphFlow {
     const cause = this.origin(item, 'resume', 'resumed');
     // The maintainer's own command opens a new round of recoveries.
     const recovered = item.by && run.recovery ? [...(run.recovered ?? []), run.recovery.by] : undefined;
-    const continued: Run = { ...run, recovery: undefined, recovered, feedback: undefined, blockedBy: undefined, blockedFrom: undefined, mergeRefusals: undefined, mergeVerdict: undefined, updatedAt: this.ctx.now() };
+    const continued: Run = { ...this.unblocked(run), recovered };
     if (settled) {
       state.tx(() => {
         this.judge(item, 'resume', allowed('pull-request', 'Pull request #' + run.prNumber + (pull.merged ? ' is merged.' : ' is open on the verified SHA.')), save);
@@ -655,7 +674,7 @@ export class StoryFlow extends GraphFlow {
     const version = state.latestLot(lot.repoId, lot.lot)!.version + 1;
     const amended = amendLot(lot, { version, runId: run.runId, createdAt: this.ctx.now() }, remote, merged);
     if ('refused' in amended) {
-      const last = isAutonomous(project) && lot.status === 'approved' ? this.lastMerged(lot) : undefined;
+      const last = lot.status === 'approved' ? this.lastMerged(lot) : undefined;
       if (last && lot.stories.every((story) => merged.has(story.key) || remote.get(story.key)?.state !== 'open')) {
         this.endLot(project, last, lot, last.journalSha!);
         return;
@@ -676,12 +695,21 @@ export class StoryFlow extends GraphFlow {
 
   // One story: from the approved lot to a run.
 
+  /** Preparation runs of the lots whose next story GitHub refuses, once the maintainer was told. */
+  private readonly toldRefused = new Set<string>();
+
   /** Opens the run of the next story of each approved lot with none active. */
   private async start(project: Project): Promise<void> {
     for (const lot of this.ctx.state.listLots(project.id, 'approved')) {
       const prepared = this.requireRun(lot.runId);
-      await this.ctx.contained('start ' + lot.runId, () => this.startNext(project, lot),
-        (reason) => this.ctx.mail(prepared, 'start-refused', 'The next story of ' + lotLabel(lot) + ' cannot start', reason + ' Neon keeps trying.'));
+      await this.ctx.contained('start ' + lot.runId, async () => {
+        await this.startNext(project, lot);
+        this.toldRefused.delete(lot.runId);
+      }, (reason) => {
+        if (this.toldRefused.has(lot.runId)) return;
+        this.toldRefused.add(lot.runId);
+        this.ctx.mail(prepared, 'start-refused-' + this.ctx.now(), 'The next story of ' + lotLabel(lot) + ' cannot start', reason + ' Neon keeps trying.');
+      });
     }
   }
 
@@ -1139,7 +1167,7 @@ export class StoryFlow extends GraphFlow {
     for (const run of this.ctx.state.listRuns(['pr_open'])) {
       if (run.repoId !== project.id || run.profile !== storyProfile) continue;
       await this.ctx.contained('advance ' + run.runId, () => this.advanceRun(project, run, justSent.has(run.runId)),
-        (reason) => this.block(run, 'github-refused', reason + ' Put it right on GitHub, then reply `/neon resume`.'));
+        (reason) => this.ctx.state.tx(() => this.ctx.blockRefused(run, reason, 'github-refused')));
     }
   }
 
@@ -1247,7 +1275,7 @@ export class StoryFlow extends GraphFlow {
       proven = { ...run, stage: 'journal', mergeSha: pull.mergeSha, mergedBy: run.stage === 'merge' ? 'neon' : 'maintainer', updatedAt: this.ctx.now() };
       // Merged while the story was sent back, or while its newer version was in the works.
       if (run.rework) proven = { ...proven, mergedEarly: true };
-      if (publishedSha && pull.headSha === publishedSha && verifiedSha !== publishedSha) {
+      if (publishedSha && verifiedSha !== publishedSha && (!verifiedSha || pull.headSha === publishedSha)) {
         // Nothing is lost if the newer version only added the integration head.
         const mergedEarly = !verifiedSha || !await work.contains(project, run.runId, verifiedSha, publishedSha);
         proven = { ...proven, verifiedSha: publishedSha, ...(mergedEarly ? { mergedEarly } : {}) };

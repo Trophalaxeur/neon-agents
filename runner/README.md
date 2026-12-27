@@ -90,7 +90,9 @@ All operator commands take `--config /etc/neon/config.json` and run as `neon-con
 | `neon admin usage [--day <YYYY-MM-DD>] [--mail]` | What the agents used that day (yesterday by default, in the time zone of `TZ`): tokens by request and by agent with what they would cost through the API, share of the Codex quota taken while Neon worked and the rest of the time, the last seven days. `--mail` sends it too. The prices are a dated table in `src/usage.ts`. |
 
 GitHub may refuse something about one request for good: an issue it no longer shows, a right that is missing. That request alone stops: it is
-blocked after five refusals in a row, with a comment and a mail (rule `github-refused`), and the others go on. An outage or a rate limit holds them all until
+blocked after five refusals in a row, with a comment and a mail (rule `github-refused`), and the others go on. `/neon resume` then goes on where it was, with the
+same pull request. A command that needs what GitHub refuses ends the same way, with a reply and a mail: comment it again. The later commands on the same
+issue wait for it meanwhile. A story that cannot start is told once by mail, and starts when it can. An outage or a rate limit holds everything until
 it is over. The heartbeat goes `down` when no pass over GitHub has been complete for 15 minutes. Deleting an issue counts as closing it.
 
 A failed state write freezes the controller: it writes `<statePath>.frozen`, pushes Kuma `down`, mails
@@ -235,7 +237,8 @@ replies `/neon resume`, and a branch already in use is left alone for the next n
 **When it stops.** A blocked run says why on the steering issue and by mail. Red checks on `neon/integration` that a story
 could not repair, or more than three blocked runs, pause Neon. Closing the issue of a blocked story, or its steering
 issue, drops it: the run ends and no longer counts. With the steering issue still open, the lot is proposed again without
-that story; a closed steering issue holds its lot until it is reopened.
+that story, or ends with what is merged when nothing else is left; a closed steering issue holds its lot until it is reopened. A story whose
+pull request was merged by hand before that is merged, not dropped.
 
 In simulation, `neon-sim: us2 <directive>` in the steering issue scripts the dev role of one story: `question`, `red`,
 `red-once`, `outside`, `leak`, `assume`, `wide`, `oversized`, `shared`, `blocked`; and the quality review: `untested`

@@ -482,6 +482,10 @@ export class SimulatedGithub implements GitHubPort {
     this.mutate((document) => { document.refused = [...document.refused ?? [], number]; });
   }
 
+  showIssue(number: number): void {
+    this.mutate((document) => { document.refused = document.refused?.filter((item) => item !== number); });
+  }
+
   /** Reopens an issue, or a pull request closed without a merge. */
   reopenIssue(number: number): void {
     this.mutate((document) => {
@@ -509,13 +513,18 @@ export class SimulatedGithub implements GitHubPort {
     });
   }
 
+  /** Somebody takes the last commit off a branch. */
+  rewindBranch(branch: string): string {
+    return this.withClone(branch, (work) => { git(work, ['reset', '--quiet', '--hard', 'HEAD~1']); });
+  }
+
   private withClone(branch: string, change: (work: string) => void): string {
     const temp = mkdtempSync(join(tmpdir(), 'neon-sim-clone-'));
     try {
       const work = join(temp, 'clone');
       git(temp, ['clone', '--quiet', '--branch', checkBranch(branch), 'file://' + this.remote, work]);
       change(work);
-      git(work, ['push', '--quiet', 'origin', 'HEAD:refs/heads/' + branch]);
+      git(work, ['push', '--quiet', '--force', 'origin', 'HEAD:refs/heads/' + branch]);
       return git(work, ['rev-parse', 'HEAD']).trim();
     } finally {
       rmSync(temp, { recursive: true, force: true });

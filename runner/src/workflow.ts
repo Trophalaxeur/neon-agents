@@ -73,6 +73,25 @@ function timing(comment: Comment): number {
   return Date.parse(comment.createdAt);
 }
 
+function inboxItem(project: Project, comment: Comment): InboxItem {
+  return { repoId: project.id, commentId: comment.id, issueNumber: comment.issueNumber, authorId: comment.authorId, createdAt: timing(comment), decision: 'ignored' };
+}
+
+function commentOrigin(project: Project, comment: Comment, command: InboxItem['command']): Partial<EventInput> {
+  return {
+    repoId: project.id, issueNumber: comment.issueNumber, actor: 'github:' + comment.authorId,
+    sourceKey: 'comment:' + project.id + ':' + comment.id + ':gate', data: { commentId: comment.id, command },
+  };
+}
+
+function issueUrl(project: Project, issueNumber: number): string {
+  return 'https://github.com/' + project.owner + '/' + project.name + '/issues/' + issueNumber;
+}
+
+function refusalText(error: { operation: string; status: number }): string {
+  return 'GitHub refused to ' + error.operation + ' (HTTP ' + error.status + '), several times in a row.';
+}
+
 function marker(run: Run, actionKey: string): string {
   return '<!-- neon:' + run.runId + ':' + actionKey + ' -->';
 }
@@ -201,6 +220,7 @@ export class Controller {
       gate: (decision, run, fields) => this.gate(decision, run, fields),
       effect: (run, actionKey, type, payload) => this.effect(run, actionKey, type, payload),
       block: (run, reason, rule, details) => this.block(run, reason, rule, details),
+      blockRefused: (run, reason, rule) => this.blockRefused(run, reason, rule),
       mail: (run, key, subject, body) => this.mailEffect(run, key, subject, body),
       hypotheses: (run, attempt, hypotheses) => this.recordHypotheses(run, attempt, hypotheses),
       contained: (key, operation, giveUp) => this.contained(key, operation, giveUp),
@@ -351,6 +371,8 @@ export class Controller {
         const pull = run.prNumber === undefined ? undefined : await this.gh.pull(project, run.prNumber);
         // Merged or closed meanwhile: what follows a pull request has its own rules.
         if (run.status === 'pr_open' && pull?.state !== 'open') return;
+        // A merge that is not on the integration branch is dropped like the rest; one GitHub refused to show waits for the resume its comment asks for.
+        if (run.story && pull?.merged && run.blockedBy !== 'merge-proof') return run.blockedBy === 'github-refused' ? undefined : this.story.takeMerge(run);
         this.state.tx(() => {
           this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
           this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed', ...(pull?.state === 'open' ? { openPull: pull.number } : {}) } });
@@ -390,7 +412,7 @@ export class Controller {
     if (decision.verdict === 'refused') this.log('gate_refused', { gate: decision.gate, rule: decision.rule, runId: run?.runId });
   }
 
-  private async contained(key: string, operation: () => Promise<void>, giveUp: (reason: string) => void): Promise<void> {
+  private async contained(key: string, operation: () => Promise<void>, giveUp: (reason: string) => void | Promise<void>): Promise<void> {
     try {
       await operation();
       this.refusals.delete(key);
@@ -401,7 +423,7 @@ export class Controller {
       this.refusals.set(key, times);
       if (times < refusalsBeforeGivingUp) return;
       this.refusals.delete(key);
-      giveUp('GitHub refused to ' + error.operation + ' (HTTP ' + error.status + '), several times in a row.');
+      await giveUp(refusalText(error));
     }
   }
 
@@ -455,7 +477,7 @@ export class Controller {
   }
 
   private async read(project: Project, from: number): Promise<void> {
-    const since = new Date(from).toISOString();
+    const since = new Date(Math.min(from, this.unread.get(project.id) ?? from)).toISOString();
     await this.ingest(project, await this.gh.listComments(project, since));
     if (this.desk.is(project)) await this.desk.open(project, await this.gh.listOpenedIssues(project, since));
   }
@@ -513,94 +535,110 @@ export class Controller {
     }
   }
 
-  private async ingest(project: Project, comments: Comment[]): Promise<void> {
-    const cursor = this.state.getCursor(project.id)!;
-    const sorted = comments.filter((item) => followsIssue(project, item.issueNumber))
-      .sort((a, b) => timing(a) - timing(b) || a.id - b.id);
+  /** Since when to read the comments of a project again: GitHub refused what a command of that time needs. */
+  private readonly unread = new Map<number, number>();
 
+  private async ingest(project: Project, comments: Comment[]): Promise<void> {
+    const sorted = comments.filter((item) => followsIssue(project, item.issueNumber) && Number.isFinite(timing(item)))
+      .sort((a, b) => timing(a) - timing(b) || a.id - b.id);
+    const held: Comment[] = [];
     for (const comment of sorted) {
-      if (this.state.getInbox(project.id, comment.id)) continue;
-      const createdAt = timing(comment);
-      if (!Number.isFinite(createdAt)) continue;
-      const item: InboxItem = {
-        repoId: project.id, commentId: comment.id, issueNumber: comment.issueNumber,
-        authorId: comment.authorId, createdAt, decision: 'ignored',
-      };
-      const command = parseCommand(comment.body);
-      // A bot's text that quotes a command (Neon's own previews and questions do) is not an attempt at one.
-      if (!command && (comment.authorType !== 'User' || !mentionsCommand(comment.body))) {
-        this.state.addInbox(item);
-        continue;
-      }
-      const origin: Partial<EventInput> = {
-        repoId: project.id, issueNumber: comment.issueNumber, actor: 'github:' + comment.authorId,
-        sourceKey: 'comment:' + project.id + ':' + comment.id + ':gate', data: { commentId: comment.id, command: command?.command },
-      };
-      const allowed = commandGate(project, cursor.activatedAt, comment, command !== undefined);
-      if (!command || allowed.verdict !== 'allowed') {
-        this.state.tx(() => {
-          this.state.addInbox({ ...item, ...(explainsRefusal(project, comment, allowed) ? { receipt: { reply: allowed.reason + (allowed.rule === 'command-syntax' ? '\n' + usage : '') } } : {}) });
-          this.gate(allowed, undefined, origin);
-        });
-        continue;
-      }
-      Object.assign(item, command, { receipt: {} });
-      const save = (decided: InboxItem) => { this.state.addInbox(decided); };
-      if (command.command === 'answer' && command.questionId.startsWith('Q')) {
-        this.state.tx(() => {
-          this.applyAnswer(item);
-          this.state.addInbox(item);
-        });
-        continue;
-      }
-      if (this.desk.is(project)) {
-        await this.desk.command(project, item, save, this.state.getControl().reason === liftedBy(comment.id));
-        continue;
-      }
-      if (command.command !== 'start') {
-        if (command.command === 'answer') this.story.decide(project, item, save);
-        else if (command.command === 'calibration') this.story.calibrate(project, item, save);
-        else if (command.command === 'promote') this.story.promote(project, item, save);
-        else if (command.command === 'change') await this.story.change(project, item, save);
-        else if (command.command === 'execute') await this.story.approve(project, item, save);
-        else await this.story.resume(project, item, save, this.state.getControl().reason === liftedBy(comment.id));
-        continue;
-      }
-      const steering = this.prepare.steering(project, comment.issueNumber);
-      const latest = this.state.findRun(project.id, comment.issueNumber);
-      const existing = steering && latest?.status === 'closed' ? undefined : latest;
-      const issue = existing ? undefined : await this.gh.issue(project, comment.issueNumber);
-      const admission = steering
-        ? lotStartGate(comment.issueNumber, existing, this.state.lotsHoldingIssues(project.id), issue)
-        : issueGate(comment.issueNumber, existing, issue);
-      if (!issue || admission.verdict !== 'allowed') {
-        this.state.tx(() => {
-          this.state.addInbox({ ...item, receipt: { reply: admission.reason } });
-          this.gate(admission, existing?.status === 'closed' ? undefined : existing, origin);
-        });
-        continue;
-      }
-      const base = steering ? undefined : await this.gh.branchSha(project, project.baseRef);
-      if (!steering && !base) throw new GitHubTransportError('read configured base');
-      const run: Run = steering ? this.prepare.newRun(project, issue, await lotBase(this.gh, project)) : {
-        runId: randomUUID(), repoId: project.id, issueNumber: comment.issueNumber,
-        profile: 'poc-docs', stage: 'dev', status: 'queued', baseRef: project.baseRef,
-        baseSha: sha.parse(base), specificationsRef: project.policySha, promptVersion: 'poc-docs-1',
-        branch: 'neon/issue-' + comment.issueNumber,
-        brief: { title: issue.title.slice(0, 256), body: issue.body.slice(0, 12_000) },
-        createdAt: this.now(), updatedAt: this.now(),
-      };
-      this.state.tx(() => {
-        this.state.addRun(run);
-        this.state.addInbox({ ...item, decision: 'accepted', runId: run.runId });
-        this.gate(admission, run, origin);
-        this.event('run.admitted', run, {
-          actor: origin.actor, sourceKey: 'comment:' + project.id + ':' + comment.id,
-          data: { commentId: comment.id, profile: run.profile, promptVersion: run.promptVersion, baseSha: run.baseSha, contract: run.specificationsRef },
-        });
-      });
-      this.log('run_accepted', { runId: run.runId, commentId: item.commentId, issue: run.issueNumber, baseSha: run.baseSha });
+      // The commands of one issue are taken in their order.
+      if (this.state.getInbox(project.id, comment.id) || held.some(({ issueNumber }) => issueNumber === comment.issueNumber)) continue;
+      await this.contained(['comment', project.id, comment.id].join(' '), () => this.take(project, comment), (reason) => this.refuseCommand(project, comment, reason));
+      if (!this.state.getInbox(project.id, comment.id)) held.push(comment);
     }
+    if (held[0]) this.unread.set(project.id, timing(held[0]));
+    else this.unread.delete(project.id);
+  }
+
+  /** What a command needs cannot be read. The issue may refuse the reply too, so that a mail tells it. */
+  private async refuseCommand(project: Project, comment: Comment, refusal: string): Promise<void> {
+    const command = parseCommand(comment.body);
+    const reason = refusal + ' Put it right on GitHub, then comment the command again.';
+    this.state.tx(() => {
+      this.state.addInbox({ ...inboxItem(project, comment), ...command, receipt: { reply: reason } });
+      this.gate({ gate: 'admission', rule: 'github-refused', verdict: 'refused', reason }, undefined, commentOrigin(project, comment, command?.command));
+    });
+    await this.alert('#' + comment.issueNumber + ' needs you', 'Neon did not carry out `/neon ' + command?.command + '`. ' + reason + '\n\n' + issueUrl(project, comment.issueNumber) + '\n',
+      { repoId: project.id, issueNumber: comment.issueNumber });
+  }
+
+  /** Reads one comment once: what it asks for is recorded with it, whether it is accepted or not. */
+  private async take(project: Project, comment: Comment): Promise<void> {
+    const cursor = this.state.getCursor(project.id)!;
+    const item = inboxItem(project, comment);
+    const command = parseCommand(comment.body);
+    // A bot's text that quotes a command (Neon's own previews and questions do) is not an attempt at one.
+    if (!command && (comment.authorType !== 'User' || !mentionsCommand(comment.body))) {
+      this.state.addInbox(item);
+      return;
+    }
+    const origin = commentOrigin(project, comment, command?.command);
+    const allowed = commandGate(project, cursor.activatedAt, comment, command !== undefined);
+    if (!command || allowed.verdict !== 'allowed') {
+      this.state.tx(() => {
+        this.state.addInbox({ ...item, ...(explainsRefusal(project, comment, allowed) ? { receipt: { reply: allowed.reason + (allowed.rule === 'command-syntax' ? '\n' + usage : '') } } : {}) });
+        this.gate(allowed, undefined, origin);
+      });
+      return;
+    }
+    Object.assign(item, command, { receipt: {} });
+    const save = (decided: InboxItem) => { this.state.addInbox(decided); };
+    if (command.command === 'answer' && command.questionId.startsWith('Q')) {
+      this.state.tx(() => {
+        this.applyAnswer(item);
+        this.state.addInbox(item);
+      });
+      return;
+    }
+    if (this.desk.is(project)) {
+      await this.desk.command(project, item, save, this.state.getControl().reason === liftedBy(comment.id));
+      return;
+    }
+    if (command.command !== 'start') {
+      if (command.command === 'answer') this.story.decide(project, item, save);
+      else if (command.command === 'calibration') this.story.calibrate(project, item, save);
+      else if (command.command === 'promote') this.story.promote(project, item, save);
+      else if (command.command === 'change') await this.story.change(project, item, save);
+      else if (command.command === 'execute') await this.story.approve(project, item, save);
+      else await this.story.resume(project, item, save, this.state.getControl().reason === liftedBy(comment.id));
+      return;
+    }
+    const steering = this.prepare.steering(project, comment.issueNumber);
+    const latest = this.state.findRun(project.id, comment.issueNumber);
+    const existing = steering && latest?.status === 'closed' ? undefined : latest;
+    const issue = existing ? undefined : await this.gh.issue(project, comment.issueNumber);
+    const admission = steering
+      ? lotStartGate(comment.issueNumber, existing, this.state.lotsHoldingIssues(project.id), issue)
+      : issueGate(comment.issueNumber, existing, issue);
+    if (!issue || admission.verdict !== 'allowed') {
+      this.state.tx(() => {
+        this.state.addInbox({ ...item, receipt: { reply: admission.reason } });
+        this.gate(admission, existing?.status === 'closed' ? undefined : existing, origin);
+      });
+      return;
+    }
+    const base = steering ? undefined : await this.gh.branchSha(project, project.baseRef);
+    if (!steering && !base) throw new GitHubTransportError('read configured base');
+    const run: Run = steering ? this.prepare.newRun(project, issue, await lotBase(this.gh, project)) : {
+      runId: randomUUID(), repoId: project.id, issueNumber: comment.issueNumber,
+      profile: 'poc-docs', stage: 'dev', status: 'queued', baseRef: project.baseRef,
+      baseSha: sha.parse(base), specificationsRef: project.policySha, promptVersion: 'poc-docs-1',
+      branch: 'neon/issue-' + comment.issueNumber,
+      brief: { title: issue.title.slice(0, 256), body: issue.body.slice(0, 12_000) },
+      createdAt: this.now(), updatedAt: this.now(),
+    };
+    this.state.tx(() => {
+      this.state.addRun(run);
+      this.state.addInbox({ ...item, decision: 'accepted', runId: run.runId });
+      this.gate(admission, run, origin);
+      this.event('run.admitted', run, {
+        actor: origin.actor, sourceKey: 'comment:' + project.id + ':' + comment.id,
+        data: { commentId: comment.id, profile: run.profile, promptVersion: run.promptVersion, baseSha: run.baseSha, contract: run.specificationsRef },
+      });
+    });
+    this.log('run_accepted', { runId: run.runId, commentId: item.commentId, issue: run.issueNumber, baseSha: run.baseSha });
   }
 
   /** Shows the maintainer that a command was read, and why when it was refused. Both writes can be repeated safely. */
@@ -633,12 +671,11 @@ export class Controller {
   private async approveDeferred(project: Project): Promise<void> {
     for (const item of this.state.listInbox('deferred_execute')) {
       const status = this.state.getLot(project.id, item.lot!, item.version!)?.status;
-      if (item.repoId !== project.id || status === 'proposing') continue;
-      if (item.by) {
-        if (this.justSent.has(item.runId!)) continue;
-        const open = (await this.gh.issue(project, item.issueNumber)).state === 'open';
+      if (item.repoId !== project.id || status === 'proposing' || (item.by && this.justSent.has(item.runId!))) continue;
+      await this.contained(['approve', project.id, item.commentId].join(' '), async () => {
+        const open = !item.by || (await this.gh.issue(project, item.issueNumber)).state === 'open';
         // The maintainer approved or edited the lot first, or stopped the request.
-        if (status !== 'proposed' || !open) {
+        if (item.by && (status !== 'proposed' || !open)) {
           this.state.tx(() => {
             this.state.saveInbox({ ...item, decision: 'ignored' });
             const run = this.state.getRun(item.runId!)!;
@@ -646,10 +683,10 @@ export class Controller {
             this.state.saveRun({ ...run, status: 'closed', updatedAt: this.now() });
             this.event('run.finished', run, { data: { status: 'closed', reason: 'issue-closed' } });
           });
-          continue;
+          return;
         }
-      }
-      await this.story.approve(project, item, (decided) => this.state.saveInbox(decided));
+        await this.story.approve(project, item, (decided) => this.state.saveInbox(decided));
+      }, (reason) => this.story.giveUp(item, 'approval', reason));
     }
   }
 
@@ -719,8 +756,7 @@ export class Controller {
   /** A mail is a heads-up with a link; decisions stay on GitHub. */
   private mailEffect(run: Run, key: string, subject: string, body: string): void {
     const project = this.project(run.repoId)!;
-    const link = 'https://github.com/' + project.owner + '/' + project.name + '/issues/' + run.issueNumber;
-    this.effect(run, 'mail-' + key, 'mail', { subject: redact(subject).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 150), body: redact(body).slice(0, 12_000) + '\n\n' + link + '\n' });
+    this.effect(run, 'mail-' + key, 'mail', { subject: redact(subject).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 150), body: redact(body).slice(0, 12_000) + '\n\n' + issueUrl(project, run.issueNumber) + '\n' });
   }
 
   private block(run: Run, reason: string, rule?: string, details: string[] = []): void {
@@ -735,6 +771,12 @@ export class Controller {
     this.effect(run, key, 'comment', { body: 'Neon paused this run. ' + reason + (details.length ? '\n\n' + details.join('\n') : '') + this.unblock(run, reason, by) });
     if (inLot && !by) this.mailEffect(run, key, (run.story ? run.story.key + ' of ' + run.story.lot : run.profile === deskProfile ? 'The request' : 'The preparation') + ' is blocked', reason);
     this.log('run_blocked', { runId: run.runId, reason });
+  }
+
+  /** GitHub refuses what a run needs: only the maintainer can put that right, unless Neon tries again by itself first. */
+  private blockRefused(run: Run, reason: string, rule: 'github-refused' | 'effect'): void {
+    const again = lotProfiles.has(run.profile) && isAutonomous(this.project(run.repoId)) && recoveryOf(run, rule);
+    this.block(run, reason + (again ? '' : ' Put it right on GitHub, then reply `/neon resume`.'), rule);
   }
 
   /** How to go on after a block, unless its reason says so. */
@@ -1210,6 +1252,14 @@ export class Controller {
           this.defer(effectInFlight, run, true);
           continue;
         }
+        if (isRefusal(error)) {
+          this.log('github_refused', { runId: run.runId, action: effect.actionKey, operation: error.operation, status: error.status });
+          // Refused while nothing was written yet: it can still be sent, a few times.
+          if (!writeStarted && effectInFlight.attempts < refusalsBeforeGivingUp) {
+            this.state.saveEffect({ ...effectInFlight, status: 'pending', nextAt: this.now() + minute * 2 ** effect.attempts });
+          } else this.defer(effectInFlight, run, false, refusalText(error));
+          continue;
+        }
         if (!writeStarted || (pending && error instanceof GitHubRateLimitError)) {
           const nextAt = error instanceof GitHubRateLimitError ? error.retryAt : this.now() + minute;
           this.state.saveEffect({ ...effect, status: 'pending', nextAt });
@@ -1243,16 +1293,17 @@ export class Controller {
     });
   }
 
-  private defer(effect: Effect, run: Run, conflict = false, retryAt?: number): void {
+  private defer(effect: Effect, run: Run, conflict = false, refusal?: string): void {
     const failed = conflict || effect.attempts >= 5;
     this.state.tx(() => {
-      const nextAt = Math.max(retryAt ?? 0, this.now() + minute * (2 ** Math.min(effect.attempts, 4)));
+      const nextAt = this.now() + minute * (2 ** Math.min(effect.attempts, 4));
       this.state.saveEffect({ ...effect, status: failed ? 'blocked' : 'uncertain', nextAt });
       this.event(failed ? 'effect.blocked' : 'effect.uncertain', run, {
         data: { actionKey: effect.actionKey, type: effect.type, attempts: effect.attempts, conflict, nextAt: failed ? undefined : nextAt },
       });
       if (failed && (deskEffects.has(effect.type) || ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(effect.type))) {
-        this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.', 'effect');
+        if (refusal) this.blockRefused(run, refusal, 'effect');
+        else this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.', 'effect');
       } else if (failed) {
         // What this comment announced, asked or carried out may never happen, and the issue does not show it.
         this.mailEffect(run, 'failed-' + effect.actionKey, '#' + run.issueNumber + ' needs you',

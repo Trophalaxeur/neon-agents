@@ -1,0 +1,26 @@
+id: m4-next-lot-dropped
+title: Dropping every story of a new version of a finished lot leaves the finished one as it was
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check: { lots: { lot-pilote: { version: 1, status: done, merged: [US1] } } }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration on }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v2 }
+  - tick: 4
+  - close: 4
+  - settle: true
+expect:
+  runs: { "1": { status: closed } }
+  lots: { lot-pilote: { version: 2, status: stale } }
+  heartbeat: up
