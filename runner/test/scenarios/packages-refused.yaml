@@ -1,5 +1,5 @@
 id: packages-refused
-title: A project whose contract names no package manager gets no package, and a story that only asks for some stops
+title: A project whose contract names no package manager gets no package; a story that only asks for some stops, and a borrowed name is refused
 covers: [P7c]
 projects:
   - key: shelf
@@ -12,16 +12,28 @@ projects:
     autonomy: autonomous
     contract: { packages: npm, writePaths: [src/, test/, docs/, package.json] }
     writePaths: [src/, test/, docs/, package.json]
+  - key: loft
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+    contract: { calibration: 0, packages: npm, writePaths: [src/, test/, docs/, package.json] }
+    writePaths: [src/, test/, docs/, package.json]
 steps:
+  - issue: { project: loft, title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later\nneon-sim: us1 package-alias" }
+  - comment: { project: loft, issue: 1, author: maintainer, body: /neon start }
   - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later\nneon-sim: us1 package" }
   - comment: { issue: 1, author: maintainer, body: /neon start }
   - issue: { project: pantry, title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later\nneon-sim: us1 package-endless" }
   - comment: { project: pantry, issue: 1, author: maintainer, body: /neon start }
   - settle: true
   - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - comment: { project: loft, issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
   - settle: true
 expect:
   - lots: { lot-pilote: { status: done, merged: [US1] } }
+  - project: loft
+    lots: { lot-pilote: { status: done, merged: [US1] } }
+    gates: [{ issue: 1, rule: package-names, verdict: refused }]
+    contents: { "neon/integration:package.json": '"tally": "1.3.0"' }
   - project: pantry
     commented:
       "1": ["Packages were asked for 5 times and the change never came."]

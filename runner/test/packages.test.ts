@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { directPackages, keyOf, namesPackages } from '../src/packages.js';
+import { directPackages, keyOf, namesPackages, newAliases } from '../src/packages.js';
 import { workerEnvironment } from '../src/worker/exec.js';
 import type { WorkerConfig, WorkerRequest, WorkerResponse } from '../src/worker/index.js';
 import { WorkerRunner } from '../src/worker/runner.js';
@@ -178,12 +178,21 @@ test('a package that does not exist or does not come from the registry is refuse
     const { result } = await install();
     assert.ok(result.outcome === 'packages' && !result.installed && expected.test(result.log), name);
   }
+  // A project may have a package under another name already: `newAliases` judges what a story adds.
   writeFileSync(join(checkout, 'package.json'), manifest({ mocha: 'npm:nothing@1.0.0' }));
   const aliased = (await install()).result;
-  assert.ok(aliased.outcome === 'packages' && !aliased.installed && /not under the one of another: mocha/.test(aliased.log));
+  assert.ok(aliased.outcome === 'packages' && aliased.installed);
   writeFileSync(join(checkout, 'package.json'), manifest({ offline: '1.0.0' }));
   const { result } = await install();
   assert.ok(result.outcome === 'interrupted' && /EAI_AGAIN/.test(result.message));
+});
+
+test('a package may keep the name the project gave it, not get a new one', () => {
+  const before = manifest({ d3: '7.9.0', 'react-18': 'npm:react@^18.3.0' });
+  assert.deepEqual(newAliases(before, manifest({ d3: '7.9.0', 'react-18': 'npm:react@^18.4.0', marked: '16.0.0' })), []);
+  assert.deepEqual(newAliases(before, manifest({ d3: 'npm:nothing@1.0.0', 'react-18': 'npm:@other/react@18.3.0' })), ['d3', 'react-18']);
+  assert.deepEqual(newAliases(undefined, JSON.stringify({ devDependencies: { mocha: 'npm:nothing' } })), ['mocha']);
+  assert.deepEqual(newAliases(before, undefined), []);
 });
 
 test('what a manifest names, and what a lock file says of it', () => {

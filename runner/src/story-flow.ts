@@ -16,7 +16,7 @@ import {
 import { amendLot, driftedStories, followUpDraft, type RemoteStories } from './lot.js';
 import type { App, PlayReport, Visit } from './look.js';
 import type { LookOutput, ProportionalityOutput, QaOutput, VisitOutput } from './outputs.js';
-import { directPackages, lockFile, manifestFile } from './packages.js';
+import { directPackages, lockFile, manifestFile, newAliases } from './packages.js';
 import { changedSettings, mayWrite, reviewRules, rewrittenTests, rightsFor, silencedTests, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
 import { hasFindings } from './research.js';
@@ -1017,9 +1017,15 @@ export class StoryFlow extends GraphFlow {
       return { kind: 'refused', reason: error.message };
     }
     const changes = this.ctx.work.stats(run.runId, run.baseSha!, sha);
+    const versions = (path: string): [string | undefined, string | undefined] => [this.ctx.work.read(run.runId, run.baseSha!, path), this.ctx.work.read(run.runId, sha, path)];
+    const aliases = newAliases(...versions(manifestFile));
+    if (aliases.length) {
+      const reason = 'A package goes by its own name, not under the one of another: ' + aliases.join(', ') + '.';
+      boundary({ rule: 'package-names', verdict: 'refused', reason });
+      return { kind: 'refused', reason };
+    }
     if (this.alone(run)) {
       const announced = this.announced(run);
-      const versions = (path: string): [string | undefined, string | undefined] => [this.ctx.work.read(run.runId, run.baseSha!, path), this.ctx.work.read(run.runId, sha, path)];
       const rewritten = rewrittenTests(changes, announced);
       const silenced = silencedTests(changes, announced, versions).filter((path) => !rewritten.includes(path));
       const settings = changedSettings(changes, announced, versions, checks);
