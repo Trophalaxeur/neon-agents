@@ -1,7 +1,9 @@
 # Claude on pull requests, on demand only.
-# - review: "@claude review", or any request with "review" or "revue" in it. Follows REVIEW.md, proves what it says, and cannot
-#   write to the branch. Covers what changed since its last review; add "full" or "complète" for the whole pull request.
-# - mention: every other "@claude ..." request, which may push to the branch. "@claude fix the review" goes there.
+# - review: "@claude review", or any request with "review" or "revue" in it, in the conversation of the pull request. Follows
+#   REVIEW.md, proves what it says, and cannot write to the branch. Covers what changed since its last review; add "full" or
+#   "complète" for the whole pull request.
+# - mention: every other "@claude ..." request, and all those of a thread on a line. May push to the branch. "@claude fix the
+#   review" goes there.
 # Auth: CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`), billed to the Pro plan.
 name: claude-review
 
@@ -105,6 +107,7 @@ jobs:
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
         run: |
           # Hiding the login from the commands needs the sandbox of Claude Code: without these its shell does not start.
+          sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap socat > /dev/null
           sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund @anthropic-ai/claude-code-linux-x64@2.1.358
@@ -112,7 +115,8 @@ jobs:
             --restricted --strict-mcp-config --disable-slash-commands --no-session-persistence \
             --tools Read,Grep,Glob,Bash,Write --allowedTools Read,Grep,Glob,Bash,Write \
             --model opus --max-turns 80 --output-format json --json-schema "$(cat "$RUNNER_TEMP/result.schema.json")" \
-            < "$RUNNER_TEMP/input.md" > "$RUNNER_TEMP/response.json"
+            < "$RUNNER_TEMP/input.md" > "$RUNNER_TEMP/response.json" ||
+            { code=$?; jq -r '"\(.subtype): \(.result // "")"' "$RUNNER_TEMP/response.json" || true; exit "$code"; }
           jq -r '"\(.num_turns) turns, \(.duration_ms / 1000 | floor) s, $\(.total_cost_usd) at API prices"' "$RUNNER_TEMP/response.json" >> "$GITHUB_STEP_SUMMARY"
           jq -e .structured_output "$RUNNER_TEMP/response.json" > "$RUNNER_TEMP/result.json"
 
