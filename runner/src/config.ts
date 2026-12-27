@@ -168,6 +168,11 @@ const checkSchema = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   run: commandLine,
   blocking: z.boolean().default(true),
+  /**
+   * What makes this command write the JUnit report of its tests in the file `$NEON_REPORT`: it goes at the end of `run`, in
+   * the checks of Neon only. The tests that ran on the base and on the candidate are then compared by name.
+   */
+  report: commandLine.optional(),
 });
 
 const routeOverride = z.strictObject({

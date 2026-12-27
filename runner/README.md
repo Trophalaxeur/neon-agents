@@ -133,7 +133,7 @@ At the top level, `workerSlots {write, read, check}` (default 1 / 1 / 2) caps co
 `allowedModels {codex, claude}` bounds what roles and projects may select. `worker.json` takes the same caps as `slots`.
 
 **Repository contract.** `.neon/config.json` with `schemaVersion: 2`, read at `policySha`: `refs {spec, code}`,
-`stories` (`markdown`, `issues` with a label, or `bmad` with a path), `checks [{name, run, blocking}]`, `writePaths`,
+`stories` (`markdown`, `issues` with a label, or `bmad` with a path), `checks [{name, run, blocking, report}]` (`report`: see "The tests that ran"), `writePaths`,
 `fixtures`, `roles` (project roles under `.neon/roles/<name>/ROLE.md`), `calibration`, `models` (route per role),
 `humanStops` (stories an autonomous project leaves to the maintainer: `#14`, `docs/spec.md` or `docs/spec.md#payments`),
 `packages` (`npm`, see "Packages and outside data") and `app` (how the application runs, see "Applications").
@@ -205,7 +205,7 @@ the order they worked (`src/voices.ts`).
 (created from the base branch by the first story). Its run lives on the steering issue; its branch is
 `neon/<lot>/v<N>-us<n>`. The `story` graph (`src/graphs/story.ts`):
 
-1. runs the checks on the base first, unless the last merge already proved it green;
+1. runs the checks on the base first, unless the last merge already proved it green and told which tests ran;
 2. runs the dev role (Gérard) with write access to the paths allowed by the contract and the operator. His commands may start programs and
    local servers and write in `/scratch`, a temporary directory outside the change, so the checks of the project run there too. They reach no
    other machine: they have a network of their own, whose only door is the proxy of Codex, closed to every name. A turn does not start when
@@ -299,6 +299,24 @@ The same goes for what the checks run or read on their own (rule `check-settings
 starts with `run`. In a `package.json`, each entry counts by itself and is named as
 `package.json#scripts.test` or `package.json#devDependencies.mocha`: a story that adds a package says nothing about the scripts. A new script
 and a new package are free. These rules read the change, not what the tests do: a test emptied in another way is left to Bernard.
+
+**The tests that ran.** A check that passes says that nothing failed, not that a test ran. With `report`, Neon also learns which ones did: these
+options go at the end of `run`, in Neon's own checks only, and make the test runner write its JUnit report in the file `$NEON_REPORT`.
+
+| Test runner | `report` |
+|---|---|
+| Node.js | `--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$NEON_REPORT"` |
+| Vitest | `--reporter=default --reporter=junit --outputFile.junit="$NEON_REPORT"` |
+| pytest | `--junit-xml="$NEON_REPORT"` |
+| Playwright | `--reporter=line,junit`, with `PLAYWRIGHT_JUNIT_OUTPUT_FILE="$NEON_REPORT"` at the start of `run` |
+
+Behind `npm test`, they come after `--`. Jest needs a package for it. Neon gives this line to the projects it creates.
+
+The names are compared, not the number, since a story brings tests of its own: those that passed on the base have to pass on the candidate,
+and no new one may be skipped. In an autonomous project, a blocking check that passes without that goes back to dev (rule `lost-tests`), and so
+does one that stops writing its report. As above, a story or an answer that names the file of these tests allows it. A date, a number or an
+identifier in a name does not count, and neither does the order. In a supervised project nothing is refused: the result comment and the journal say
+how many tests ran, and name those that do not any more. A report of more than 5,000 tests is not read.
 
 **Checking Ginette.** `evals/user.yaml` holds the cases agreed with the maintainer: what she decides, and what she must leave (see "Recorded
 cases"). A critical one is played three times by default, and one miss there keeps a project out of the autonomous mode.

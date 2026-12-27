@@ -11,6 +11,7 @@ import type { WorkerConfig } from "../src/worker/index.js";
 import { workerEnvironment } from "../src/worker/exec.js";
 import { maxSentPicture, requestSchema, responseSchema } from "../src/worker/protocol.js";
 import { WorkerRunner } from "../src/worker/runner.js";
+import { maxReportFile } from "../src/test-report.js";
 import { candidateChanges, ensureCheckout, trustedSpoolFile } from "../src/worker/workspace.js";
 
 async function setup() {
@@ -155,6 +156,9 @@ switch (command) {
     const out = JSON.parse(readFileSync(root + name, "utf8")).find((argument) => argument.endsWith(":/out:rw"))?.slice(0, -":/out:rw".length);
     // The browser leaves its report and one picture.
     if (out) {
+      const report = process.env.HOME + "/tests.xml";
+      if (existsSync(process.env.HOME + "/link-report")) symlinkSync(report, out + "/tests.xml");
+      else if (existsSync(report)) writeFileSync(out + "/tests.xml", readFileSync(report));
       const shots = [{ file: "1.png", about: "the end of the visit" }];
       writeFileSync(out + "/report.json", JSON.stringify({ started: true, log: "", visits: [{ name: "Open", steps: [], errors: [], text: "Shelf", shots }] }));
       if (existsSync(process.env.HOME + "/link-picture")) symlinkSync("/etc/passwd", out + "/1.png");
@@ -214,6 +218,29 @@ test("a check runs its command offline on the staged candidate and returns the e
   assert.ok(create.includes("io.neon.run=run-3") && create.includes("io.neon.kind=check"));
   assert.ok(!create.some((argument) => argument.includes(config.codexHome) || argument.includes(":/auth")), "no provider session in a check");
   assert.equal(create.at(-1), check.command, "the command stays one argument");
+});
+
+test("a check asked for the report of its tests gets a place to write it, and only a plain file of a bounded size is read", async (t) => {
+  const { root, runner, calls } = await withFakePodman(t, "run-7");
+  const check = { op: "checkStart", runId: "run-7", sha: "a".repeat(40), command: 'node --test --test-reporter=junit --test-reporter-destination="$NEON_REPORT"' } as const;
+  const testsOf = async (attemptId: string, report?: true) => {
+    await runner.handle({ ...check, attemptId, ...(report ? { report } : {}) });
+    const { result } = await runner.handle({ op: "status", runId: check.runId, attemptId }) as { result: { outcome: string; tests?: unknown } };
+    assert.equal(result.outcome, "check");
+    return result.tests;
+  };
+  assert.equal(await testsOf("check-1", true), undefined, "no report");
+  await writeFile(join(root, "tests.xml"), '<testsuites><testcase name="adds" file="/tmp/candidate/test/a.test.js"/></testsuites>');
+  assert.equal(await testsOf("check-2"), undefined, "not asked for");
+  assert.deepEqual(await testsOf("check-3", true), [{ name: "adds", file: "test/a.test.js" }]);
+  const [, plain, reporting] = (await calls()).filter(([command]) => command === "create");
+  assert.ok(reporting!.includes("NEON_REPORT=/out/tests.xml") && reporting!.some((argument) => argument.endsWith(":/out:rw")));
+  assert.ok(!plain!.some((argument) => argument.includes("NEON_REPORT=") || argument.endsWith(":/out:rw")));
+  await writeFile(join(root, "link-report"), "");
+  assert.equal(await testsOf("check-4", true), undefined, "a link");
+  await rm(join(root, "link-report"));
+  await writeFile(join(root, "tests.xml"), '<testcase name="adds"/>' + " ".repeat(maxReportFile));
+  assert.equal(await testsOf("check-5", true), undefined, "too long");
 });
 
 test("an agent that searches the web gets its questions and nothing of the run", async (t) => {

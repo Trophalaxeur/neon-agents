@@ -1,0 +1,32 @@
+id: m3-fewer-tests
+title: The maintainer is told how many tests ran and which ones do not any more, and decides
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+    contract:
+      checks:
+        - name: test
+          run: node --test
+          report: '--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$NEON_REPORT"'
+        - { name: silent, run: node --test, report: --test-reporter=dot, blocking: false }
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 formats\nneon-sim: us2 fewer-formats" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check: { commented: { "1": ["test passed (5 tests), silent passed (no report of its tests, not blocking)"] } }
+  - merge: { pr: 5 }
+  - settle: true
+  - check:
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+      commented: { "1": ['test passed (5 tests, these passed before and do not any more: "prints as json" (test/formats.test.mjs)), silent'] }
+  - merge: { pr: 6 }
+  - settle: true
+expect:
+  lots: { lot-pilote: { merged: [US1, US2] } }
+  contents:
+    "neon/integration:.neon/journal/lot-pilote/v1-us1.md": "- test: passed (5 tests)"
+    "neon/integration:.neon/journal/lot-pilote/v1-us2.md": '- test: passed (5 tests, these passed before and do not any more: "prints as json" (test/formats.test.mjs))'

@@ -8,6 +8,7 @@ import { playReport } from "../look.js";
 import type { PlayRequest } from "../look.js";
 import { scratch } from "../providers/codex.js";
 import { keyOf, lockFile, manifestFile, namesPackages } from "../packages.js";
+import { maxReportFile, readReport, type ReportedTest } from "../test-report.js";
 import { execute, workerEnvironment } from "./exec.js";
 import { checkedPodman, exists, podman, removeContainer, sourceVolumes } from "./podman.js";
 import {
@@ -87,16 +88,18 @@ function sharedArgs(name: string, runId: string, timeoutMs: number, kind: Kind, 
   ];
 }
 
+const candidateRoot = "/tmp/candidate";
+
 /** The packages sit where the code looks for them, on a mount of their own: the candidate is unpacked around it. */
 function candidatePackages(installed: string, mode: "O" | "ro"): string[] {
-  return ["--tmpfs", "/tmp/candidate:rw,nosuid,nodev,size=320m,mode=0700,U", "--volume", `${installed}:/tmp/candidate/node_modules:${mode}`];
+  return ["--tmpfs", `${candidateRoot}:rw,nosuid,nodev,size=320m,mode=0700,U`, "--volume", `${installed}:${candidateRoot}/node_modules:${mode}`];
 }
 
 const unpackCandidate = [
   "umask 077",
-  "mkdir -p /tmp/candidate",
-  "tar --extract --file /run/neon-candidate.tar --directory /tmp/candidate --no-same-owner --no-same-permissions",
-  "cd /tmp/candidate",
+  `mkdir -p ${candidateRoot}`,
+  `tar --extract --file /run/neon-candidate.tar --directory ${candidateRoot} --no-same-owner --no-same-permissions`,
+  `cd ${candidateRoot}`,
 ];
 const verifier = [...unpackCandidate, "exec /bin/bash /run/neon-verify.sh"].join(" && ");
 // The command is an argument, not part of this script; both streams go to stdout so the log keeps their order.
@@ -104,7 +107,7 @@ const checker = [...unpackCandidate, 'exec /bin/bash -o pipefail -c "$1" 2>&1'].
 // The application writes where the contract says and nowhere else, as it will once it is online.
 const player = [
   ...unpackCandidate, 'if [ -n "$1" ]; then mkdir -p "$1"; fi', "find . -path ./node_modules -prune -o -exec chmod a-w {} +", 'if [ -n "$1" ]; then chmod -R u+w "$1"; fi',
-  "exec /usr/local/bin/node /opt/look/player.js /run/neon-play.json /tmp/candidate /out",
+  `exec /usr/local/bin/node /opt/look/player.js /run/neon-play.json ${candidateRoot} /out`,
 ].join(" && ");
 
 export class WorkerRunner {
@@ -122,6 +125,7 @@ export class WorkerRunner {
       archive: join(dir, "candidate.tar"), script: join(dir, "verify.sh"),
       out: join(dir, "out"), readResult: join(dir, "out", "result.json"),
       wanted: join(dir, "wanted"),
+      checkReport: join(dir, "out", "tests.xml"),
       play: join(dir, "play.json"), playReport: join(dir, "out", "report.json"), pictures: join(dir, "pictures"),
     };
   }
@@ -136,6 +140,12 @@ export class WorkerRunner {
     const info = await lstat(path);
     if (!info.isFile() || info.size > maxReadResult) throw new Error("Unexpected read-only result file");
     return providerResultSchema.parse(JSON.parse(await readFile(path, "utf8")));
+  }
+
+  /** The tests a check says it ran, once its report is a bounded regular file. */
+  async #reportedTests(path: string): Promise<ReportedTest[] | undefined> {
+    const info = await lstat(path).catch(() => undefined);
+    return info?.isFile() && info.nlink === 1 && info.size <= maxReportFile ? readReport(await readFile(path, "utf8"), candidateRoot) : undefined;
   }
 
   #installedDir(key: string): string {
@@ -267,9 +277,11 @@ export class WorkerRunner {
     } else if (meta.kind === "check") {
       // The next dev turn needs to know why a check is red: here the end of its output is part of the result.
       const logs = await podman(["logs", "--tail", "400", "--", name], 4 * 1024 * 1024);
+      const tests = await this.#reportedTests(files.checkReport);
       result = {
         outcome: "check", sha: meta.sha, passed: code === "0", exitCode: Number(code),
         log: logs.code === 0 ? logs.stdout.slice(-maxCheckLog) : "The output of the check could not be read.",
+        ...(tests ? { tests } : {}),
       };
     } else if (meta.kind === "install") {
       const logs = await podman(["logs", "--tail", "60", "--", name], 1024 * 1024);
@@ -348,6 +360,10 @@ export class WorkerRunner {
       await chmod(attempt.archive, 0o600);
       // A tool may keep a cache among the packages; nothing of it outlives the check.
       if (request.packages) args.push(...candidatePackages(await this.#installed(request.packages), "O"));
+      if (request.report) {
+        await mkdir(attempt.out, { mode: 0o700 });
+        args.push("--volume", `${attempt.out}:/out:rw`, "--env", "NEON_REPORT=/out/tests.xml");
+      }
       args.push("--volume", `${attempt.archive}:/run/neon-candidate.tar:ro`,
         "--entrypoint", "/bin/sh", config.image, "-e", "-c", checker, "neon-check", request.command);
     } else if (request.op === "installStart") {

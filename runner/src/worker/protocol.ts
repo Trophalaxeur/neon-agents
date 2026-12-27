@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { appSchema, commandLine, playReport, shotFile, sourcesSchema, visitsSchema } from "../look.js";
+import { appSchema, playReport, shotFile, sourcesSchema, visitsSchema } from "../look.js";
 import { readOutputs } from "../outputs.js";
 import { packagesKey } from "../packages.js";
 import { maxHypotheses } from "../providers/protocol.js";
 import { maxPageUrl, maxQuery, maxSearches, searchModes } from "../research.js";
+import { reportedTests } from "../test-report.js";
 
 export const identifier = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/);
 export const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -59,8 +60,8 @@ export const requestSchema = z.discriminatedUnion("op", [
     "A read-only attempt starts a fresh session without the quota fixture")
     .refine((value) => value.pictures === undefined || value.output !== undefined, "Only a read-only attempt receives pictures"),
   z.strictObject({ op: z.literal("verifyStart"), ...attempt, sha }),
-  /** One check of the repository contract, on the candidate archive the controller staged for `sha`. */
-  z.strictObject({ op: z.literal("checkStart"), ...attempt, sha, command: commandLine, packages: packagesKey.optional() }),
+  /** One check of the repository contract, on the candidate archive the controller staged for `sha`. `report`: it writes that of its tests in `$NEON_REPORT`. */
+  z.strictObject({ op: z.literal("checkStart"), ...attempt, sha, command: z.string().min(1).max(1001).regex(/^[^\x00-\x1f]+$/), report: z.literal(true).optional(), packages: packagesKey.optional() }),
   /**
    * The npm packages of the candidate the controller staged for `sha`, exactly as its lock file says. Without `sha`, those
    * of the checkout: its lock file then follows its manifest, with versions published before that date.
@@ -94,6 +95,8 @@ const verificationResult = z.strictObject({ outcome: z.literal("verification"), 
 /** `log` is the end of what the check printed; the controller redacts it before storing it. */
 const checkResult = z.strictObject({
   outcome: z.literal("check"), sha, passed: z.boolean(), exitCode: z.number().int(), log: z.string().max(maxCheckLog),
+  /** Those its report names, when it was asked for one and wrote it. */
+  tests: reportedTests.optional(),
 });
 const playResult = z.strictObject({ outcome: z.literal("play"), sha, report: playReport });
 const packagesResult = z.strictObject({

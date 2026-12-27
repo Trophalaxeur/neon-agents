@@ -208,9 +208,13 @@ story names the file; in a supervised one, QA and the maintainer see it in the d
 under `docs/` is protected in neither: stories did update it in the M3 acceptance (one line per new command, as wanted).
 **When a story does it unannounced on a supervised project.**
 
-These rules know some forms of a weakened test, not all of them. What does not depend on the form: count the tests that ran on
-the base and on the candidate, and refuse when there are fewer. It takes the count from the output of each test runner, and
-keeping the one of the base when its checks are not run again. **When a weakened test gets through, or before Tin.**
+These rules know some forms of a weakened test, not all of them. For a check with a `report`, Neon compares the tests that ran by
+name, whatever the form (README, "The tests that ran"). Two things follow:
+
+- most of what `src/silenced.ts` looks for in the text of a test shows in that report: keep only the rest for the projects that
+  have one. **Once a few real stories went through with a report.**
+- a test that still runs but proves less is left to Bernard. What would show it: play the tests of the base on the candidate.
+  **When it happens.**
 
 ## `neon trace purge`
 

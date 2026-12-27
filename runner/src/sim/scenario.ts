@@ -171,7 +171,7 @@ const simProjectSchema = z.strictObject({
   autonomy: z.enum(['supervised', 'autonomous']).default('supervised'),
   /** Set in the contract of the seed repository before Neon starts. */
   contract: z.strictObject({
-    humanStops: z.array(z.string()).optional(), calibration: z.number().optional(), app: appSchema.optional(), packages: z.literal('npm').optional(), writePaths: z.array(z.string()).optional(),
+    humanStops: z.array(z.string()).optional(), calibration: z.number().optional(), app: appSchema.optional(), packages: z.literal('npm').optional(), writePaths: z.array(z.string()).optional(), checks: z.array(z.unknown()).optional(),
   }).optional(),
   /** Requests of the project may have facts looked up on the web. */
   research: z.boolean().default(false),

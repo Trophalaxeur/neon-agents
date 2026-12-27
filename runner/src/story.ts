@@ -4,7 +4,7 @@ import type { AppsResult } from './apps/protocol.js';
 import type { ChangeStat } from './candidate.js';
 import { integrationBranch, type MergeRequest, type PullDraft } from './github.js';
 import { block, line } from './lot.js';
-import type { LookVerdict, QaVerdict, StoryOutcome } from './graphs/story.js';
+import type { CheckResult, LookVerdict, QaVerdict, StoryOutcome } from './graphs/story.js';
 import type { Decision, Lot, LotStory, NeonEvent, Question, Run } from './state.js';
 import { findings } from './voices.js';
 
@@ -121,6 +121,11 @@ function sentBack(notes: string): string {
   return line(findings(notes).join(' · '), 1000);
 }
 
+function verdictOf({ passed, blocking, note }: CheckResult): string {
+  const details = [...(note ? [line(note, 600)] : []), ...(blocking ? [] : ['not blocking'])];
+  return (passed ? 'passed' : 'failed') + (details.length ? ' (' + details.join(', ') + ')' : '');
+}
+
 /** The comment that says a story is ready: what was checked, what changed, what each agent says, what comes next. */
 export function resultBody(facts: {
   run: Run; story: LotStory; url: string; outcome: Extract<StoryOutcome, { kind: 'candidate' }>; report?: StoryReport;
@@ -133,7 +138,7 @@ export function resultBody(facts: {
   return [
     '**' + story.key + ' · ' + line(story.title, 200) + '**: the checks passed, pull request #' + run.prNumber + ' is ready (commit ' + commitLink(url, run.verifiedSha!) + ').', '',
     ...(report?.rechecked ? ['- **Why again**: `' + integrationBranch + '` moved, so the checks ran on the change merged with it.'] : []),
-    '- **Checks**: ' + outcome.checks.map((check) => line(check.name, 60) + ' ' + (check.passed ? 'passed' : 'failed') + (check.blocking ? '' : ' (not blocking)')).join(', ')
+    '- **Checks**: ' + outcome.checks.map((check) => line(check.name, 60) + ' ' + verdictOf(check)).join(', ')
       + (corrections ? ', after ' + corrections + (corrections > 1 ? ' corrections' : ' correction') : '') + '.',
     ...(changed.length ? ['- **Changed**: ' + changed.length + (changed.length > 1 ? ' files' : ' file') + ', '
       + changed.slice(0, maxListedFiles).map((item) => '`' + line(item.path, 200).replaceAll('`', "'") + '` (' + item.lines + (item.lines === 1 ? ' line)' : ' lines)')).join(', ')
@@ -231,7 +236,7 @@ export function journalEntry(record: StoryRecord): string {
     '| Merge commit | `' + run.mergeSha + '` |',
     '| Run | `' + run.runId + '` |',
     ...section('Criteria', story.criteria),
-    ...section('Checks', (last?.checks ?? []).map((check) => check.name + ': ' + (check.passed ? 'passed' : 'failed') + (check.blocking ? '' : ' (not blocking)'))),
+    ...section('Checks', (last?.checks ?? []).map((check) => check.name + ': ' + verdictOf(check))),
     ...section('Quality review', [
       ...(reviewed?.qaRework ? ['Sent back once: ' + sentBack(reviewed.qaRework)] : []),
       ...(qa ? [(qa.verdict === 'not_run' ? 'did not run' : qa.verdict) + (qa.notes ? ': ' + line(qa.notes, 1000) : '')] : []),
