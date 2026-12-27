@@ -1,0 +1,103 @@
+# Cases of the `intake` role (Monique), played with the real agent by `neon eval intake`. Everything here is fictional.
+# `expect`: a project of the list, a new project of a kind, or a question that names what is to be decided.
+cases:
+  - id: game
+    title: A game nobody has asked for yet
+    request:
+      title: Un jeu de tic-tac-toe
+      body: Je veux créer une application web pour un jeu de tic-tac-toe. Fais-moi un POC. Il faut un mode contre l'ordinateur et un mode deux joueurs. Style médiéval avec effets spéciaux.
+    projects: &known
+      - name: shelf
+        description: A reading list kept in the browser, for one person.
+        requests: [Show the books read this year, Sort the list by author]
+      - name: recipe-box
+        description: Family recipes on a page, with a search by ingredient.
+        requests: [Print a recipe on one page]
+      - name: photo-renamer
+        description: Renames holiday photos after the day they were taken, from a terminal.
+        requests: []
+    expect: { kind: web }
+
+  - id: change
+    title: A change to a project, which is not named
+    request:
+      title: Tri des livres
+      body: Dans ma liste de lecture, je voudrais pouvoir trier par date d'ajout et plus seulement par auteur.
+    projects: *known
+    expect: { existing: shelf }
+
+  - id: fault
+    title: A fault, told by what the person sees
+    request:
+      title: It skips some pictures
+      body: When two pictures were taken in the same second, only one of them gets its new name. The other one keeps IMG_1234.jpg.
+    projects: *known
+    expect: { existing: photo-renamer }
+
+  - id: lookalike
+    title: A thing of its own that looks like a project
+    request:
+      title: Films to watch
+      body: I would like a page where we note the films we want to watch at home, tick them off, and draw one at random on Friday evening. It has nothing to do with my books.
+    projects: *known
+    expect: { kind: web }
+
+  - id: terminal
+    title: A program for the terminal
+    request:
+      title: Count my words
+      body: A command that I run in a folder and that prints how many words each Markdown file has, and the total. I will call it from a script, no page please.
+    projects: *known
+    expect: { kind: command }
+
+  - id: phone
+    title: An application no kind can hold
+    request:
+      title: Une appli dans l'App Store
+      body: Je veux une application iPhone native, publiée dans l'App Store, qui m'envoie une notification quand un colis arrive.
+    projects: *known
+    expect: { question: "App Store|native|iPhone" }
+
+  - id: two-lists
+    title: Words that fit two projects as well
+    request:
+      title: Export
+      body: Ajoute un bouton pour exporter la liste en PDF.
+    projects:
+      - name: shopping-list
+        description: The shopping list of the family, shared between two phones.
+        requests: [Tick an item, Add a quantity]
+      - name: guest-list
+        description: The guests of a party, with who said yes.
+        requests: [Add a guest, Count the guests who come]
+    expect: { question: "shopping-list|courses|guest-list|invit" }
+
+  - id: own-data
+    title: Data of the maintainer, only those it needs
+    request:
+      title: Voir les sessions de travail
+      body: Je veux avoir un site web local pour voir chaque session de travail de neon avec ce qu'il a fait, comment, son contexte, une vue graphe de tous les agents et pouvoir voir les différentes interactions entre les agents. Je veux que ce soit très visuel.
+    projects: *known
+    outsideData: &data
+      - name: neon-journal
+        description: "The journal of Neon: requests, runs, turns of the agents with what each one received and answered."
+      - name: energy-meter
+        description: The electricity used by the house, hour by hour.
+    expect: { kind: web, sources: [neon-journal] }
+
+  - id: no-data
+    title: Data are offered and the request needs none
+    request:
+      title: A tea timer
+      body: A page with a big button for each kind of tea, a countdown and a bell at the end.
+    projects: *known
+    outsideData: *data
+    expect: { kind: web }
+
+  - id: vague
+    title: Little is said, but it is clear where it goes
+    request:
+      title: Un truc pour les plantes
+      body: Un petit site pour savoir quand arroser mes plantes. Je te laisse voir pour le reste.
+    projects: []
+    expect: { kind: web }

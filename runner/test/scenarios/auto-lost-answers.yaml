@@ -1,0 +1,38 @@
+id: auto-lost-answers
+title: Every answer of GitHub may be lost and the controller restarted, and nothing is posted, opened, merged or promoted twice
+covers: [P7a]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: question\nneon-sim: later" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - fault: comment
+  - tick: 3
+  - restart: true
+  - fault: comment
+  - fault: issue
+  - tick: 5
+  - restart: true
+  - fault: comment
+  - fault: pull
+  - fault: push
+  - fault: merge
+  - tick: 8
+  - restart: true
+  - fault: comment
+  - fault: promote
+  - fault: issue
+  - tick: 8
+  - restart: true
+  - fault: comment
+  - settle: true
+expect:
+  lots: { lot-1: { version: 1, status: done, merged: [US1] }, lot-4: { version: 1, status: done, merged: [US1] } }
+  counters: { issueCreates: 3, pullCreates: 2, promotions: 2 }
+  labelled: { "neon:follow-up": 1, "neon:proposed": 2 }
+  closed: [1, 2, 4, 5]
+  mainAt: neon/integration
+  mailed: ["#4 is done"]

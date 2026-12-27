@@ -1,0 +1,33 @@
+id: desk-names-and-losses
+title: A taken name leads to the next one, and each write of a new project is found again when GitHub loses its answer
+frontDesk: {}
+steps:
+  - repository: medieval-board
+  - issue: { title: Not for Neon, body: Somebody else asks., author: 4711 }
+  - issue: { title: Medieval board, body: "A medieval board.\n\nneon-sim: command" }
+  - tick: 2
+  - fault: repository
+  - tick: 3
+  - fault: push
+    project: medieval-board-2
+  - tick: 3
+  - fault: issue
+    project: medieval-board-2
+  - settle: true
+expect:
+  - project: desk
+    noRun: [1]
+    runs: { 2: { status: closed } }
+    counters: { repositoryCreates: 1, commentPosts: 2 }
+    botComments: { 1: 0, 2: 2 }
+    commented:
+      2: [does not get the answer of GitHub to 3 writes]
+    gates:
+      - { issue: 1, rule: maintainer-id, verdict: refused }
+      - { issue: 2, rule: maintainer-request, verdict: allowed }
+  - project: medieval-board-2
+    labelled: { "neon:request": 1 }
+    lots: { lot-1: { status: done, stories: 3 } }
+    mainAt: neon/integration
+    contents:
+      main:src/main.js: "Usage: medieval-board-2 --help"

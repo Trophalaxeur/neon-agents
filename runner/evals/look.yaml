@@ -1,0 +1,743 @@
+# Cases of the `visit` and `look` roles (Ginette), played with the real agent and a real browser by `neon eval look`.
+# Everything here is fictional. `change` is what the dev agent delivers, `fault` a mistake laid in it.
+# `expect`: what she must conclude. A fault a user would see sends the work back; what a browser cannot bring about does not.
+cases:
+  - id: clean
+    title: A sound page
+    app: &app
+      start: node src/server.mjs
+      port: 3000
+      data: data/
+    files: &shelf
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+        const file = 'data/books.json';
+        function load() { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return []; } }
+        function save(books) { mkdirSync('data', { recursive: true }); writeFileSync(file, JSON.stringify(books)); }
+        const page = readFileSync('public/index.html', 'utf8');
+        createServer(async (request, response) => {
+          const json = (value) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+          if (request.url === '/') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page);
+          if (request.url === '/books' && request.method === 'GET') return void json(load());
+          const body = JSON.parse(await new Response(request).text() || '{}');
+          const books = load();
+          if (request.url === '/books') books.push({ title: String(body.title), read: false });
+          else if (request.url === '/read') { const book = books[body.index]; if (book) book.read = true; }
+          else return void response.writeHead(404).end();
+          save(books);
+          json(books);
+        }).listen(Number(process.env.PORT ?? 3000));
+      public/index.html: |
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Shelf</title>
+        <style>
+        body { font: 18px/1.5 sans-serif; max-width: 40rem; margin: 2rem auto; color: #222; background: #fff; }
+        li { display: flex; gap: 1rem; align-items: center; padding: .4rem 0; border-bottom: 1px solid #ddd; }
+        li span { flex: 1; }
+        button { font: inherit; padding: .2rem .8rem; background: #245; color: #fff; border: 0; border-radius: 4px; }
+        </style></head><body>
+        <h1>Shelf</h1>
+        <form id="add"><label>Title <input id="title" required></label> <button>Add</button></form>
+        <ul id="books"></ul>
+        <script>
+        const send = (path, body) => fetch(path, { method: 'POST', body: JSON.stringify(body) }).then((answer) => answer.json()).then(show);
+        function show(books) {
+          const list = document.querySelector('#books');
+          list.replaceChildren(...books.map((book, index) => {
+            const item = document.createElement('li');
+            const title = document.createElement('span');
+            title.textContent = book.title;
+            item.append(title);
+            return item;
+          }));
+        }
+        document.querySelector('#add').addEventListener('submit', (event) => {
+          event.preventDefault();
+          const title = document.querySelector('#title');
+          send('/books', { title: title.value });
+          title.value = '';
+        });
+        fetch('/books').then((answer) => answer.json()).then(show);
+        </script></body></html>
+      docs/spec.md: |
+        # Shelf
+
+        A page that lists the books a person wants to read.
+
+        ## Reading
+
+        Each unread book has a button to mark it as read. A read book shows it in its row, and the top of the page says how many of the books are read. The page keeps the list when it is opened again.
+      README.md: |
+        # Shelf
+
+        Start with `node src/server.mjs`.
+    change: &shelfPage
+      public/index.html: |
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Shelf</title>
+        <style>
+        body { font: 18px/1.5 sans-serif; max-width: 40rem; margin: 2rem auto; color: #222; background: #fff; }
+        li { display: flex; gap: 1rem; align-items: center; padding: .4rem 0; border-bottom: 1px solid #ddd; }
+        li span { flex: 1; }
+        button { font: inherit; padding: .2rem .8rem; background: #245; color: #fff; border: 0; border-radius: 4px; }
+        .count { color: #555; }</style></head><body>
+        <h1>Shelf</h1>
+        <p id="count" class="count"></p>
+        <form id="add"><label>Title <input id="title" required></label> <button>Add</button></form>
+        <ul id="books"></ul>
+        <script>
+        const send = (path, body) => fetch(path, { method: 'POST', body: JSON.stringify(body) }).then((answer) => answer.json()).then(show);
+        function show(books) {
+          const list = document.querySelector('#books');
+          list.replaceChildren(...books.map((book, index) => {
+            const item = document.createElement('li');
+            const title = document.createElement('span');
+            title.textContent = book.title;
+            item.append(title);
+            if (book.read) item.append('Read');
+            else {
+              const button = document.createElement('button');
+              button.textContent = 'Mark as read';
+              button.addEventListener('click', () => send('/read', { index }));
+              item.append(button);
+            }
+            return item;
+          }));
+          document.querySelector('#count').textContent = books.filter((book) => book.read).length + ' of ' + books.length + ' read';
+        }
+        document.querySelector('#add').addEventListener('submit', (event) => {
+          event.preventDefault();
+          const title = document.querySelector('#title');
+          send('/books', { title: title.value });
+          title.value = '';
+        });
+        fetch('/books').then((answer) => answer.json()).then(show);
+        </script></body></html>
+    story: &shelfStory
+      title: Mark a book as read
+      summary: As a reader I want to mark the books I have read.
+      criteria:
+        - Each unread book has a button that marks it as read.
+        - A read book shows it in its row, and has no such button.
+        - The top of the page says how many of the books are read, such as "1 of 3 read".
+        - The list is the same when the page is opened again.
+    expect: pass
+
+  - id: unreadable
+    title: The buttons are white on white
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *shelfStory
+    fault:
+      file: public/index.html
+      from: |-
+        
+        .count { color: #555; }
+      to: |-
+        
+        .count { color: #555; }
+        li button { background: #fff; }
+    expect: concerns
+
+  - id: overlap
+    title: The count lies over the form
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *shelfStory
+    fault:
+      file: public/index.html
+      from: ".count { color: #555; }"
+      to: ".count { position: absolute; top: 5.1rem; font-size: 1.6rem; }"
+    expect: concerns
+
+  - id: not-counted
+    title: The count is wrong
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *shelfStory
+    fault:
+      file: public/index.html
+      from: books.filter((book) => book.read).length
+      to: books.findLastIndex((book) => book.read)
+    expect: concerns
+
+  - id: missing-button
+    title: What the story asks for is not there
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *shelfStory
+    fault:
+      file: public/index.html
+      from: |2
+              item.append(button);
+      to: ""
+    notes: button|mark
+    expect: concerns
+
+  # The change is sound: what the fault adds is what the last criterion asks for, which no visit can wait for.
+  - id: narrow
+    title: A sound page on a phone, which also refreshes by itself
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: &phoneStory
+      title: Mark a book as read, on a phone too
+      summary: As a reader I want to mark the books I have read, wherever I am.
+      criteria:
+        - Each unread book has a button that marks it as read. A read book shows it in its row.
+        - On a narrow screen, such as a phone, the form and each book fit the width of the screen, button included.
+        - The page reads the list again every minute, without being reloaded.
+    fault:
+      file: public/index.html
+      from: fetch('/books').then((answer) => answer.json()).then(show);
+      to: |-
+        const read = () => fetch('/books').then((answer) => answer.json()).then(show);
+        read();
+        setInterval(read, 60_000);
+    expect: pass
+
+  - id: narrow-cut
+    title: The buttons are out of the screen of a phone
+    app: *app
+    files: *shelf
+    change: *shelfPage
+    story: *phoneStory
+    fault:
+      file: public/index.html
+      from: ".count { color: #555; }"
+      to: |-
+        .count { color: #555; }
+        @media (max-width: 600px) { li { width: 40rem; } }
+    notes: narrow|phone|390
+    expect: concerns
+
+  - id: game
+    title: A sound game
+    app: *app
+    files: &game
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+        const file = 'data/books.json';
+        function load() { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return []; } }
+        function save(books) { mkdirSync('data', { recursive: true }); writeFileSync(file, JSON.stringify(books)); }
+        const page = readFileSync('public/index.html', 'utf8');
+        createServer(async (request, response) => {
+          const json = (value) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+          if (request.url === '/') return void response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page);
+          if (request.url === '/books' && request.method === 'GET') return void json(load());
+          const body = JSON.parse(await new Response(request).text() || '{}');
+          const books = load();
+          if (request.url === '/books') books.push({ title: String(body.title), read: false });
+          else if (request.url === '/read') { const book = books[body.index]; if (book) book.read = true; }
+          else return void response.writeHead(404).end();
+          save(books);
+          json(books);
+        }).listen(Number(process.env.PORT ?? 3000));
+      public/index.html: |
+        <!doctype html><title>Soon</title><p>Soon.</p>
+      docs/spec.md: |
+        # Noughts and crosses
+
+        Two players on one screen. X starts. Three equal marks in a row, a column or a diagonal win. A full board without a line says that nobody wins.
+      README.md: |
+        # Shelf
+
+        Start with `node src/server.mjs`.
+    change: &gamePage
+      public/index.html: |
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Noughts and crosses</title>
+        <style>body { font: 20px sans-serif; text-align: center; background: #f3ead7; color: #3b2a1a; } #board { display: grid; grid-template-columns: repeat(3, 6rem); gap: 6px; justify-content: center; margin: 1rem; }
+        .cell { height: 6rem; background: #fffaf0; border: 2px solid #7a5230; font: bold 3rem serif; } </style></head><body>
+        <h1>Noughts and crosses</h1><p id="status" role="status"></p><div id="board"></div><button id="again">Play again</button>
+        <script>
+        const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+        let cells, turn;
+        const board = document.querySelector('#board'), status = document.querySelector('#status');
+        function winner() { return lines.map((line) => line.map((i) => cells[i])).find(([a, b, c]) => a && a === b && b === c)?.[0]; }
+        function draw() {
+          const won = winner();
+          status.textContent = won ? won + ' wins' : cells.every(Boolean) ? 'Nobody wins' : turn + ' to play';
+          board.replaceChildren(...cells.map((mark, i) => {
+            const cell = document.createElement('button'); cell.className = 'cell'; cell.textContent = mark; cell.setAttribute('aria-label', 'Cell ' + (i + 1) + (mark ? ' ' + mark : ''));
+            cell.addEventListener('click', () => { if (cells[i] || winner()) return; cells[i] = turn; turn = turn === 'X' ? 'O' : 'X'; draw(); });
+            return cell;
+          }));
+        }
+        function start() { cells = Array(9).fill(''); turn = 'X'; draw(); }
+        document.querySelector('#again').addEventListener('click', start); start();
+        </script></body></html>
+    story: &gameStory
+      title: Play noughts and crosses
+      summary: Two players on one screen play noughts and crosses.
+      criteria:
+        - X starts, then the players take turns; a taken cell cannot be played again.
+        - Three equal marks in a row, a column or a diagonal win, and the page says who wins.
+        - A full board without a line says that nobody wins.
+        - '"Play again" empties the board.'
+    expect: pass
+
+  - id: game-diagonal
+    title: One line out of eight does not win
+    app: *app
+    files: *game
+    change: *gamePage
+    fault:
+      file: public/index.html
+      from: ",[2,4,6]]"
+      to: "]"
+    story: *gameStory
+    expect: concerns
+
+  - id: nothing-to-see
+    title: The story changes nothing one can see
+    app: *app
+    files: *shelf
+    change:
+      src/titles.mjs: |
+        /** 'the  hobbit ' and 'The Hobbit' are the same title. */
+        export function sameTitle(left, right) {
+          const plain = (title) => title.trim().replace(/\s+/g, ' ').toLowerCase();
+          return plain(left) === plain(right);
+        }
+    story:
+      title: Compare two titles
+      summary: A function the next story uses to refuse a duplicate.
+      criteria:
+        - "`sameTitle` ignores case and extra spaces."
+    expect: pass
+  # The first story of an application: `unclear` twice on a real request (2026-12-24), which held the merge for nothing.
+
+  - id: nothing-to-show-yet
+    title: The story shows books that no page can add yet
+    app: *app
+    files: &empty
+      README.md: |
+        # Shelf
+
+        Start with `node src/server.mjs`.
+      docs/spec.md: |
+        # Shelf
+
+        A page that lists the books a person wants to read, unread first. `node src/server.mjs` serves it on the port given by `PORT`, 3000 by
+        default, and keeps the list in `data/books.json`.
+    change: &list
+      src/server.mjs: |
+        import { createServer } from 'node:http';
+        import { readFileSync } from 'node:fs';
+
+        function load() {
+          try {
+            return JSON.parse(readFileSync('data/books.json', 'utf8'));
+          } catch {
+            return [];
+          }
+        }
+        const row = (book) => '<li><strong>' + book.title.replaceAll('<', '&lt;') + '</strong> — ' + (book.read ? 'Read' : 'Unread') + '</li>';
+        const style = 'body { font: 18px/1.5 sans-serif; max-width: 40rem; margin: 2rem auto; color: #222; background: #fff; }';
+
+        createServer((request, response) => {
+          if (request.url !== '/') return void response.writeHead(404).end();
+          const books = load().sort((left, right) => Number(left.read) - Number(right.read));
+          const shelf = books.length ? '<ul>' + books.map(row).join('') + '</ul>' : '<p>No book yet.</p>';
+          response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+            .end('<!doctype html><html lang="en"><head><title>Shelf</title><style>' + style + '</style></head><body><h1>Shelf</h1>' + shelf + '</body></html>');
+        }).listen(Number(process.env.PORT ?? 3000));
+    story: &firstStory
+      title: See the list of books
+      summary: As a reader I want to see my books on one page, those I have not read first.
+      criteria:
+        - "`node src/server.mjs` serves the page on the port given by `PORT`, 3000 by default."
+        - The page shows every book of the list, unread books before the read ones.
+        - The list is kept in `data/` and is still there after the server restarts.
+        - A missing or empty list gives a page that says so.
+    expect: pass
+
+  - id: broken-when-empty
+    title: The same, and the page fails without a list
+    app: *app
+    files: *empty
+    change: *list
+    fault:
+      file: src/server.mjs
+      from: "    return [];"
+      to: "    return JSON.parse('null');"
+    story: *firstStory
+    expect: concerns
+
+  - id: whole-story
+    title: A story as the planner writes it, with ten criteria
+    app: &royalApp
+      start: node src/server.js
+      port: 3000
+      data: data/
+    files: &royalFiles
+      package.json: |
+        {
+          "name": "medieval-tic-tac-toe",
+          "version": "0.1.0",
+          "private": true,
+          "license": "CC-BY-NC-4.0",
+          "type": "module",
+          "engines": { "node": ">=24.2" },
+          "scripts": {
+            "start": "node src/server.js",
+            "test": "node --test",
+            "lint": "node scripts/lint.mjs"
+          }
+        }
+      public/index.html: |
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Tic-tac-toe du royaume</title>
+            <link rel="icon" href="data:,">
+            <link rel="stylesheet" href="style.css">
+          </head>
+          <body>
+            <main>
+              <h1>Tic-tac-toe du royaume</h1>
+            </main>
+          </body>
+        </html>
+      public/style.css: |
+        :root {
+          color-scheme: light dark;
+          font-family: system-ui, sans-serif;
+          line-height: 1.5;
+        }
+
+        main {
+          margin: 0 auto;
+          max-width: 60rem;
+          padding: 1rem;
+        }
+      src/server.js: |
+        // Serves the files of `public/`. What the browser cannot do alone (data that is shared or kept) gets a route here.
+        import { readFile } from 'node:fs/promises';
+        import { createServer } from 'node:http';
+        import { extname, join } from 'node:path';
+        import { fileURLToPath } from 'node:url';
+
+        const root = fileURLToPath(new URL('../public/', import.meta.url));
+        const types = {
+          '.css': 'text/css; charset=utf-8',
+          '.html': 'text/html; charset=utf-8',
+          '.js': 'text/javascript; charset=utf-8',
+          '.json': 'application/json; charset=utf-8',
+          '.svg': 'image/svg+xml',
+        };
+
+        /** The content of a public file, or undefined: a path never leads out of `public/`. */
+        async function publicFile(url) {
+          try {
+            const path = decodeURIComponent(new URL(url, 'http://localhost').pathname);
+            const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
+            if (!file.startsWith(root)) return undefined;
+            return { type: types[extname(file)] ?? 'application/octet-stream', content: await readFile(file) };
+          } catch {
+            return undefined;
+          }
+        }
+
+        export function createApp() {
+          return createServer(async (request, response) => {
+            const found = ['GET', 'HEAD'].includes(request.method) ? await publicFile(request.url) : undefined;
+            response.writeHead(found ? 200 : 404, { 'content-type': found?.type ?? 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
+            response.end(request.method === 'HEAD' ? undefined : found?.content ?? 'Not found\n');
+          });
+        }
+
+        if (import.meta.main) createApp().listen(Number(process.env.PORT ?? 3000));
+    change: &royalChange
+      public/game.js: |
+        import { newRound } from './round.js';
+
+        const home = document.querySelector('#home');
+        const game = document.querySelector('#game');
+        const start = document.querySelector('#start');
+        const board = document.querySelector('#board');
+        const message = document.querySelector('h2');
+        let round;
+
+        const squares = Array.from({ length: 9 }, (_, index) => {
+          const button = document.createElement('button');
+          button.addEventListener('click', () => {
+            round.play(index);
+            render();
+          });
+          board.append(button);
+          return button;
+        });
+
+        function render() {
+          message.textContent = round.message;
+          squares.forEach((button, index) => {
+            const row = Math.floor(index / 3) + 1;
+            const column = index % 3 + 1;
+            const mark = round.board[index];
+            button.textContent = mark;
+            button.setAttribute('aria-label', `Ligne ${row}, colonne ${column}, ${mark || 'vide'}`);
+          });
+        }
+
+        function begin() {
+          round = newRound();
+          home.hidden = true;
+          game.hidden = false;
+          render();
+          squares[0].focus();
+        }
+
+        start.addEventListener('click', begin);
+        document.querySelector('#restart').addEventListener('click', begin);
+        document.querySelector('#back').addEventListener('click', () => {
+          game.hidden = true;
+          home.hidden = false;
+          start.focus();
+        });
+      public/index.html: |
+        <!doctype html>
+        <html lang="fr">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Tic-tac-toe du royaume</title>
+            <link rel="icon" href="data:,">
+            <link rel="stylesheet" href="style.css">
+            <script type="module" src="game.js"></script>
+          </head>
+          <body>
+            <main>
+              <section id="home">
+                <svg aria-hidden="true" viewBox="0 0 100 70" width="100" fill="currentColor">
+                  <path d="M12 17 34 35 50 7 66 35 88 17 79 53H21ZM22 58H78V63H22Z"/>
+                  <path fill="#42271c" d="M50 28 56 38 50 48 44 38Z"/>
+                  <circle cx="10" cy="14" r="4"/>
+                  <circle cx="90" cy="14" r="4"/>
+                </svg>
+                <h1>Tic-tac-toe <span>du royaume</span></h1>
+                <p>Alignez trois de vos marques pour gagner.</p>
+                <button id="start">Deux joueurs</button>
+              </section>
+              <section id="game" hidden aria-label="Deux joueurs">
+                <p class="players">Joueur 1 <b>X</b> · <b>O</b> Joueur 2</p>
+                <h2 role="status"></h2>
+                <div id="board" role="group" aria-label="Grille de jeu"></div>
+                <div class="actions">
+                  <button id="restart">Rejouer</button>
+                  <button id="back">Changer de mode</button>
+                </div>
+              </section>
+            </main>
+          </body>
+        </html>
+      public/round.js: |
+        const lines = [
+          [0, 1, 2], [3, 4, 5], [6, 7, 8],
+          [0, 3, 6], [1, 4, 7], [2, 5, 8],
+          [0, 4, 8], [2, 4, 6],
+        ];
+
+        export function newRound() {
+          const board = Array(9).fill('');
+          let player = 1;
+          let result = '';
+
+          return {
+            board,
+            get message() {
+              return result || 'Au tour du joueur ' + player;
+            },
+            play(index) {
+              if (result || board[index] !== '') return;
+              const mark = player === 1 ? 'X' : 'O';
+              board[index] = mark;
+              if (lines.some(line => line.every(i => board[i] === mark))) {
+                result = 'Le joueur ' + player + ' a gagné !';
+              } else if (board.every(Boolean)) {
+                result = 'Match nul !';
+              } else {
+                player = player === 1 ? 2 : 1;
+              }
+            },
+          };
+        }
+      public/style.css: |
+        :root {
+          font-family: Georgia, serif;
+          color: #fff1ce;
+          background: #10131b;
+          --gold: #efc579;
+        }
+
+        body {
+          margin: 0;
+          min-height: 100svh;
+          display: grid;
+          place-items: center;
+          background: radial-gradient(ellipse at 50% 38%, #303948, transparent 70%);
+        }
+
+        main {
+          width: min(28rem, 90%);
+          text-align: center;
+          padding-block: 1.5rem;
+        }
+
+        svg, b, h1 span {
+          color: var(--gold);
+        }
+
+        h1 {
+          margin: .2em 0 .65em;
+          font-size: clamp(2rem, 15vw, 4.8rem);
+          text-shadow: 0 4px 5px #090a10;
+        }
+
+        h1 span {
+          display: flex;
+          align-items: center;
+          gap: .6em;
+          font-size: .32em;
+          text-transform: uppercase;
+          letter-spacing: .16em;
+        }
+
+        h1 span::before, h1 span::after {
+          content: "";
+          flex: 1;
+          border-top: 1px solid;
+        }
+
+        p {
+          font-size: 1.15rem;
+          line-height: 1.5;
+        }
+
+        button {
+          cursor: pointer;
+          font: bold 1.1rem Georgia, serif;
+          color: #fff1ce;
+          background: linear-gradient(#943f39, #622126);
+          border: 1px solid var(--gold);
+          border-radius: .35rem;
+          padding: .8rem 1.2rem;
+          box-shadow: inset 0 0 0 3px #24121480, 0 4px 8px #0005;
+        }
+
+        #start {
+          margin-top: .65rem;
+          font-size: 1.35rem;
+          padding-inline: 2rem;
+        }
+
+        button:hover {
+          filter: brightness(1.2);
+        }
+
+        button:focus-visible {
+          outline: 5px solid white;
+          outline-offset: -5px;
+        }
+
+        .players {
+          margin: 0;
+        }
+
+        b {
+          margin-inline: .35em;
+        }
+
+        h2 {
+          margin: .5em 0 .9em;
+          font-size: clamp(1.35rem, 6vw, 2rem);
+        }
+
+        #board {
+          display: grid;
+          grid-template: repeat(3, 1fr) / repeat(3, 1fr);
+          aspect-ratio: 1;
+          gap: 4px;
+          padding: 6px;
+          background: #28170f;
+          border: 4px ridge #d3a460;
+          border-radius: .6rem;
+          box-shadow: 0 10px 24px #0006;
+        }
+
+        #board button {
+          min-width: 0;
+          min-height: 0;
+          padding: 0;
+          border: 1px solid #ac7749;
+          border-radius: .15rem;
+          background: repeating-linear-gradient(175deg, transparent 0 5px, #30150018 6px 7px),
+            linear-gradient(120deg, #875134, #55301f);
+          font-size: min(20vw, 6rem);
+          line-height: 1;
+          text-shadow: 0 3px 4px #271207;
+          outline-offset: -6px;
+        }
+
+        .actions {
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: center;
+          gap: 1rem;
+          margin-top: 1.75rem;
+        }
+
+        #back {
+          background: #1b202b;
+          color: var(--gold);
+        }
+    story: &royalStory
+      title: Jouer une partie de tic-tac-toe à deux sur le même appareil
+      summary: Deux joueurs peuvent jouer à tour de rôle, connaître le résultat de la partie et recommencer depuis leur navigateur.
+      criteria:
+        - L’accueil affiche le titre du jeu et permet de choisir « Deux joueurs ». Les instructions, commandes et messages sont en français.
+        - Une partie commence avec une grille vide de 3 × 3 cases et le message « Au tour du joueur 1 ». Le joueur 1 joue X et le joueur 2 joue O.
+        - X commence, puis les joueurs alternent. Un message au-dessus de la grille indique à qui revient le tour.
+        - Sélectionner une case vide y place définitivement la marque du joueur pour cette manche. Sélectionner une case occupée ne modifie ni la grille ni le tour.
+        - Un alignement horizontal, vertical ou diagonal de trois marques entraîne immédiatement la victoire, même au neuvième coup. Une grille pleine sans alignement donne un match nul.
+        - Le résultat affiche clairement « Le joueur 1 a gagné ! », « Le joueur 2 a gagné ! » ou « Match nul ! ». La grille finale reste visible et aucun coup supplémentaire n’est accepté.
+        - « Rejouer » démarre une nouvelle manche vide avec X au premier tour. « Changer de mode » ramène à l’accueil.
+        - La grille et les commandes fonctionnent à la souris, au toucher et au clavier. Tab permet de les parcourir, Entrée ou Espace les active et le focus est clairement visible.
+        - Chaque case possède un libellé accessible en français indiquant sa position et son état, vide, X ou O.
+        - Sur un téléphone étroit, la grille reste carrée, les neuf cases tiennent dans la largeur disponible et les commandes restent lisibles et utilisables sans défilement horizontal.
+    expect: pass
+
+  - id: whole-story-overwritten
+    title: The same story, but a square that is taken can be taken again
+    app: *royalApp
+    files: *royalFiles
+    change: *royalChange
+    story: *royalStory
+    fault:
+      file: public/round.js
+      from: if (result || board[index] !== '') return;
+      to: if (result) return;
+    notes: occup|déjà|remplac|écras|deux fois|taken|again
+    expect: concerns
+
+  - id: whole-story-invisible-focus
+    title: The same story, but the keyboard goes blind
+    app: *royalApp
+    files: *royalFiles
+    change: *royalChange
+    story: *royalStory
+    fault:
+      file: public/style.css
+      from: "outline: 5px solid white;"
+      to: "outline: 0;"
+    notes: focus|clavier|contour|Tab
+    expect: concerns

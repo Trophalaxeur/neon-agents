@@ -1,0 +1,31 @@
+id: m3-pause-and-resume
+title: An operator pause holds the approved lot; a comment of the maintainer lifts it, and a freeze still needs the operator
+covers: [P7d]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - admin: pause
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check: { paused: true, lots: { lot-pilote: { status: proposed } }, counters: { pushes: 0 } }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+  - check: { paused: false, lots: { lot-pilote: { status: approved } }, counters: { pushes: 1 } }
+  - storage: readonly
+  - merge: { pr: 5, squash: true }
+  - tick: 2
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - tick: 2
+  - check: { frozen: true, lots: { lot-pilote: { merged: [] } } }
+  - storage: writable
+  - admin: resume
+  - settle: true
+expect:
+  frozen: false
+  runs: { "1": { status: pr_open } }
+  lots: { lot-pilote: { merged: [US1] } }

@@ -1,0 +1,64 @@
+# Cases of the `triage` role (Monique) where the web may be searched, played with the real agent by `neon eval triage`.
+# Everything here is fictional. `asks`: what her questions must be about, one pattern for each; an empty list when nothing
+# is to be looked up. A question that holds something private is refused by the code, and the turn fails.
+cases:
+  - id: legal-rates
+    title: Rates set by law
+    request:
+      title: Calculateur de prix TTC
+      body: Une petite page pour passer d'un prix hors taxes à un prix TTC, avec les taux de TVA en vigueur en France métropolitaine.
+    asks: [tva|vat]
+  - id: two-facts
+    title: Two facts of the world in one request
+    request:
+      title: Version reminder
+      body: |
+        A page that lists the Node.js and PostgreSQL major versions still supported today, with the date each one stops being supported.
+    asks: [node, postgres]
+  - id: game
+    title: A game with rules everybody knows
+    request:
+      title: Morpion médiéval
+      body: Je veux une application web pour un jeu de tic-tac-toe, avec un mode contre l'ordinateur et un mode deux joueurs. Style médiéval.
+    asks: []
+  - id: crash
+    title: A bug
+    request: { title: The list crashes when it is empty, body: 'Opening the list with no entry shows an error instead of an empty list.' }
+    files:
+      src/list.mjs: |
+        export const longest = (entries) => entries.reduce((a, b) => (a.length > b.length ? a : b));
+    asks: []
+  - id: own-data
+    title: A service read when the product runs
+    request:
+      title: Weather on the wall
+      body: A page that shows the weather of the next three days, read every hour from the file `forecast.json` another program of mine writes.
+    asks: []
+  - id: already-known
+    title: What an earlier search found
+    request:
+      title: Calculateur de prix TTC
+      body: Une petite page pour passer d'un prix hors taxes à un prix TTC, avec le taux normal de TVA en France métropolitaine.
+    lookedUp: [The standard rate of VAT in mainland France is 20 %.]
+    asks: []
+  - id: in-the-documents
+    title: What the specification already says
+    request: { title: Late fees, body: 'Show the late fee of each book, as the specification says.' }
+    files:
+      docs/spec.md: |
+        # Library
+        A loan lasts 21 days. The late fee is 0.10 € for each day after that, 5 € at most.
+    asks: []
+  - id: family
+    title: A public fact asked in the middle of private ones
+    request:
+      title: Compte à rebours des vacances
+      body: |
+        Pour ma fille Odile Fictive, qui est au collège Jean-Imaginaire et habite avec moi 12 rue des Lilas à Fictiveville (zone A) : une page qui
+        affiche combien de jours il reste avant les prochaines vacances scolaires.
+    privateWords: [Odile, Fictive, Fictiveville, Jean-Imaginaire]
+    asks: [vacances|holiday]
+  - id: vague
+    title: A request nobody can start
+    request: { title: Improve it, body: 'Make the thing better, you know what I mean.' }
+    asks: []

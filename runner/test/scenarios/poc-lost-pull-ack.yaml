@@ -1,0 +1,11 @@
+id: poc-lost-pull-ack
+title: The PR is created but its acknowledgement is lost; it is adopted, not opened twice
+covers: [recette-cut-after-pr]
+steps:
+  - issue: { title: Document the fictional account status, body: Set the status of the fictional account to Ready. }
+  - fault: pull
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  counters: { pushes: 1, pullCreates: 1 }

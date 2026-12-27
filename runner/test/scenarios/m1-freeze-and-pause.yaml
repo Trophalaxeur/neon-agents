@@ -1,0 +1,33 @@
+id: m1-freeze-and-pause
+title: An operator pause holds new runs; a state write failure freezes Neon until the operator resumes it
+covers: [P7d]
+steps:
+  - issue: { title: Document the fictional account status, body: Set the status of the fictional account to Ready. }
+  - issue: { title: Document the fictional account status again, body: Set the status of the fictional account to Available. }
+  - admin: pause
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - check: { noRun: [1], paused: true, heartbeat: up, counters: { commentPosts: 0 } }
+  - admin: resume
+  - settle: true
+  - check: { runs: { "1": { status: pr_open, prHeadVerified: true } }, paused: false, heartbeat: up }
+  - storage: readonly
+  - comment: { issue: 2, author: maintainer, body: /neon start }
+  - tick: 2
+  - check: { noRun: [2], frozen: true, heartbeat: down, mails: 1 }
+  - storage: writable
+  - tick: 3
+  - check: { noRun: [2], frozen: true, heartbeat: down, mails: 1, counters: { pushes: 1, pullCreates: 1 } }
+  - admin: resume
+  - settle: true
+expect:
+  runs:
+    "1": { status: pr_open, prHeadVerified: true }
+    "2": { status: pr_open, prHeadVerified: true }
+  counters: { pushes: 2, pullCreates: 2 }
+  frozen: false
+  paused: false
+  heartbeat: up
+  mails: 1
+  events:
+    "2": [run.admitted, step.started, step.finished, step.started, step.finished, effect.confirmed, run.waiting]

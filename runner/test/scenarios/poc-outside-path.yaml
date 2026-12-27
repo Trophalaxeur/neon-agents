@@ -1,0 +1,16 @@
+id: poc-outside-path
+title: A candidate that touches a path outside the policy never reaches verification or publication
+covers: [P8c]
+steps:
+  - issue:
+      title: Document the fictional account status
+      body: |
+        Set the status of the fictional account to Ready.
+        neon-sim: outside
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: blocked } }
+  counters: { pushes: 0, pullCreates: 0, commentPosts: 1 }
+  branches: { neon/issue-1: absent }
+  mainUnchanged: true

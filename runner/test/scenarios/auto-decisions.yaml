@@ -1,0 +1,22 @@
+id: auto-decisions
+title: A decision sends the change back at most twice, then the change is taken as it is
+covers: [P6, P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: insist\nneon-sim: later\nneon-sim: us1 contested" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  lots: { lot-1: { status: done, merged: [US1] }, lot-4: { status: done } }
+  mailed: ["#4 is done"]
+  commented:
+    "1":
+      - "**Ginette** (user) decides in a few minutes, or leaves it to you if it is critical."
+      - "**Next**: nothing to do. **Ginette** (user) answers D1, D2 above in a few minutes, or leaves it to you. Nothing is merged before that."
+      - "**Ginette** (user) answers D1 with `simplify`: send it back for the smaller option."
+      - "**Ginette** (user) answers D2 with `fix`: send it back to have this corrected."
+      - "**Ginette** (user) answers D3 with `keep`: merge the change as it is."

@@ -1,0 +1,26 @@
+id: desk-report-retold
+title: A report that leaves something out is sent back, and names what went wrong and who stepped in
+frontDesk: {}
+testEnvironment: [failed]
+steps:
+  - issue: { title: Medieval board, body: "A medieval board.\n\nneon-sim: forgetful" }
+  - tick: 3
+  - fault: push
+    project: medieval-board
+  - tick: 2
+  - note: Claude restarted the browser by hand.
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed } }
+    closed: [1]
+    commented:
+      1:
+        - "### Ce qui a coincé, et la suite"
+        - "Marcel does not get the answer of GitHub to one write"
+        - "Marcel cannot put the application online"
+        - "### Qui est intervenu"
+        - "operator Claude restarted the browser by hand."
+    mailed: ["Medieval board is done, but not online"]
+    events:
+      1: [run.admitted, step.started, step.finished, step.started, step.finished, effect.intent, run.finished]

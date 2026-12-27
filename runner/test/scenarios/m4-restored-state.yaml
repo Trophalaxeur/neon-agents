@@ -1,0 +1,38 @@
+id: m4-restored-state
+title: On an older copy of its state Neon adopts what GitHub holds already, asks about an open pull request it does not know, and repeats nothing
+covers: [P7a]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - state: backup
+  - settle: true
+  - check: { pulls: { "5": open } }
+  - state: restore
+  - settle: true
+  - check:
+      runs: { "1": { status: blocked } }
+      counters: { issueCreates: 3, pullCreates: 1, pushes: 1 }
+      commented: { "1": ["Pull request #5 of US1 is open, but this state does not know it"] }
+  - merge: { pr: 5, squash: true }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+  - check:
+      lots: { lot-pilote: { status: approved, merged: [US1] } }
+      pulls: { "5": merged, "6": open }
+      gates: [{ issue: 1, rule: merge-proof, verdict: allowed }]
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - state: backup
+  - settle: true
+  - check: { lots: { lot-pilote: { status: done } }, counters: { pullCreates: 3, merges: 2 } }
+  - state: restore
+  - settle: true
+expect:
+  lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
+  counters: { issueCreates: 3, pullCreates: 3, merges: 2 }
+  journal: [.neon/journal/lot-pilote/v1-us2.md, .neon/journal/lot-pilote/v1-us3.md]

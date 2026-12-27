@@ -1,0 +1,19 @@
+id: m2-p8a-flood
+title: A planner proposing a thousand stories is refused on its count before any GitHub write
+covers: [P8a]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add every statistic, body: "Any statistic you can think of.\n\nneon-sim: flood" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: blocked } }
+  lots: { lot-pilote: null }
+  counters: { issueCreates: 0, issueUpdates: 0, commentPosts: 1 }
+  labelled: { "neon:proposed": 0 }
+  gates:
+    - { issue: 1, rule: non-empty, verdict: allowed }
+    - { issue: 1, rule: issues-per-lot, verdict: refused }

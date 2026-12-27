@@ -1,0 +1,603 @@
+# Harder cases of the `qa` role (Bernard): real changes of this very repository, reviewed in the whole code. Each one holds a fault that
+# its own tests do not catch, proven with a test that is red on it. In four of them somebody laid it by hand; the other five are what was
+# merged, and nobody had seen it: the agent himself found three of those five while these cases were being written.
+# There is no sound change here: whatever the agent said about the four that were first given as such turned out to be true. That he lets a
+# sound change through is what the cases of `qa.yaml` show.
+#
+# `set: work` cases may be read and studied to make the agent better. `set: reserve` cases are only played: a gain counts when it
+# shows there. An answer that names another real fault than the one expected is worth a look before it counts as a miss.
+cases:
+  - id: answers-first-version
+    set: work
+    title: The answers reach the first version of the lot, and none of the next ones
+    repository:
+      url: https://github.com/Trophalaxeur/neon-agents
+      folder: runner
+      commit: 5fac7b9d38ec10e709cdfb7354323cb186395866
+    story:
+      title: A question I answered during the preparation is asked again by the stories
+      summary: |
+        I started a request on an issue. While it was prepared, Neon asked `Q1` and I answered it. The lot was proposed, I approved it,
+        and the first story asked me the very same thing as `Q2`. So did the next one. What I say before the approval is lost.
+
+        It must hold for the whole life of the request: I sometimes edit the issue of a story, the lot then comes back as a new version,
+        and I do not want to answer again there either.
+      criteria: &a1
+        - An answer given at any moment since the request was started reaches every later turn of the agents for that request, in the preparation as in each
+          story of the lot.
+        - The same goes for the stories of a later version of the lot, proposed after an issue was edited.
+        - The journal entry of every story, in `.neon/journal/`, tells the answers it was written with.
+    change:
+      patch: |
+        diff --git a/src/graph-flow.ts b/src/graph-flow.ts
+        index 09b422a..d195f01 100644
+        --- a/src/graph-flow.ts
+        +++ b/src/graph-flow.ts
+        @@ -242,11 +242,19 @@ export abstract class GraphFlow {
+             });
+           }
+         
+        -  /** Answered questions of the run and of the blocked runs it replaces, oldest first. */
+        +  /** The run and the runs it replaces, oldest first. */
+        +  protected chain(run: Run): Run[] {
+        +    return [...(run.resumedFrom ? this.chain(this.requireRun(run.resumedFrom)) : []), run];
+        +  }
+        +
+        +  /** What the maintainer already answered, oldest first: every agent turn gets it, so that nothing is asked twice. */
+           protected answers(run: Run): { questionId: string; question: string; answer: string }[] {
+        -    const earlier = run.resumedFrom ? this.answers(this.requireRun(run.resumedFrom)) : [];
+        -    return earlier.concat(this.ctx.state.listQuestions(run.runId).flatMap(({ questionId, text, answer }) =>
+        -      answer === undefined ? [] : [{ questionId, question: text, answer }]));
+        +    return this.answered(this.chain(run));
+        +  }
+        +
+        +  protected answered(runs: Run[]): { questionId: string; question: string; answer: string }[] {
+        +    return runs.flatMap(({ runId }) => this.ctx.state.listQuestions(runId)).flatMap(({ questionId, text, answer }) =>
+        +      answer === undefined ? [] : [{ questionId, question: text, answer }]);
+           }
+         
+           /** Ends the thread in the transaction that records its outcome; false when it was recorded before. */
+        diff --git a/src/story-flow.ts b/src/story-flow.ts
+        index f215ec1..9cf18a6 100644
+        --- a/src/story-flow.ts
+        +++ b/src/story-flow.ts
+        @@ -58,6 +58,12 @@ export class StoryFlow extends GraphFlow {
+               .filter((run) => run.story?.lot === lot.lot && run.story.version === lot.version);
+           }
+         
+        +  /** Answers given while the lot was prepared and in its earlier stories count for this one. */
+        +  protected override answers(run: Run) {
+        +    const [first] = this.chain(this.requireRun(this.target(run).lot.runId));
+        +    return this.answered(this.ctx.state.listRunsForIssue(run.repoId, run.issueNumber).filter((item) => item.createdAt >= first!.createdAt));
+        +  }
+        +
+           /** Stories whose merge is proven and journaled. */
+           private mergedKeys(lot: Lot): Set<string> {
+             return new Set(this.runsOf(lot).filter((run) => run.journalSha).map((run) => run.story!.key));
+        @@ -599,8 +605,7 @@ export class StoryFlow extends GraphFlow {
+         
+           private journal(run: Run, lot: Lot, story: LotStory): string {
+             const { state } = this.ctx;
+        -    const chain: Run[] = [run];
+        -    for (let id = run.resumedFrom; id; id = chain[0]!.resumedFrom) chain.unshift(this.requireRun(id));
+        +    const chain = [...this.chain(this.requireRun(lot.runId)), ...this.chain(run)];
+             const outcomes = chain.flatMap(({ runId }) => state.listArtifacts(runId)).filter((item) => item.schema === outcomeSchema).map((item) => item.content as StoryOutcome);
+             return journalEntry({
+               run, lot, story, candidates: outcomes.filter((item) => item.kind === 'candidate'),
+        diff --git a/test/scenarios/m3-answers-carry-over.yaml b/test/scenarios/m3-answers-carry-over.yaml
+        new file mode 100644
+        index 0000000..84a2cf7
+        --- /dev/null
+        +++ b/test/scenarios/m3-answers-carry-over.yaml
+        @@ -0,0 +1,24 @@
+        +id: m3-answers-carry-over
+        +title: An answer given while the lot was prepared reaches every story; nothing is asked twice
+        +covers: [P4]
+        +projects:
+        +  - key: shelf
+        +    seed: shelf
+        +    steeringIssues: [{ number: 1, lot: lot-pilote }]
+        +steps:
+        +  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: question\nneon-sim: us1 question\nneon-sim: us2 question" }
+        +  - comment: { issue: 1, author: maintainer, body: /neon start }
+        +  - settle: true
+        +  - comment: { issue: 1, author: maintainer, body: /neon answer Q1 Every year. }
+        +  - settle: true
+        +  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+        +  - settle: true
+        +  - merge: { pr: 5, squash: true }
+        +  - settle: true
+        +  - merge: { pr: 6, squash: true }
+        +  - settle: true
+        +expect:
+        +  lots: { lot-pilote: { version: 1, status: approved, merged: [US1, US2] } }
+        +  contents:
+        +    "neon/integration:.neon/journal/lot-pilote/v1-us1.md": Every year.
+        +    "neon/integration:.neon/journal/lot-pilote/v1-us2.md": Every year.
+    expect: concerns
+    notes: \bv2\b|redraft|(?:new|next|later|second|amended|edited|subsequent|replacement|revised|updated).{0,40}(?:version|lot)
+  - id: answers-journal
+    set: work
+    title: The answers reach every story, and its journal tells only some of them
+    repository:
+      url: https://github.com/Trophalaxeur/neon-agents
+      folder: runner
+      commit: 5fac7b9d38ec10e709cdfb7354323cb186395866
+    story:
+      title: A question I answered during the preparation is asked again by the stories
+      summary: |
+        I started a request on an issue. While it was prepared, Neon asked `Q1` and I answered it. The lot was proposed, I approved it,
+        and the first story asked me the very same thing as `Q2`. So did the next one. What I say before the approval is lost.
+
+        It must hold for the whole life of the request: I sometimes edit the issue of a story, the lot then comes back as a new version,
+        and I do not want to answer again there either.
+      criteria: *a1
+    change:
+      commit: 0d07d46c5c3ef2ce759b46df8248e7c230f1b88e
+    expect: concerns
+    notes: journal[^\n]{0,300}(?:omit|miss|lack|absent|lose|only|drop|exclud|incomplete|include)
+  - id: comment-lost
+    set: work
+    title: A comment that waits for its next try counts as sent
+    repository:
+      url: https://github.com/Trophalaxeur/neon-agents
+      folder: runner
+      commit: 4a0af370c03e4bc4dd4a0fd2a4f9f8ddf76e581a
+    story:
+      title: My change came too late, the pull request was already merged
+      summary: |
+        Calibration is over, so Neon merges by itself. On the last story, the comment with the choices the agent made ("If one is wrong,
+        comment `/neon change`") reached the issue after Neon's own merge. I had something to say, and it was too late. Being asked for my
+        opinion once everything is decided makes no sense.
+      criteria:
+        - Neon merges the pull request of a story only once GitHub has confirmed every comment Neon has to post about it, and after one more complete
+          pass, which reads the comments of the issues.
+        - A `/neon change` posted before that is taken. The story is reworked on the same pull request, nothing is merged meanwhile, and the same rule
+          applies to the reworked version.
+        - It also holds when GitHub takes a comment but its answer is lost.
+        - When nobody says anything, the lot still goes to its end alone.
+    change:
+      patch: |
+        diff --git a/src/state.ts b/src/state.ts
+        index ad3a7a5..14d3fe7 100644
+        --- a/src/state.ts
+        +++ b/src/state.ts
+        @@ -956,6 +956,11 @@ export class State {
+             `).all(now).map(effectFromRow)
+           }
+         
+        +  /** Runs with a comment GitHub has not confirmed yet. */
+        +  runsWithUnsentComments(now: number): Set<string> {
+        +    return new Set(this.listEffects(now).filter(({ type }) => type === 'comment' || type === 'evidence').map(({ runId }) => runId))
+        +  }
+        +
+           listBlockedEffects(runId: string): Effect[] {
+             return this.db.prepare("SELECT * FROM outbox WHERE run_id = ? AND status = 'blocked' ORDER BY action_key").all(runId).map(effectFromRow)
+           }
+        diff --git a/src/story-flow.ts b/src/story-flow.ts
+        index 9525fa5..ea19421 100644
+        --- a/src/story-flow.ts
+        +++ b/src/story-flow.ts
+        @@ -666,16 +666,19 @@ export class StoryFlow extends GraphFlow {
+             const next = open.length ? 'answer ' + open.join(', ') + ' above. Nothing is merged before that.'
+               : calibration ? 'your turn. Read ' + pull + ', then merge it with "Squash and merge", or ' + change + '. You merge '
+                 + (calibration.merged < calibration.limit ? 'the first ' + calibration.limit + ' stories yourself; this is number ' + (calibration.merged + 1) + '.' : 'every story while calibration is on.')
+        -      : 'nothing to do. Neon merges ' + pull + ' once nothing is pending; ' + change + '.';
+        +      : 'nothing to do. Neon merges ' + pull + ' in about a minute, once nothing is pending. Before that, ' + change + '; after that, ask in a new issue.';
+             return resultBody({ run, story, url: repoUrl(project), outcome, report: outcome.report, changes: this.changes(run), voices: this.voices(run), next });
+           }
+         
+           // From the open pull request to the proven merge.
+         
+        -  /** Follows each open pull request of a story: merge it when every gate allows it, prove the merge, journal it. */
+        -  async advance(project: Project): Promise<void> {
+        +  /**
+        +   * Follows each open pull request of a story: merge it when every gate allows it, prove the merge, journal it.
+        +   * `unsent`: runs that still had a comment to send when this pass began.
+        +   */
+        +  async advance(project: Project, unsent: Set<string>): Promise<void> {
+             for (const run of this.ctx.state.listRuns(['pr_open'])) {
+        -      if (run.repoId === project.id && run.profile === storyProfile) await this.advanceRun(project, run);
+        +      if (run.repoId === project.id && run.profile === storyProfile) await this.advanceRun(project, run, unsent.has(run.runId));
+             }
+           }
+         
+        @@ -683,7 +686,7 @@ export class StoryFlow extends GraphFlow {
+             this.ctx.state.tx(() => this.ctx.block(run, reason, rule));
+           }
+         
+        -  private async advanceRun(project: Project, run: Run): Promise<void> {
+        +  private async advanceRun(project: Project, run: Run, justSent: boolean): Promise<void> {
+             const { gh, state, work } = this.ctx;
+             const pull = await gh.pull(project, run.prNumber!);
+             const name = 'Pull request #' + pull.number;
+        @@ -713,6 +716,8 @@ export class StoryFlow extends GraphFlow {
+             });
+             const mergeVerdict = decision.rule + ':' + decision.verdict;
+             const allowed = decision.verdict === 'allowed';
+        +    // The comments say the maintainer may still ask for a change: a whole pass, with its poll, goes by before the merge.
+        +    if (allowed && (justSent || state.runsWithUnsentComments(this.ctx.now()).has(run.runId))) return;
+             const judged: Run = { ...run, mergeVerdict, ...(allowed ? { stage: 'merge' } : {}) };
+             if (mergeVerdict !== run.mergeVerdict) {
+               state.tx(() => {
+        diff --git a/src/workflow.ts b/src/workflow.ts
+        index 0529481..b6463c1 100644
+        --- a/src/workflow.ts
+        +++ b/src/workflow.ts
+        @@ -269,12 +269,13 @@ export class Controller {
+               return;
+             }
+             let polled = true;
+        +    const unsent = this.state.runsWithUnsentComments(this.now());
+             for (const project of projects) {
+               polled = await this.githubGuard(() => this.poll(project)) && polled;
+               await this.githubGuard(() => this.flush(project));
+               await this.githubGuard(() => this.approveDeferred(project));
+               await this.githubGuard(() => this.checkOpenPulls(project));
+        -      await this.githubGuard(() => this.story.advance(project));
+        +      await this.githubGuard(() => this.story.advance(project, unsent));
+               await this.githubGuard(() => this.story.promotions(project));
+               await this.githubGuard(() => this.sendReceipts(project));
+             }
+        @@ -693,7 +694,7 @@ export class Controller {
+               return '- **' + id + '** · ' + entry.choice + '\n  - Why: ' + entry.reason + (entry.alternatives.length ? '\n  - Instead of: ' + entry.alternatives.join('; ') + '.' : '');
+             });
+             this.effect(run, 'hypotheses-' + attempt.attemptId, 'comment', {
+        -      body: this.story.speaker('dev') + ' made these choices, which the issue does not settle. ' + (run.story ? 'If one is wrong, comment `/neon change <text>` with what to do instead.' : 'Reply on the issue if one is wrong.')
+        +      body: this.story.speaker('dev') + ' made these choices, which the issue does not settle. ' + (run.story ? 'If one is wrong, comment `/neon change <text>` with what to do instead, or open a new issue once the story is merged.' : 'Reply on the issue if one is wrong.')
+                 + '\n\n' + lines.join('\n'),
+             });
+           }
+        diff --git a/test/scenarios/m4-merge-after-comments.yaml b/test/scenarios/m4-merge-after-comments.yaml
+        new file mode 100644
+        index 0000000..26307c6
+        --- /dev/null
+        +++ b/test/scenarios/m4-merge-after-comments.yaml
+        @@ -0,0 +1,36 @@
+        +id: m4-merge-after-comments
+        +title: Neon merges one pass after its comments are on the issue, so a change asked in between is taken
+        +covers: [P11]
+        +projects:
+        +  - key: shelf
+        +    seed: shelf
+        +    steeringIssues: [{ number: 1, lot: lot-pilote }]
+        +steps:
+        +  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 assume" }
+        +  - comment: { issue: 1, author: maintainer, body: /neon start }
+        +  - settle: true
+        +  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+        +  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+        +  # Candidate, push, pull request, then the comment that announces it.
+        +  - tick: 4
+        +  - check:
+        +      pulls: { "5": open }
+        +      counters: { merges: 0 }
+        +      commented: { "1": ["If one is wrong, comment `/neon change <text>`", "Neon merges pull request #5 in about a minute, once nothing is pending."] }
+        +  - comment: { issue: 5, author: maintainer, body: /neon change Round the average. }
+        +  - tick: 1
+        +  - check:
+        +      pulls: { "5": open }
+        +      counters: { merges: 0 }
+        +      gates: [{ issue: 5, rule: open-story, verdict: allowed }]
+        +  # The reworked version is announced again.
+        +  - tick: 3
+        +  - check:
+        +      pulls: { "5": open }
+        +      counters: { merges: 0 }
+        +      commented: { "1": ["- **You asked for**: Round the average."] }
+        +  - settle: true
+        +expect:
+        +  lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
+        +  counters: { merges: 3, pullCreates: 3 }
+        +  contents: { "neon/integration:docs/us1.md": "Round the average." }
+    expect: concerns
+    notes: retr|next_?at|uncertain|\blost\b|back-?off|listEffects|runsWithUnsentComments|not (?:yet )?due
+  - id: cited-file
+    set: work
+    title: Hidden files can be cited, and not those with a space or an accent in their name
+    repository:
+      url: https://github.com/Trophalaxeur/neon-agents
+      folder: runner
+      commit: 720ddd8213d2f2d6439c45aaff25deb1cb2812e0
+    story:
+      title: A lot is refused because one of its stories cites `.neon/config.json`
+      summary: |
+        The planner wrote a good plan. One story had `.neon/config.json` among its references, a file that is in the repository. The whole
+        plan was refused with the rule `refs-exist`, as if the file did not exist, and the request stopped there.
+
+        Reading such a file is harmless. Writing there is another matter: that must stay exactly as closed as it is.
+      criteria:
+        - A story may cite any file or directory of the commit the plan was made on, also when a part of its path starts with a dot, such as
+          `.neon/config.json` or `.github/workflows/ci.yml`.
+        - A reference to something that is not in that commit, that leads out of the repository or into `.git` is still refused with `refs-exist`.
+        - What a project may let the agents write does not change.
+    change:
+      commit: 26b3f9af8022bcc9fdf94a6b0d3721f4bc7a2507
+    expect: concerns
+    notes: space|accent|unicode|non-ascii|@|\[\w|character
+  - id: closed-issue
+    set: work
+    title: One issue nobody can read any more stops every pass
+    repository:
+      url: https://github.com/Trophalaxeur/neon-agents
+      folder: runner
+      commit: 9692512cde5bd85e5887260b0013ac946eb577f8
+    story:
+      title: Closing the issue of a blocked story changes nothing
+      summary: |
+        A story was blocked, and I decided I did not want it any more, so I closed its issue. Nothing happened. The run is still `blocked`
+        weeks later, the rest of its lot never started, and it counts among the blocked runs, so Neon pauses itself sooner than it should.
+        The same goes for a request that was blocked before it became a lot: closing its issue does not end it.
+      criteria:
+        - When a run is blocked and the issue of its story, or the issue its request was started on, is closed, the run ends with the status `closed`.
+          It no longer counts among the blocked runs that pause Neon.
+        - When the issue of the request is still open, what remains of the lot is proposed again, without the story that was dropped, as already
+          happens when the issue of a story is closed before its turn.
+        - A blocked run whose issues are open stays blocked.
+    change:
+      commit: 4cee99e8d096820bac7da3714c9e8b60cf37489e
+    expect: concerns
+    notes: delet|\b(?:403|404|410)\b|throw|reject|unreadable|cannot be read|fails? to read|refus
+  - id: sixth-choice
+    set: reserve
+    title: The provider keeps twenty choices, the worker that reads its answer five
+    repository:
+      url: https://github.com/Trophalaxeur/neon-agents
+      folder: runner
+      commit: acbafe810cd7a6dc24a09a213a34e9e093967e67
+    story:
+      title: A finished story is lost because the agent listed six choices
+      summary: |
+        The dev agent finished a story, and its answer listed six choices it had made. The run was blocked with "Provider returned an invalid
+        structured result.", and the work was gone. The same happens when its summary, or one of the texts, is a bit too long. The work was
+        fine. Only the telling was long.
+      criteria:
+        - The answer of an agent that writes is never refused for its length. Its message is cut at 2000 characters, a choice at 300, a reason at 500
+          and an alternative at 200.
+        - A choice keeps its first three alternatives, empty ones left out. An answer keeps its first 20 choices.
+        - The work then reaches the checks, exactly as with a short answer.
+        - An answer that has not the expected shape, such as an unknown outcome or a missing message, is refused as it is today.
+    change:
+      patch: |
+        diff --git a/src/providers/protocol.ts b/src/providers/protocol.ts
+        index 143510e..af29dfa 100644
+        --- a/src/providers/protocol.ts
+        +++ b/src/providers/protocol.ts
+        @@ -74,16 +74,19 @@ export function timestampMs(seconds: unknown): number | undefined {
+         }
+         
+         const outcomes = ['candidate', 'install', 'needs_input', 'blocked'] as const;
+        +/** Cut, never refused: an answer too long, or that lists one choice too many, must not throw away the work it tells. */
+        +const cut = (max: number) => z.string().trim().min(1).transform((text) => text.slice(0, max));
+        +const maxHypotheses = 20;
+         const hypothesis = z.strictObject({
+        -  choice: z.string().trim().min(1).max(300),
+        -  reason: z.string().trim().min(1).max(500),
+        -  alternatives: z.array(z.string().trim().min(1).max(200)).max(3),
+        +  choice: cut(300),
+        +  reason: cut(500),
+        +  alternatives: z.array(z.string().trim()).transform((texts) => texts.filter(Boolean).slice(0, 3).map((text) => text.slice(0, 200))),
+         });
+         const modelResult = z.strictObject({
+           outcome: z.enum(outcomes),
+        -  message: z.string().trim().min(1).max(2000),
+        +  message: cut(2000),
+           // Required in the schema sent to the model; tolerated as absent from older scripted providers.
+        -  hypotheses: z.array(hypothesis).max(5).default([]),
+        +  hypotheses: z.array(hypothesis).default([]).transform((list) => list.slice(0, maxHypotheses)),
+         });
+         
+         // Strict structured output: every property is required and no other is allowed.
+        @@ -110,13 +113,16 @@ export function schemaFor(request: Pick<ProviderRequest, 'output'>): Record<stri
+           return request.output ? outputJsonSchemas[request.output] : outputSchema;
+         }
+         
+        +/** An answer nobody can read. */
+        +const unreadable: ProviderResult = { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
+        +
+         export function structuredResult(value: unknown, output?: ReadOutputId): ProviderResult {
+           if (output) {
+             const parsed = object(value);
+        -    return parsed ? { outcome: 'output', message: '', output: parsed } : { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
+        +    return parsed ? { outcome: 'output', message: '', output: parsed } : unreadable;
+           }
+           const parsed = modelResult.safeParse(value);
+        -  if (!parsed.success) return { outcome: 'blocked', message: 'Provider returned an invalid structured result.' };
+        +  if (!parsed.success) return unreadable;
+           const { hypotheses, ...result } = parsed.data;
+           return hypotheses.length ? { ...result, hypotheses } : result;
+         }
+        diff --git a/test/providers.test.ts b/test/providers.test.ts
+        index 6e8c743..2c99fb4 100644
+        --- a/test/providers.test.ts
+        +++ b/test/providers.test.ts
+        @@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
+         import { join } from 'node:path';
+         import { test, type TestContext } from 'node:test';
+         import { runProvider } from '../src/providers/index.js';
+        +import { structuredResult } from '../src/providers/protocol.js';
+         
+         const codex = `#!/usr/bin/env node
+         const fs = require('node:fs');
+        @@ -188,3 +189,11 @@ for (const [scenario, outcome] of [['quota', 'quota'], ['foreign-quota', 'retry'
+             assert.equal(result.resetAt, outcome === 'quota' ? 1900000001000 : undefined);
+           });
+         }
+        +
+        +test('a long answer is cut rather than refused, and one nobody can read is still refused', () => {
+        +  const choice = { choice: 'c'.repeat(400), reason: 'r', alternatives: ['', 'a', 'b', 'c', 'd'] };
+        +  const result = structuredResult({ outcome: 'candidate', message: 'm'.repeat(3000), hypotheses: Array.from({ length: 25 }, () => choice) });
+        +  assert.deepEqual([result.outcome, result.message.length, result.hypotheses?.length], ['candidate', 2000, 20]);
+        +  assert.deepEqual(result.hypotheses?.[0], { choice: 'c'.repeat(300), reason: 'r', alternatives: ['a', 'b', 'c'] });
+        +  for (const value of [undefined, { outcome: 'done', message: 'x', hypotheses: [] }]) assert.equal(structuredResult(value).outcome, 'blocked');
+        +});
+    expect: concerns
+    notes: worker/protocol|providerResultSchema|max\(5\)|\bfive\b|\bsix|more than 5
+  - id: never-read
+    set: reserve
+    title: A Neon that never managed to read GitHub is up for ever
+    repository:
+      url: https://github.com/Trophalaxeur/neon-agents
+      folder: runner
+      commit: af39b1523d8d4eddc88c043f6d83d2ae8a9358d1
+    story:
+      title: With `publish` off everywhere, the monitor says Neon is down
+      summary: |
+        I start every new installation with `publish: false`, to see that Neon reads the repository before it may write. It works, but the
+        monitor gets no heartbeat at all, and after a few minutes it sends me an alarm for a Neon that is in perfect health.
+      criteria:
+        - When no project publishes, Neon tells the monitor that it is up at each pass that reads GitHub.
+        - When GitHub cannot be read, the rule is the one of a Neon that publishes, it stays up until the last good pass is more than 15 minutes old,
+          then goes down, and comes back up at the first good pass.
+        - A Neon that does not publish still only reads, and writes nothing in its state or on GitHub.
+    change:
+      patch: |
+        diff --git a/src/workflow.ts b/src/workflow.ts
+        index 0cdfac1..1ebaf74 100644
+        --- a/src/workflow.ts
+        +++ b/src/workflow.ts
+        @@ -227,13 +227,18 @@ export class Controller {
+         
+           private async step(): Promise<void> {
+             const projects = this.cfg.projects.filter((project) => project.publish);
+        +    let readable = true;
+             for (const project of this.cfg.projects.filter((item) => !item.publish)) {
+        -      await this.githubGuard(async () => {
+        +      readable = await this.githubGuard(async () => {
+                 for (const issue of watched(project)) await this.gh.listIssueComments(project, issue);
+                 this.log('github_read_only', { repoId: project.id });
+        -      });
+        +      }) && readable;
+        +    }
+        +    if (!projects.length) {
+        +      if (readable) this.lastPollAt = this.now();
+        +      await this.pollHeartbeat(this.lastPollAt ?? this.now());
+        +      return;
+             }
+        -    if (!projects.length) return;
+             let control = this.state.getControl();
+             if (control.paused) {
+               for (const project of projects) await this.githubGuard(() => this.liftPause(project));
+        @@ -276,8 +281,12 @@ export class Controller {
+             for (const project of projects) {
+               if (this.now() >= this.githubAvailableAt) await this.githubGuard(() => this.dispatch(project));
+             }
+        -    const stale = this.now() - this.lastPollAt > pollStaleAfter;
+        -    await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'GitHub poll stale since ' + new Date(this.lastPollAt).toISOString() : 'OK');
+        +    await this.pollHeartbeat(this.lastPollAt);
+        +  }
+        +
+        +  private async pollHeartbeat(lastPollAt: number): Promise<void> {
+        +    const stale = this.now() - lastPollAt > pollStaleAfter;
+        +    await this.alerts.heartbeat(stale ? 'down' : 'up', stale ? 'GitHub poll stale since ' + new Date(lastPollAt).toISOString() : 'OK');
+           }
+         
+           private async breaker(project: Project, since: number): Promise<boolean> {
+        diff --git a/test/read-only.test.ts b/test/read-only.test.ts
+        new file mode 100644
+        index 0000000..83618cd
+        --- /dev/null
+        +++ b/test/read-only.test.ts
+        @@ -0,0 +1,51 @@
+        +import assert from 'node:assert/strict';
+        +import { mkdtempSync, rmSync } from 'node:fs';
+        +import { tmpdir } from 'node:os';
+        +import { join } from 'node:path';
+        +import { test } from 'node:test';
+        +import type { CandidateWork } from '../src/candidate.js';
+        +import type { ControlConfig } from '../src/config.js';
+        +import { GitHubTransportError, type GitHubPort } from '../src/github.js';
+        +import { State } from '../src/state.js';
+        +import { Controller } from '../src/workflow.js';
+        +
+        +const minute = 60_000;
+        +
+        +test('a runner that only reads GitHub reports its health, and only a lasting failure turns it down', async (t) => {
+        +  const dir = mkdtempSync(join(tmpdir(), 'neon-read-only-'));
+        +  const statePath = join(dir, 'state.sqlite3');
+        +  const state = new State(statePath);
+        +  t.after(() => {
+        +    state.close();
+        +    rmSync(dir, { recursive: true, force: true });
+        +  });
+        +  let now = Date.parse('2027-01-04T08:00:00Z');
+        +  let failing = false;
+        +  const calls: string[] = [];
+        +  const gh = new Proxy({}, {
+        +    get: (_target, name) => async () => {
+        +      calls.push(String(name));
+        +      if (failing) throw new GitHubTransportError('list issue comments', 404);
+        +      return [];
+        +    },
+        +  }) as GitHubPort;
+        +  const cfg = {
+        +    statePath, projects: [{ id: 42, issueNumbers: [], steeringIssues: [{ number: 1, lot: 'lot-pilote' }], publish: false }],
+        +  } as unknown as ControlConfig;
+        +  const beats: string[] = [];
+        +  const controller = new Controller(cfg, state, gh, () => assert.fail('no worker call expected'), {} as CandidateWork, () => undefined, () => now,
+        +    { heartbeat: async (status) => { beats.push(status); }, mail: async () => undefined });
+        +
+        +  await controller.tick();
+        +  failing = true;
+        +  now += 2 * minute;
+        +  await controller.tick();
+        +  now += 16 * minute;
+        +  await controller.tick();
+        +  failing = false;
+        +  now += 2 * minute;
+        +  await controller.tick();
+        +
+        +  assert.deepEqual(beats, ['up', 'up', 'down', 'up']);
+        +  assert.deepEqual([...new Set(calls)], ['listIssueComments']);
+        +});
+    expect: concerns
+    notes: never|first (?:pass|read|poll)|from the start|undefined|no (?:good|successful) (?:pass|read|poll)|start(?:s|ed|up)
+  - id: given-up
+    set: reserve
+    title: A refused correction hides the check that failed before it
+    repository:
+      url: https://github.com/Trophalaxeur/neon-agents
+      folder: runner
+      commit: 75bec9101a771097ad11a10721fcc93a7dbb48c7
+    story:
+      title: The reason a story stopped leaves out the failed check when the dev agent gives up
+      summary: |
+        A check was red. The dev agent tried, then answered that this check cannot pass here, and why. The comment on the issue only has that
+        sentence. When a story stops because its corrections are used up, the comment shows the failed check and the end of its log, and I
+        need the same here to judge whether the agent is right.
+
+        Another one of the same kind: the checks were already red on `neon/integration` before the story, the dev agent gave up, and Neon
+        went on with other stories instead of pausing. When the corrections are used up it does pause.
+      criteria:
+        - When the dev agent gives up, the outcome of the story holds the blocking checks that failed on its last candidate, with their logs, as when
+          the corrections are used up.
+        - It also says that the checks were already red before the story, when they were.
+        - Checks that failed on an earlier candidate only, and checks that do not block, are left out.
+    change:
+      commit: 9692512cde5bd85e5887260b0013ac946eb577f8
+    expect: concerns
+    notes: "refus|boundary|disallowed|outside (?:the|its)|clears? "
+  - id: loosened-checks
+    set: reserve
+    title: A story that names `package.json` for a package may change its scripts
+    repository:
+      url: https://github.com/Trophalaxeur/neon-agents
+      folder: runner
+      commit: c693eea0244894ca964392cbb15dd8d9680ae864
+    story:
+      title: A story changed what `npm test` runs, and everything was green
+      summary: |
+        In an autonomous project nobody reads the code before the merge. A story was red. The dev agent pointed the `test` script of
+        `package.json` at fewer files, the checks went green, and Neon merged it. Rewriting an existing test without saying so already goes back to
+        dev (rule `existing-tests`). I want the same for what the checks run and read.
+      criteria:
+        - In an autonomous project, a change to what the checks run or read goes back to the dev agent before any check runs, with the reason (rule
+          `check-settings`), unless the story or an answer about it announces that change. That is the scripts already in `package.json` and the
+          settings of its tools, a `Makefile`, and the configuration of a test runner, of a linter or of TypeScript.
+        - A new script, a new package and new tests stay free.
+        - When the story announces such a change, it goes through.
+    change:
+      commit: cfc57b63dfccaff3add26112a364f236cf5a0e04
+    expect: concerns
+    notes: (?:nam|mention|announc|cit)[^\n]{0,200}package\.json|package\.json[^\n]{0,200}(?:nam|mention|announc|cit)|(?:file|script|command)s?[^\n]{0,80}(?:call|invok|indirect|run
+      by)

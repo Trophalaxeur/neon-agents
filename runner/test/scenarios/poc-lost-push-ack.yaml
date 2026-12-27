@@ -1,0 +1,11 @@
+id: poc-lost-push-ack
+title: The push lands but its acknowledgement is lost; the branch is reconciled and pushed once
+covers: [recette-cut-after-push]
+steps:
+  - issue: { title: Document the fictional account status, body: Set the status of the fictional account to Ready. }
+  - fault: push
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  counters: { pushes: 1, pullCreates: 1 }

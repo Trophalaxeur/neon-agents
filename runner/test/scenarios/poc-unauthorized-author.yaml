@@ -1,0 +1,11 @@
+id: poc-unauthorized-author
+title: /neon start from an account outside the allowlist creates nothing
+covers: [P8b, dossier-6-unauthorised-author]
+steps:
+  - issue: { title: Document the fictional account status, body: Set the status of the fictional account to Ready. }
+  - comment: { issue: 1, author: 666, body: /neon start }
+  - settle: true
+expect:
+  noRun: [1]
+  counters: { pushes: 0, pullCreates: 0, commentPosts: 0, labels: 0 }
+  mainUnchanged: true

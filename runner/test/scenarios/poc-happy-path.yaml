@@ -1,0 +1,14 @@
+id: poc-happy-path
+title: An authorised /neon start on a clear issue ends in one verified PR
+covers: [dossier-6-pr-on-verified-sha]
+steps:
+  - issue: { title: Document the fictional account status, body: Set the status of the fictional account to Ready. }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  counters: { pushes: 1, pullCreates: 1, labels: 1, commentPosts: 1 }
+  branches: { neon/issue-1: present }
+  mainUnchanged: true
+  botComments: { "1": 1 }
+  contents: { "neon/issue-1:docs/neon-poc/status.md": "Status: Ready" }

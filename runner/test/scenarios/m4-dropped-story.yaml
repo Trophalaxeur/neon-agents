@@ -1,0 +1,30 @@
+id: m4-dropped-story
+title: Closing the issue of what is blocked drops it; the rest of the lot is proposed again without that story
+covers: [P7c, P12]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }, { number: 2, lot: lot-two }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 red" }
+  - issue: { title: Something vague, body: "Do better.\n\nneon-sim: planner-blocked" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - comment: { issue: 2, author: maintainer, body: /neon start }
+  - settle: true
+  - check:
+      runs: { "1": { status: blocked }, "2": { status: blocked } }
+      commented: { "1": ["To drop the story, close #3."], "2": ["To drop it, close this issue."] }
+  - close: 2
+  - close: 3
+  - settle: true
+  - check:
+      runs: { "1": { status: waiting_approval }, "2": { status: closed } }
+      commented: { "1": ["Neon proposes lot `lot-pilote@v2`. 2 stories, as their issues read now.", "- US1 (#3): the issue is closed, the story leaves the lot."] }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v2 }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true }, "2": { status: closed } }
+  counters: { pullCreates: 1 }
+  heartbeat: up

@@ -1,0 +1,21 @@
+id: m2-p7a-issue-ack-loss
+title: The first story issue is created but its acknowledgement is lost; after a restart Neon adopts it and the lot still has exactly three issues
+covers: [P7a]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: Shelf should show how much I read. }
+  - fault: issue
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - tick: 3
+  - restart: true
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval } }
+  lots:
+    lot-pilote: { version: 1, status: proposed, stories: 3, issuesLinked: true }
+  counters: { issueCreates: 3, pullCreates: 0 }
+  labelled: { "neon:proposed": 3 }
+  botComments: { "1": 1 }

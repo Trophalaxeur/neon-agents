@@ -1,0 +1,62 @@
+id: m3-p1-lot-execution
+title: An approved lot runs one story at a time during calibration; the maintainer's merge, proven on neon/integration, unlocks the next
+covers: [P1]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - check:
+      counters: { pushes: 0, pullCreates: 0 }
+      branches: { neon/integration: absent }
+  - comment: { issue: 1, author: 99, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check:
+      lots: { lot-pilote: { version: 1, status: proposed } }
+      gates: [{ issue: 1, rule: maintainer-id, verdict: refused }]
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check:
+      runs: { "1": { status: pr_open, prHeadVerified: true } }
+      lots: { lot-pilote: { version: 1, status: approved, merged: [] } }
+      counters: { pushes: 1, pullCreates: 1, merges: 0 }
+      pulls: { "5": open }
+      branches: { neon/lot-pilote/v1-us1: present, neon/integration: present, neon/lot-pilote/v1-us2: absent }
+      gates:
+        - { issue: 1, rule: lot-unchanged, verdict: allowed }
+        - { issue: 1, rule: one-admission, verdict: refused }
+        - { issue: 1, rule: write-paths, verdict: allowed }
+        - { issue: 1, rule: calibration, verdict: deferred }
+      events:
+        "1": [run.admitted, step.started, step.started, step.finished, route.selected, step.finished, gate.decided, step.finished,
+          decision.recorded, effect.intent, gate.decided, effect.confirmed, effect.confirmed, run.waiting, gate.decided]
+  - merge: { pr: 5, squash: true }
+  - settle: true
+  - check:
+      lots: { lot-pilote: { status: approved, merged: [US1] } }
+      pulls: { "5": merged, "6": open }
+      journal: [.neon/journal/lot-pilote/v1-us1.md]
+      contents:
+        "neon/integration:.neon/journal/lot-pilote/v1-us1.md": merged by the maintainer
+        "neon/integration:src/us1.ts": Count books read per year
+      gates: [{ issue: 1, rule: merge-proof, verdict: allowed }]
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - merge: { pr: 6 }
+  - settle: true
+  - check: { gates: [{ issue: 1, rule: lot-in-progress, verdict: refused }] }
+  - merge: { pr: 7, squash: true }
+  - settle: true
+expect:
+  runs: { "1": { status: closed } }
+  lots: { lot-pilote: { version: 1, status: done, stories: 3, merged: [US1, US2, US3] } }
+  counters: { issueCreates: 3, pullCreates: 3, pushes: 6, merges: 0 }
+  pulls: { "5": merged, "6": merged, "7": merged }
+  journal: [.neon/journal/lot-pilote/v1-us1.md, .neon/journal/lot-pilote/v1-us2.md, .neon/journal/lot-pilote/v1-us3.md]
+  mainUnchanged: true
+  commented: { "1": ["`lot-pilote@v1` is done: 3 stories are merged"] }
+  mailed: [lot-pilote@v1 needs your approval, US1 is ready to merge, US2 is ready to merge, US3 is ready to merge, lot-pilote@v1 is done]
+  roleVersions: { dev: dev@1.12.0, qa: qa@1.6.0 }

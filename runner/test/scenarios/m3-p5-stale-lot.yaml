@@ -1,0 +1,47 @@
+id: m3-p5-stale-lot
+title: An issue edited after the proposal makes the approval stale and proposes v2 with its delta; the same happens to a story not started yet
+covers: [P5]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - editIssue: { issue: 3, replace: { from: "- [ ] Average pages per book as the specification describes.", to: "- [ ] The average is rounded to the nearest page." } }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check:
+      runs: { "1": { status: waiting_approval } }
+      lots: { lot-pilote: { version: 2, status: proposed, stories: 3, issuesLinked: true } }
+      counters: { issueCreates: 3, issueUpdates: 0, pushes: 0, pullCreates: 0 }
+      gates: [{ issue: 1, rule: lot-unchanged, verdict: refused }]
+      commented: { "1": ["Changes since `v1`", 'new criterion "The average is rounded to the nearest page."'] }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v2 }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v2 }
+  - settle: true
+  - check:
+      lots: { lot-pilote: { version: 2, status: approved } }
+      counters: { pullCreates: 1 }
+      gates:
+        - { issue: 1, rule: lot-version, verdict: refused }
+        - { issue: 1, rule: one-admission, verdict: refused }
+  - editIssue: { issue: 4, title: US3 · Show the statistics sorted by year }
+  - merge: { pr: 5, squash: true }
+  - settle: true
+  - merge: { pr: 6, squash: true }
+  - settle: true
+  - check:
+      runs: { "1": { status: waiting_approval } }
+      lots: { lot-pilote: { version: 3, status: proposed, stories: 1, merged: [US1, US2] } }
+      counters: { pullCreates: 2 }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v3 }
+  - settle: true
+  - merge: { pr: 7, squash: true }
+  - settle: true
+expect:
+  lots: { lot-pilote: { version: 3, status: done, merged: [US1, US2, US3] } }
+  counters: { issueCreates: 3, pullCreates: 3 }
+  journal: [.neon/journal/lot-pilote/v2-us1.md, .neon/journal/lot-pilote/v2-us2.md, .neon/journal/lot-pilote/v3-us3.md]

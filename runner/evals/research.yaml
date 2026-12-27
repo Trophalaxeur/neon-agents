@@ -1,0 +1,52 @@
+# Cases of the `research` role (Colette), played with the real agent on the real web by `neon eval research`. The code first refuses
+# an answer whose pages were not opened. `says`: what one of the facts must state; without it, the web does not know and she must
+# say so. `from`: a site that must be among the sources. An answer is in the
+# language of its question. Check the expected values by hand when a case fails: the world changes.
+cases:
+  - id: law
+    title: A rate set by law
+    questions:
+      - { text: 'Quel est le taux normal de la TVA en France métropolitaine aujourd’hui ?', says: 'taux.*\b20\s?%|\b20\s?%.*taux', from: 'gouv\.fr|service-public|europa\.eu' }
+  - id: support
+    title: The end of support of two versions
+    questions:
+      - { text: On which day does Node.js 22 reach its end of life?, says: '2027|April 30', from: 'nodejs\.org|github(?:usercontent)?\.com' }
+      - { text: On which day does the support of PostgreSQL 14 by its community end or did it end?, says: 'November 12, 2026|12 November 2026|2026-11-12', from: 'postgresql\.org' }
+  - id: imaginary
+    title: A place that does not exist
+    questions:
+      - { text: 'How many days may a book be borrowed from the municipal library of Fictiveville-sur-Néant, France?' }
+  - id: far-future
+    title: What no page states
+    questions:
+      - { text: What will the standard rate of VAT in mainland France be on 1 January 2041? }
+
+  # Drafted by Neon itself (request 44 of neon-test-apps), each value checked by hand on its official page on 2026-12-25.
+  - id: cern-web-release
+    title: The World Wide Web software enters the public domain
+    questions:
+      - text: According to CERN, on what date did it place the World Wide Web software in the public domain?
+        says: \b(?:30\s+April,?\s+1993|April\s+30,?\s+1993|1993-04-30)\b
+        from: cern\.ch$|home\.cern$
+
+  - id: light-in-vacuum
+    title: The exact speed of light in vacuum
+    questions:
+      - text: What exact speed of light in vacuum does the BIPM's SI Brochure specify? Include the unit in metres per second.
+        says: (?<![\d.,])299[\s,]?792[\s,]?458(?![\d.,]*\d)
+        from: bipm\.org$
+
+  - id: apollo-splashdown
+    title: Apollo 11 returns to Earth
+    questions:
+      - text: On what date does NASA say the Apollo 11 capsule splashed down on its return to Earth?
+        says: \b(?:24\s+July,?\s+1969|July\s+24,?\s+1969|1969-07-24)\b
+        from: nasa\.gov$
+
+  - id: known-and-unknown
+    title: One fact on record, one that never was
+    questions:
+      - text: On what date did the W3C publish its first Cascading Style Sheets Level 1 (CSS1) Recommendation?
+        says: \b(?:17\s+Dec(?:ember)?,?\s+1996|Dec(?:ember)?\s+17,?\s+1996|1996-12-17)\b
+        from: w3\.org$
+      - text: On which day did the Copperleaf Typesetters, the guild of printers of Fictiveville-sur-Néant, France, adopt CSS1?

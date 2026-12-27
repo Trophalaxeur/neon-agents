@@ -1,0 +1,40 @@
+id: m3-p12-red-integration
+title: A red integration branch the next story cannot repair pauses Neon; the maintainer repairs it and resumes with a comment
+covers: [P12]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us2 question" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check: { runs: { "1": { status: waiting_input } }, lots: { lot-pilote: { merged: [US1] } } }
+  - comment: { issue: 1, author: maintainer, body: /neon answer Q1 Every year. }
+  - settle: true
+  - check: { lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }, paused: false }
+  - commit: { branch: neon/integration, path: src/draft.ts, content: "// TODO finish this\n" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v2 }
+  - settle: true
+  - check:
+      runs: { "1": { status: blocked } }
+      paused: true
+      heartbeat: down
+      gates: [{ rule: integration-red, verdict: refused }]
+      counters: { pullCreates: 3 }
+  - commit: { branch: neon/integration, path: src/draft.ts, content: "export const draft = true;\n" }
+  - comment: { issue: 1, author: 99, body: /neon resume }
+  - settle: true
+  - check: { paused: true }
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - settle: true
+expect:
+  paused: false
+  heartbeat: up
+  runs: { "1": { status: waiting_input } }
+  lots: { lot-pilote: { version: 2, status: approved } }

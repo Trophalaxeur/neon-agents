@@ -1,0 +1,46 @@
+id: auto-request-to-main
+title: An autonomous project takes one vague request to the base branch without a comment from anyone, and a second lot delivers what the first one left
+covers: [P1, P11, P13]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: question\nneon-sim: later\nneon-sim: us1 assume" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: closed }, "4": { status: closed } }
+  lots:
+    lot-1: { version: 1, status: done, stories: 1, merged: [US1] }
+    lot-4: { version: 1, status: done, stories: 1, merged: [US1] }
+  counters: { issueCreates: 3, pullCreates: 2, merges: 2, promotions: 2, acknowledgements: 1 }
+  labelled: { "neon:follow-up": 1 }
+  closed: [1, 2, 4, 5]
+  # The journal commit of the second lot is what the promotion announced.
+  mainAt: neon/integration
+  mailed: ["#4 is done"]
+  paused: false
+  heartbeat: up
+  commented:
+    "1":
+      - "**Ginette** (user) answers in a few minutes, or leaves it to you if it is critical."
+      - "**Ginette** (user) answers Q1: No, every year.\n\n- **Why**: The request does not say"
+      - "**Next**: nothing to do. Neon starts it in about a minute"
+      - "Answered so far:\n- **Q1**"
+      - "**Next**: nothing to do. Neon merges pull request #3 in about a minute"
+      - "Not in this lot: Show the statistics with shelf stats."
+      - "**Next**: nothing to do. Neon moves `main` to exactly this version."
+      - "`main` now holds `lot-1@v1`."
+      - "This lot is on `main`. #4 goes on with what is left of the request: Show the statistics with shelf stats."
+    "4":
+      - "The request is done: every story Neon planned for it is on `main`"
+      - "Lot `lot-1`:\n- **US1 · Count books read per year** (#3)"
+      - "Lot `lot-4`:\n- **US1 · Count books read per year** (#6)"
+  gates:
+    - { issue: 1, rule: unattended, verdict: allowed }
+    - { issue: 4, rule: existing-tests, verdict: refused }
+  contents:
+    "main:test/us1.test.mjs": "// Story #2"
+    "main:test/us1-5.test.mjs": "// Story #5"

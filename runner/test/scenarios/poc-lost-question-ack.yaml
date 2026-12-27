@@ -1,0 +1,18 @@
+id: poc-lost-question-ack
+title: The question comment is created but its acknowledgement is lost; it is adopted, not posted twice
+covers: [P7a-comment]
+steps:
+  - issue:
+      title: Document the fictional account status
+      body: |
+        Document the visible status of the fictional account.
+        neon-sim: question
+  - fault: comment
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: '/neon answer Q1 Use "Ready".' }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  counters: { commentPosts: 2, pullCreates: 1, pushes: 1 }
+  botComments: { "1": 2 }

@@ -1,0 +1,27 @@
+id: packages-refused
+title: A project whose contract names no package manager gets no package, and a story that only asks for some stops
+covers: [P7c]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+    contract: { calibration: 0 }
+    writePaths: [src/, test/, docs/, package.json]
+  - key: pantry
+    seed: shelf
+    autonomy: autonomous
+    contract: { packages: npm, writePaths: [src/, test/, docs/, package.json] }
+    writePaths: [src/, test/, docs/, package.json]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later\nneon-sim: us1 package" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - issue: { project: pantry, title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later\nneon-sim: us1 package-endless" }
+  - comment: { project: pantry, issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+expect:
+  - lots: { lot-pilote: { status: done, merged: [US1] } }
+  - project: pantry
+    commented:
+      "1": ["Packages were asked for 5 times and the change never came."]

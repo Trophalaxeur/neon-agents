@@ -1,0 +1,20 @@
+id: auto-lot-limit
+title: A request that never ends stops at its lot limit, and its last issue says what is left
+covers: [P8a]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+    budgets: { lotsPerInstruction: 2 }
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: endless" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  lots: { lot-1: { status: done }, lot-4: { status: done }, lot-7: null }
+  labelled: { "neon:follow-up": 1 }
+  closed: [1, 4]
+  mainAt: neon/integration
+  mailed: ["#4 stops before the end of the request"]
+  commented: { "4": ["Neon stops here. One request leads to at most 2 lots by itself.", "Still to do: Show the statistics with shelf stats."] }

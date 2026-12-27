@@ -1,0 +1,26 @@
+id: auto-environment-down
+title: A test environment that does not answer keeps no request open, and one without any application is not asked
+covers: [P13]
+testEnvironment: [down]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+    contract: { app: { start: node src/server.ts, port: 3000 } }
+  - key: library
+    seed: shelf
+    autonomy: autonomous
+steps:
+  - issue: { title: Count the books, body: "One number is enough.\n\nneon-sim: story" }
+  - issue: { title: Count the books, body: "One number is enough.\n\nneon-sim: story", project: library }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - comment: { issue: 1, author: maintainer, body: /neon start, project: library }
+  - settle: true
+expect:
+  - project: shelf
+    runs: { "1": { status: closed } }
+    deployed: []
+    mailed: ["#1 is done", "#1 is done, but not online"]
+    commented: { "1": ["**Not online**: the test environment could not take this version. It does not answer. Nothing runs at"] }
+  - project: library
+    runs: { "1": { status: closed } }

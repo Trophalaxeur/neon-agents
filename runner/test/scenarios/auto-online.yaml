@@ -1,0 +1,21 @@
+id: auto-online
+title: What reaches the base branch goes online before the request ends, also when the test environment restarts meanwhile
+covers: [P13]
+testEnvironment: [lost, online]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+    contract: { app: { start: node src/server.ts, port: 3000, data: data/ } }
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: closed }, "4": { status: closed } }
+  # The first lot is given twice; the visits are those of its last story.
+  deployed: [1, 1, 1]
+  mailed: ["#4 is done"]
+  commented:
+    "1": ["**Online**: the application runs at https://shelf.apps.example.test.\n\nThis lot is on `main`. #4 goes on with"]
+    "4": ["`main`, or listed as dropped.\n\n**Online**: the application runs at https://shelf.apps.example.test.\n\nLot `lot-1`:"]

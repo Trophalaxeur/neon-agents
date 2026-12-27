@@ -1,0 +1,25 @@
+id: m3-lost-merge-acks
+title: Lost acknowledgements of a push, a pull request, a merge and a journal commit change nothing twice
+covers: [P7a, P11]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read." }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - fault: push
+  - fault: pull
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - restart: true
+  - check: { counters: { pushes: 1, pullCreates: 1 }, runs: { "1": { status: pr_open, prHeadVerified: true } } }
+  - fault: merge
+  - fault: push
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - settle: true
+expect:
+  lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
+  counters: { pullCreates: 3, merges: 3, pushes: 6 }
+  journal: [.neon/journal/lot-pilote/v1-us1.md, .neon/journal/lot-pilote/v1-us2.md, .neon/journal/lot-pilote/v1-us3.md]

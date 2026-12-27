@@ -4,6 +4,8 @@ Platform hosting AI agents orchestrated by [Multica](https://multica.ai).
 
 📖 **Full documentation:** [docs/](docs/)
 
+[Neon minimal design specification](docs/neon-minimal/README.md)
+
 ---
 
 ## Tech stack

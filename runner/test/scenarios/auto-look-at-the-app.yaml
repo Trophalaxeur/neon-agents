@@ -1,0 +1,29 @@
+id: auto-look-at-the-app
+title: An application is used in a browser before each merge; its faults go back to dev once, and wrong visits are written again once
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+    contract: { app: { start: node src/server.ts, port: 3000, data: data/ } }
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 ugly\nneon-sim: us2 mislaid\nneon-sim: us3 lost" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: closed } }
+  lots: { lot-1: { status: done, merged: [US1, US2, US3] } }
+  mainAt: neon/integration
+  roleVersions: { visit: visit@1.3.3, look: look@1.2.2 }
+  commented:
+    "1":
+      # US1: sent back once, then fine. US2: the second visits work, nobody hears of the first ones.
+      - "- **Sent back once by the look at the application**: The title cannot be read: white on white."
+      - "- **Ginette** (look): pass:\n  - The shelf opens."
+      # US3: two sets of visits proved nothing, so the change waits for an answer.
+      - "D1 · US3 was not tried in a browser: The visits did not show what the story asks, 2 times. The page never says Missing: look for Shelf. No agent saw the application work with this change."
+      - "**Ginette** (user) answers D1 with `keep`"
+  contents:
+    "neon/integration:src/style.css": "color: black"
+    "neon/integration:.neon/journal/lot-1/v1-us1.md": "## Look at the application\n\n- Sent back once: The title cannot be read: white on white.\n- pass: The shelf opens."
+    "neon/integration:.neon/journal/lot-1/v1-us3.md": "## Look at the application\n\n- did not run: The visits did not show"

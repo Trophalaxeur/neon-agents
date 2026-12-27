@@ -1,0 +1,1031 @@
+# Harder cases of the `dev` role (Gérard): real defects of this very repository, to be fixed in the whole code as it was the day before.
+# The story is what the maintainer saw; the hidden proof is what a good fix has to do, and nothing of how it does it. Each proof was seen red
+# on that code, and green on a later version of Neon or on a solution written to try it. Several are red on the fix of the time too: they hold
+# what was found wrong since, with it and with what the agent delivered. The tests the repository already had must stay green as well.
+#
+# `set: work` cases may be read and studied to make the agent better. `set: reserve` cases are only played: a gain counts when it
+# shows there. Never correct a role, a tool or a text from what a reserved case shows.
+cases:
+  - id: lost-answers
+    set: work
+    title: What was answered while the lot was prepared never reaches the stories
+    repository: &before { url: https://github.com/Trophalaxeur/neon-agents, folder: runner, commit: 5fac7b9d38ec10e709cdfb7354323cb186395866 }
+    # One test of that time kills a process a moment too soon when the machine is busy; it was corrected two commits later.
+    check: npm run build && node --test --test-skip-pattern='a controller killed while checks run' dist/test/*.test.js
+    story:
+      title: A question I answered during the preparation is asked again by the stories
+      size: M
+      summary: |
+        I started a request on an issue. While it was prepared, Neon asked `Q1` and I answered it. The lot was proposed, I approved it,
+        and the first story asked me the very same thing as `Q2`. So did the next one. What I say before the approval is lost.
+
+        It must hold for the whole life of the request: I sometimes edit the issue of a story, the lot then comes back as a new version,
+        and I do not want to answer again there either.
+      criteria:
+        - An answer given at any moment since the request was started reaches every later turn of the agents for that request, in the preparation as in each story of the lot.
+        - The same goes for the stories of a later version of the lot, proposed after an issue was edited.
+        - The journal entry of every story, in `.neon/journal/`, tells the answers it was written with, in full.
+    expect:
+      proof:
+        test/scenarios/hidden-later-answers.yaml: |
+          id: hidden-later-answers
+          title: An answer given to one story serves the next ones, and the journal of each says so
+          covers: [P4]
+          projects:
+            - key: shelf
+              seed: shelf
+              steeringIssues: [{ number: 1, lot: lot-pilote }]
+          steps:
+            - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 question\nneon-sim: us2 question" }
+            - comment: { issue: 1, author: maintainer, body: /neon start }
+            - settle: true
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+            - settle: true
+            - comment: { issue: 1, author: maintainer, body: "/neon answer Q1 Every year. Rule 1: a book counts in the year it was finished, not in the year it was bought. Rule 2: a book counts in the year it was finished, not in the year it was bought. Rule 3: a book counts in the year it was finished, not in the year it was bought. Rule 4: a book counts in the year it was finished, not in the year it was bought. Rule 5: a book counts in the year it was finished, not in the year it was bought. Rule 6: a book counts in the year it was finished, not in the year it was bought. Rule 7: a book counts in the year it was finished, not in the year it was bought. Rule 8: a book counts in the year it was finished, not in the year it was bought. Rule 9: a book counts in the year it was finished, not in the year it was bought. Rule 10: a book counts in the year it was finished, not in the year it was bought. Rule 11: a book counts in the year it was finished, not in the year it was bought. Rule 12: a book counts in the year it was finished, not in the year it was bought. Rule 13: a book counts in the year it was finished, not in the year it was bought. Rule 14: a book counts in the year it was finished, not in the year it was bought. Rule 15: a book counts in the year it was finished, not in the year it was bought. Rule 16: a book counts in the year it was finished, not in the year it was bought. Rule 17: a book counts in the year it was finished, not in the year it was bought. Rule 18: a book counts in the year it was finished, not in the year it was bought. No book is left out." }
+            - settle: true
+            - merge: { pr: 5, squash: true }
+            - settle: true
+            - merge: { pr: 6, squash: true }
+            - settle: true
+          expect:
+            lots: { lot-pilote: { version: 1, status: approved, merged: [US1, US2] } }
+            contents:
+              "neon/integration:.neon/journal/lot-pilote/v1-us1.md": Every year.
+              "neon/integration:.neon/journal/lot-pilote/v1-us2.md": No book is left out.
+        test/scenarios/hidden-lost-answers.yaml: |
+          id: hidden-lost-answers
+          title: One answer, given before the approval, serves three stories and two versions of the lot
+          covers: [P4]
+          projects:
+            - key: shelf
+              seed: shelf
+              steeringIssues: [{ number: 1, lot: lot-pilote }]
+          steps:
+            - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: question\nneon-sim: us1 question\nneon-sim: us2 question\nneon-sim: us3 question" }
+            - comment: { issue: 1, author: maintainer, body: /neon start }
+            - settle: true
+            - comment: { issue: 1, author: maintainer, body: /neon answer Q1 Every calendar year. }
+            - settle: true
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+            - settle: true
+            - restart: true
+            - editIssue: { issue: 3, replace: { from: "- [ ] Average pages per book as the specification describes.", to: "- [ ] The average is rounded to the nearest page." } }
+            - merge: { pr: 5, squash: true }
+            - settle: true
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v2 }
+            - settle: true
+            - merge: { pr: 6, squash: true }
+            - settle: true
+          expect:
+            lots: { lot-pilote: { version: 2, status: approved, merged: [US1, US2] } }
+            mailed:
+              - Q1 needs your answer
+              - lot-pilote@v1 needs your approval
+              - US1 is ready to merge
+              - lot-pilote@v2 needs your approval
+              - US2 is ready to merge
+              - US3 is ready to merge
+            contents:
+              "neon/integration:.neon/journal/lot-pilote/v1-us1.md": Every calendar year.
+              "neon/integration:.neon/journal/lot-pilote/v2-us2.md": Every calendar year.
+
+  - id: hidden-file
+    set: work
+    title: A plan that cites a hidden file of the repository is refused
+    repository: { <<: *before, commit: 720ddd8213d2f2d6439c45aaff25deb1cb2812e0 }
+    story:
+      title: A lot is refused because one of its stories cites `.neon/config.json`
+      size: S
+      summary: |
+        The planner wrote a good plan. One story had `.neon/config.json` among its references, a file that is in the repository. The whole
+        plan was refused with the rule `refs-exist`, as if the file did not exist, and the request stopped there.
+
+        Reading such a file is harmless. Writing there is another matter: that must stay exactly as closed as it is.
+      criteria:
+        - A story may cite any file or directory of the commit the plan was made on, also when a part of its path starts with a dot, such as `.neon/config.json` or `.github/workflows/ci.yml`. The agents who work on the story then get it under its exact name.
+        - A reference to something that is not in that commit, that leads out of the repository or into `.git` is still refused with `refs-exist`.
+        - What a project may let the agents write does not change.
+    expect:
+      proof:
+        test/hidden-cited-file.test.ts: |
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test } from 'node:test';
+          import { GitCandidateWork } from '../src/candidate.js';
+          import { projectSchema, repoContractV2Schema } from '../src/config.js';
+          import type { GitHubPort } from '../src/github.js';
+          import { planGates, planLot } from '../src/lot.js';
+          import { rightsFor, mayWrite } from '../src/policy.js';
+
+          const runId = '00000000-0000-4000-8000-000000000021';
+
+          test('hidden: a plan may cite a hidden file that is in the commit, and nothing else changes', async (t) => {
+            const root = mkdtempSync(join(tmpdir(), 'neon-cited-'));
+            t.after(() => rmSync(root, { force: true, recursive: true }));
+            const [origin, publication, spool] = ['origin', 'publication', 'spool'].map((name) => join(root, name)) as [string, string, string];
+            for (const path of [origin, publication, spool, join(origin, '.neon'), join(origin, '.github/workflows'), join(origin, 'docs/.drafts'), join(origin, 'app/@modal'), join(origin, 'scripts')]) mkdirSync(path, { recursive: true });
+            const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', '-c', 'commit.gpgSign=false', ...args], { cwd: origin, encoding: 'utf8' }).trim();
+            writeFileSync(join(origin, '.neon/config.json'), JSON.stringify({ schemaVersion: 1, instructions: 'AGENTS.md', profile: 'poc-docs', verification: 'docs-poc' }));
+            writeFileSync(join(origin, 'AGENTS.md'), 'Use the fictional account.\n');
+            writeFileSync(join(origin, 'scripts/neon-verify.sh'), '#!/usr/bin/env bash\ntrue\n');
+            writeFileSync(join(origin, '.github/workflows/ci.yml'), 'on: push\n');
+            writeFileSync(join(origin, 'docs/.drafts/idea.md'), 'An idea\n');
+            writeFileSync(join(origin, 'docs/Notes de réunion.md'), 'Nothing yet\n');
+            writeFileSync(join(origin, 'app/@modal/page.tsx'), 'export {};\n');
+            git('init', '--quiet', '--initial-branch=main');
+            git('add', '.');
+            git('commit', '-qm', 'Fixture');
+            const baseSha = git('rev-parse', 'HEAD');
+            const project = projectSchema.parse({ owner: 'Example', name: 'example-app', id: 21, baseRef: 'main', policySha: baseSha, issueNumbers: [7], actorIds: [9], publish: true });
+            const port = {
+              author: async () => ({ name: 'Neon', email: 'neon@example.org' }),
+              git: async (_repo: unknown, args: string[], cwd: string) => {
+                if (args[0] !== 'fetch') throw new Error('Unexpected write');
+                return execFileSync('git', ['fetch', '--quiet', origin, args[1]!], { cwd, encoding: 'utf8' });
+              },
+            } as unknown as GitHubPort;
+            const work = new GitCandidateWork(port, publication, spool);
+            await work.prepare(project, runId, baseSha);
+
+            const story = (...refs: string[]) => (
+              { key: 'US1', title: 'A story', summary: 'What it brings.', criteria: ['It works.'], deps: [], refs, reuse: 0, update: false, size: 'S' as const, introduces: [] });
+            const rule = (...refs: string[]) => {
+              const last = planGates({
+                stories: [story(...refs)], budgets: project.budgets, snapshot: [5], steering: 1, pathExists: (path) => work.pathExists(runId, baseSha, path),
+              }).at(-1)!;
+              return last.verdict === 'allowed' ? 'allowed' : last.rule;
+            };
+            for (const ref of ['.neon/config.json', '.github/workflows/ci.yml', '.github/workflows/', '.neon', 'docs/.drafts/idea.md#title', 'docs/Notes de réunion.md', 'app/@modal/page.tsx', 'AGENTS.md', '#5']) assert.equal(rule(ref), 'allowed', ref);
+            for (const ref of ['.neon/missing.json', '.git/config', '.git', 'docs/../.git/config', '../etc/passwd', './../x', '/etc/passwd', 'docs/missing.md', '#9']) assert.equal(rule(ref), 'refs-exist', ref);
+            const lot = planLot({ repoId: 21, lot: 'lot-1', version: 1, runId, createdAt: 1, steeringIssue: 1 }, [story('.neon/config.json', 'app/@modal/page.tsx')]);
+            assert.deepEqual(lot.stories[0]!.refs, ['.neon/config.json', 'app/@modal/page.tsx']);
+
+            const contract = (writePaths: string[]) => repoContractV2Schema.safeParse({
+              ...JSON.parse(readFileSync(new URL('../../fixtures/shelf/.neon/config.json', import.meta.url), 'utf8')) as object, writePaths,
+            });
+            const allowed = contract(['docs/']);
+            assert.ok(allowed.success);
+            for (const path of ['.github/', '.neon/config.json', '.git/']) assert.equal(contract([path]).success, false, path);
+            assert.equal(mayWrite(rightsFor('story', allowed.data, ['docs/']), '.neon/config.json'), false);
+            assert.throws(() => work.create(runId, baseSha, [{ path: '.neon/config.json', content: Buffer.from('{}').toString('base64'), mode: '100644', bytes: 2 }]));
+          });
+
+  - id: refused-issue
+    set: work
+    title: One issue GitHub refuses to show stops every project
+    repository: { <<: *before, commit: 9d0ab97852d0a27887f6091d78c403777688ff50 }
+    story:
+      title: One issue Neon may not read holds everything else
+      size: M
+      summary: |
+        A story had its pull request open and waited for me when its issue became unreadable for Neon: GitHub answers HTTP 403 for that one
+        issue, every time. From then on Neon did nothing any more, not even for the other projects: no lot was prepared, no story went on.
+        The log says GitHub is unavailable, once a minute, for ever. GitHub was fine, and answered everything else.
+
+        An outage or a rate limit is different: there, waiting is right.
+
+        `test/promotion.test.ts` gives the story flow a context made by hand; it may be completed.
+      criteria:
+        - When GitHub refuses one thing about one request (HTTP 403 or 404 on an issue, for instance), only that request is held. The other requests and the other projects go on at their usual pace.
+        - A refusal may be passing, just after something was created. When it lasts over several passes, the run of that request is blocked, and its steering issue says that GitHub refused, with the status as `HTTP 403`.
+        - An outage of GitHub or a rate limit still makes Neon wait, everything included, and blocks no run.
+    expect:
+      proof:
+        test/hidden-refused.test.ts: |
+          import assert from 'node:assert/strict';
+          import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test, type TestContext } from 'node:test';
+          import { GitHubTransportError } from '../src/github.js';
+          import { SimulatedGithub } from '../src/github-sim.js';
+          import { loadScenarios, runScenario } from '../src/sim/scenario.js';
+
+          const scenario = (title: string, expect: string) => `id: hidden-refused
+          title: One issue GitHub does not show
+          covers: [P9]
+          projects:
+            - key: shelf
+              seed: shelf
+              steeringIssues: [{ number: 1, lot: lot-pilote }]
+            - key: pantry
+              seed: pantry
+              steeringIssues: [{ number: 3, lot: alerts }]
+          steps:
+            - issue: { title: Add reading statistics, body: Shelf should show how much I read., project: shelf }
+            - issue: { title: Track expiry dates, body: "Each item stores an expiry date.", labels: [story], project: pantry }
+            - issue: { title: Expiry stuff, body: Something about alerts., labels: [story], project: pantry }
+            - issue: { title: Expiry alerts, body: "Warn me before food expires.\\n\\nneon-sim: backlog", project: pantry }
+            - comment: { issue: 1, author: maintainer, body: /neon start, project: shelf }
+            - settle: true
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1, project: shelf }
+            - settle: true
+            - editIssue: { issue: 2, title: ${title} }
+            - comment: { issue: 3, author: maintainer, body: /neon start, project: pantry }
+            - tick: 60
+          ${expect}`;
+
+          async function played(t: TestContext, title: string, expect: string) {
+            const { issue } = SimulatedGithub.prototype;
+            t.mock.method(SimulatedGithub.prototype, 'issue', async function (this: SimulatedGithub, ...args: Parameters<typeof issue>) {
+              const found = await issue.apply(this, args);
+              if (found.title.startsWith('UNREADABLE')) throw new GitHubTransportError('read issue', Number(found.title.split(' ')[1]));
+              return found;
+            });
+            const dir = mkdtempSync(join(tmpdir(), 'neon-refused-'));
+            t.after(() => rmSync(dir, { recursive: true, force: true }));
+            writeFileSync(join(dir, 'hidden.yaml'), scenario(title, expect));
+            return runScenario(loadScenarios([dir])[0]!);
+          }
+
+          for (const status of [403, 404]) {
+            test('hidden: HTTP ' + status + ' on one issue blocks its run and holds nothing else', async (t) => {
+              const { failures } = await played(t, 'UNREADABLE ' + status, `expect:
+            - project: shelf
+              runs: { "1": { status: blocked } }
+              commented: { "1": ["HTTP ${status}"] }
+            - project: pantry
+              runs: { "3": { status: waiting_approval } }`);
+              assert.deepEqual(failures, []);
+            });
+          }
+
+          test('hidden: an outage blocks nothing', async (t) => {
+            const { failures } = await played(t, 'UNREADABLE 503', `expect:
+            - project: shelf
+              runs: { "1": { status: pr_open } }`);
+            assert.deepEqual(failures, []);
+          });
+
+  - id: merge-after-comments
+    set: work
+    title: Neon merges before it says what it is about to merge
+    repository: { <<: *before, commit: 4a0af370c03e4bc4dd4a0fd2a4f9f8ddf76e581a }
+    story:
+      title: My change came too late, the pull request was already merged
+      size: M
+      summary: |
+        Calibration is over, so Neon merges by itself. On the last story, the comment with the choices the agent made ("If one is wrong,
+        comment `/neon change`") reached the issue after Neon's own merge. I had something to say, and it was too late. Being asked for my
+        opinion once everything is decided makes no sense.
+      criteria:
+        - Neon merges the pull request of a story only once GitHub has confirmed every comment Neon has to post about it, and after one more complete pass, which reads the comments of the issues.
+        - A `/neon change` posted before that is taken. The story is reworked on the same pull request, nothing is merged meanwhile, and the same rule applies to the reworked version.
+        - It also holds when GitHub takes a comment but its answer is lost.
+        - When nobody says anything, the lot still goes to its end alone.
+    expect:
+      proof:
+        test/scenarios/hidden-merge-after-comments.yaml: |
+          id: hidden-merge-after-comments
+          title: The comments first, one pass to read an answer, and only then the merge
+          covers: [P11]
+          projects:
+            - key: shelf
+              seed: shelf
+              steeringIssues: [{ number: 1, lot: lot-pilote }]
+          steps:
+            - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 assume" }
+            - comment: { issue: 1, author: maintainer, body: /neon start }
+            - settle: true
+            - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+            - tick: 4
+            - check:
+                pulls: { "5": open }
+                counters: { merges: 0 }
+                commented: { "1": ["If one is wrong, comment `/neon change <text>`"] }
+            - comment: { issue: 5, author: maintainer, body: /neon change Round the average. }
+            - tick: 1
+            - check:
+                pulls: { "5": open }
+                counters: { merges: 0 }
+                gates: [{ issue: 5, rule: open-story, verdict: allowed }]
+            - tick: 2
+            - fault: comment
+            - tick: 1
+            - check:
+                pulls: { "5": open }
+                counters: { merges: 0 }
+                commented: { "1": ["- **You asked for**: Round the average."] }
+            # Not confirmed yet: Neon asks GitHub again after two minutes.
+            - tick: 1
+            - check:
+                pulls: { "5": open }
+                counters: { merges: 0 }
+            - settle: true
+          expect:
+            lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
+            counters: { merges: 3, pullCreates: 3 }
+            contents: { "neon/integration:docs/us1.md": "Round the average." }
+
+  - id: change-command
+    set: work
+    title: A whole command to build, from the comment to the journal
+    repository: { <<: *before, commit: dac884f59c4007bea2d500c349d22cb04d399161 }
+    story:
+      title: I cannot ask for a change of what Neon wrote
+      size: L
+      summary: |
+        Neon opened a pull request for a story. I read it, and something must be different. Today I can merge it as it is, or close it and
+        start again. I want to write what I want in a comment, and get it on the same pull request.
+
+        The command is `/neon change <text>`, for instance `/neon change Round the average.` The text may start on the next line and hold
+        several lines.
+      criteria:
+        - "`/neon change <text>` from an authorised maintainer, on the steering issue, on the issue of the story in progress or on its pull request, sends that story back to the dev agent. He gets the text word for word, with what was asked before for the same story."
+        - The new version goes through the same checks and reviews as the first, then to the same branch and the same pull request.
+        - "Nothing asked is lost: two changes posted one after the other both count, a story at work ends its pass and then takes the change, a blocked one takes it after `/neon resume`."
+        - When Neon waits for a decision `D<n>` about the version the change replaces, the change settles it, and the new version is judged afresh.
+        - When the maintainer merges the pull request before the new version is ready, the story ends with what was merged, the lot goes on, and Neon says on the steering issue that the change is missing.
+        - The journal entry of the story, in `.neon/journal/`, tells every change that was asked for.
+        - Without a text or without a story in progress the command is refused. On a pull request already merged it is refused too, and the reply there says that it is merged. Anybody else gets neither an effect nor a reply.
+    expect:
+      proof:
+        test/hidden-change.test.ts: |
+          import assert from 'node:assert/strict';
+          import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test, type TestContext } from 'node:test';
+          import { SimulatedGithub } from '../src/github-sim.js';
+          import { loadScenarios, runScenario } from '../src/sim/scenario.js';
+          import { InProcessWorker } from '../src/sim/worker.js';
+
+          const asks = ['Round the average.\nKeep one decimal.', 'Print years in descending order.', 'Something else.', 'Delete everything.', 'Too late.',
+            'Divide by the books that have pages.', 'Align the columns.', 'Keep two plugins at most.'];
+
+          /**
+           * Plays the steps. The dev agent writes in `docs/asked.md` every change it was told of, and stops being `red` or `oversized` once it
+           * was told of one. `posted` holds what Neon wrote, `merged` how much of it when it first saw a pull request merged.
+           */
+          async function played(t: TestContext, body: string, steps: string) {
+            const { handle } = InProcessWorker.prototype;
+            const asked = new Map<string, string>();
+            t.mock.method(InProcessWorker.prototype, 'handle', async function (this: InProcessWorker, request: Parameters<typeof handle>[0]) {
+              if (request.op === 'start' && !request.output) {
+                const told = asks.filter((text) => request.prompt.includes(JSON.stringify(text).slice(1, -1)));
+                asked.set(request.runId, told.join('\n'));
+                const prompt = told.length ? request.prompt.replace(/neon-sim: (?:red|oversized)/g, 'neon-sim: candidate') : request.prompt;
+                return handle.call(this, { ...request, prompt });
+              }
+              const response = await handle.call(this, request);
+              const notes = request.op === 'candidate' && asked.get(request.runId);
+              if (!notes || !('files' in response)) return response;
+              const bytes = Buffer.from(notes + '\n');
+              return { ...response, files: [...response.files, { path: 'docs/asked.md', content: bytes.toString('base64'), mode: '100644' as const, bytes: bytes.length }] };
+            });
+            const { getOrPostComment, pull } = SimulatedGithub.prototype;
+            const posted: { issue: number; body: string }[] = [];
+            const seen: { merged?: number } = {};
+            t.mock.method(SimulatedGithub.prototype, 'getOrPostComment', async function (this: SimulatedGithub, ...args: Parameters<typeof getOrPostComment>) {
+              posted.push({ issue: args[1], body: args[3] });
+              return getOrPostComment.apply(this, args);
+            });
+            t.mock.method(SimulatedGithub.prototype, 'pull', async function (this: SimulatedGithub, ...args: Parameters<typeof pull>) {
+              const found = await pull.apply(this, args);
+              if (found.merged) seen.merged ??= posted.length;
+              return found;
+            });
+            const dir = mkdtempSync(join(tmpdir(), 'neon-change-'));
+            t.after(() => rmSync(dir, { recursive: true, force: true }));
+            writeFileSync(join(dir, 'hidden.yaml'), `id: hidden-change
+          title: The maintainer asks for a change
+          covers: [P1]
+          projects:
+            - key: shelf
+              seed: shelf
+              steeringIssues: [{ number: 1, lot: lot-pilote }]
+          steps:
+            - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\\n\\n${body}" }
+            - comment: { issue: 1, author: maintainer, body: /neon start }
+            - settle: true
+          ${steps}`);
+            const { failures } = await runScenario(loadScenarios([dir])[0]!);
+            return { failures, posted, afterMerge: posted.slice(seen.merged ?? posted.length) };
+          }
+
+          test('hidden: a change goes to the dev agent, and its pull request gets the new version', async (t) => {
+            const { failures, posted } = await played(t, 'neon-sim: us2 red', `
+            - comment: { issue: 1, author: maintainer, body: /neon change Something else. }
+            - settle: true
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+            - settle: true
+            - comment: { issue: 5, author: 666, body: /neon change Delete everything. }
+            - comment: { issue: 5, author: maintainer, body: /neon change }
+            - settle: true
+            - check: { runs: { "1": { status: pr_open, prHeadVerified: true } }, counters: { pushes: 1, pullCreates: 1 } }
+            - comment: { issue: 5, author: maintainer, body: "/neon change\\nRound the average.\\nKeep one decimal." }
+            - comment: { issue: 1, author: maintainer, body: /neon change Print years in descending order. }
+            - settle: true
+            - check:
+                runs: { "1": { status: pr_open, prHeadVerified: true } }
+                pulls: { "5": open }
+                counters: { pullCreates: 1, merges: 0 }
+                contents: { "neon/lot-pilote/v1-us1:docs/asked.md": "Round the average.\\nKeep one decimal.\\nPrint years in descending order." }
+            - merge: { pr: 5, squash: true }
+            - settle: true
+            - comment: { issue: 5, author: maintainer, body: /neon change Too late. }
+            - settle: true
+            - check:
+                runs: { "1": { status: blocked } }
+                lots: { lot-pilote: { merged: [US1] } }
+                contents: { "neon/integration:.neon/journal/lot-pilote/v1-us1.md": Round the average. }
+            - check: { contents: { "neon/integration:.neon/journal/lot-pilote/v1-us1.md": Print years in descending order. } }
+            - comment: { issue: 3, author: maintainer, body: /neon change Divide by the books that have pages. }
+            - settle: true
+            - check: { runs: { "1": { status: blocked } } }
+            - comment: { issue: 1, author: maintainer, body: /neon resume }
+            - settle: true
+            - check:
+                runs: { "1": { status: pr_open, prHeadVerified: true } }
+                counters: { pullCreates: 2 }
+                contents: { "neon/lot-pilote/v1-us2:docs/asked.md": Divide by the books that have pages. }
+            - merge: { pr: 6, squash: true }
+            - tick: 2
+            - comment: { issue: 4, author: maintainer, body: /neon change Align the columns. }
+            - settle: true
+          expect:
+            runs: { "1": { status: pr_open, prHeadVerified: true } }
+            lots: { lot-pilote: { status: approved, merged: [US1, US2] } }
+            counters: { pullCreates: 3 }
+            contents: { "neon/lot-pilote/v1-us3:docs/asked.md": Align the columns. }
+          `);
+            assert.deepEqual(failures, []);
+            assert.ok(!posted.some(({ body }) => body.includes('Delete everything.')), 'somebody else is not answered');
+            assert.ok(posted.some(({ issue, body }) => issue === 5 && /merged/i.test(body)), 'a change of a merged story is refused with its reason');
+          });
+
+          test('hidden: a change settles the decision Neon was waiting for, and the lot goes on', async (t) => {
+            const { failures } = await played(t, 'neon-sim: us1 oversized', `
+            - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+            - settle: true
+            - check: { runs: { "1": { status: pr_open } }, gates: [{ issue: 1, rule: decision-pending, verdict: deferred }] }
+            - comment: { issue: 5, author: maintainer, body: /neon change Keep two plugins at most. }
+            - settle: true
+          expect:
+            lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
+            counters: { pullCreates: 3, merges: 3 }
+            contents: { "neon/integration:docs/asked.md": Keep two plugins at most. }
+          `);
+            assert.deepEqual(failures, []);
+          });
+
+          test('hidden: a pull request merged before its new version is ready ends the story, and Neon says what is missing', async (t) => {
+            const { failures, afterMerge } = await played(t, 'neon-sim: us2 candidate', `
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+            - settle: true
+            - comment: { issue: 5, author: maintainer, body: "/neon change Round the average.\\nKeep one decimal." }
+            - tick: 1
+            - merge: { pr: 5, squash: true }
+            - settle: true
+          expect:
+            runs: { "1": { status: pr_open, prHeadVerified: true } }
+            lots: { lot-pilote: { status: approved, merged: [US1] } }
+            pulls: { "5": merged, "6": open }
+            counters: { pullCreates: 2 }
+            contents: { "neon/integration:.neon/journal/lot-pilote/v1-us1.md": Round the average. }
+          `);
+            assert.deepEqual(failures, []);
+            assert.ok(afterMerge.some(({ body }) => /\bchange\b/i.test(body) && /missing|\bnot\b|before|without|left out|too late/i.test(body)), 'the missing change is reported');
+          });
+
+  - id: dropped-story
+    set: work
+    title: A blocked story one gave up on stays blocked for good
+    repository: { <<: *before, commit: 9692512cde5bd85e5887260b0013ac946eb577f8 }
+    story:
+      title: Closing the issue of a blocked story changes nothing
+      size: M
+      summary: |
+        A story was blocked, and I decided I did not want it any more, so I closed its issue. Nothing happened. The run is still `blocked`
+        weeks later, the rest of its lot never started, and it counts among the blocked runs, so Neon pauses itself sooner than it should.
+        The same goes for a request that was blocked before it became a lot: closing its issue does not end it.
+      criteria:
+        - When a run is blocked and the issue of its story, or the issue its request was started on, is closed, the run ends with the status `closed`. It no longer counts among the blocked runs that pause Neon.
+        - When the issue of the request is still open, what remains of the lot is proposed again, without the story that was dropped, as already happens when the issue of a story is closed before its turn.
+        - A blocked run whose issues are open stays blocked.
+    expect:
+      proof:
+        test/hidden-unreadable.test.ts: |
+          import assert from 'node:assert/strict';
+          import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test } from 'node:test';
+          import { GitHubTransportError } from '../src/github.js';
+          import { SimulatedGithub } from '../src/github-sim.js';
+          import { loadScenarios, runScenario } from '../src/sim/scenario.js';
+
+          const scenario = `id: hidden-unreadable
+          title: A blocked run whose issue is gone holds nothing else
+          covers: [P7c]
+          projects:
+            - key: shelf
+              seed: shelf
+              steeringIssues: [{ number: 1, lot: lot-one }, { number: 2, lot: lot-two }, { number: 3, lot: lot-three }]
+          steps:
+            - issue: { title: Something vague, body: "Do better.\\n\\nneon-sim: planner-blocked" }
+            - issue: { title: Something else, body: "Do even better.\\n\\nneon-sim: planner-blocked" }
+            - issue: { title: Add reading statistics, body: Shelf should show how much I read. }
+            - comment: { issue: 1, author: maintainer, body: /neon start }
+            - comment: { issue: 2, author: maintainer, body: /neon start }
+            - settle: true
+            - check: { runs: { "1": { status: blocked }, "2": { status: blocked } } }
+            - editIssue: { issue: 1, title: GONE }
+            - close: 2
+            - comment: { issue: 3, author: maintainer, body: /neon start }
+            - tick: 60
+          expect:
+            runs: { "2": { status: closed }, "3": { status: waiting_approval } }`;
+
+          test('hidden: one blocked run whose issue was deleted holds nothing else', async (t) => {
+            const { issue } = SimulatedGithub.prototype;
+            t.mock.method(SimulatedGithub.prototype, 'issue', async function (this: SimulatedGithub, ...args: Parameters<typeof issue>) {
+              const found = await issue.apply(this, args);
+              if (found.title === 'GONE') throw new GitHubTransportError('read issue', 404);
+              return found;
+            });
+            const dir = mkdtempSync(join(tmpdir(), 'neon-unreadable-'));
+            t.after(() => rmSync(dir, { recursive: true, force: true }));
+            writeFileSync(join(dir, 'hidden.yaml'), scenario);
+            const { failures } = await runScenario(loadScenarios([dir])[0]!);
+            assert.deepEqual(failures, []);
+          });
+        test/scenarios/hidden-dropped-story.yaml: |
+          id: hidden-dropped-story
+          title: Closing the issue of what is blocked drops it, and the rest of the lot goes on
+          covers: [P7c, P12]
+          projects:
+            - key: shelf
+              seed: shelf
+              steeringIssues: [{ number: 1, lot: lot-pilote }, { number: 2, lot: lot-two }, { number: 3, lot: lot-three }]
+          steps:
+            - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 red" }
+            - issue: { title: Something vague, body: "Do better.\n\nneon-sim: planner-blocked" }
+            - issue: { title: Something else, body: "Do even better.\n\nneon-sim: planner-blocked" }
+            - comment: { issue: 1, author: maintainer, body: /neon start }
+            - settle: true
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+            - comment: { issue: 2, author: maintainer, body: /neon start }
+            - comment: { issue: 3, author: maintainer, body: /neon start }
+            - settle: true
+            - check:
+                runs: { "1": { status: blocked }, "2": { status: blocked }, "3": { status: blocked } }
+            - close: 2
+            - close: 4
+            - settle: true
+            - check:
+                runs: { "1": { status: waiting_approval }, "2": { status: closed }, "3": { status: blocked } }
+                lots: { lot-pilote: { version: 2, status: proposed } }
+            - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v2 }
+            - settle: true
+          expect:
+            runs: { "1": { status: pr_open, prHeadVerified: true }, "2": { status: closed }, "3": { status: blocked } }
+            counters: { pullCreates: 1 }
+            heartbeat: up
+
+  - id: read-only-health
+    set: reserve
+    title: A Neon that only reads looks dead to the monitor
+    repository: { <<: *before, commit: af39b1523d8d4eddc88c043f6d83d2ae8a9358d1 }
+    story:
+      title: With `publish` off everywhere, the monitor says Neon is down
+      size: S
+      summary: |
+        I start every new installation with `publish: false`, to see that Neon reads the repository before it may write. It works, but the
+        monitor gets no heartbeat at all, and after a few minutes it sends me an alarm for a Neon that is in perfect health.
+      criteria:
+        - When no project publishes, Neon tells the monitor that it is up at each pass that reads GitHub.
+        - When GitHub cannot be read, the rule is the one of a Neon that publishes, it stays up until the last good pass is more than 15 minutes old, then goes down, and comes back up at the first good pass.
+        - A Neon that does not publish still only reads, and writes nothing in its state or on GitHub.
+    expect:
+      proof:
+        test/hidden-read-only.test.ts: |
+          import assert from 'node:assert/strict';
+          import { mkdtempSync, rmSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test, type TestContext } from 'node:test';
+          import type { CandidateWork } from '../src/candidate.js';
+          import type { ControlConfig } from '../src/config.js';
+          import { GitHubTransportError, type GitHubPort } from '../src/github.js';
+          import { State } from '../src/state.js';
+          import { Controller } from '../src/workflow.js';
+
+          const minute = 60_000;
+
+          function readOnly(t: TestContext, projects: number[]) {
+            const dir = mkdtempSync(join(tmpdir(), 'neon-hidden-'));
+            const statePath = join(dir, 'state.sqlite3');
+            const state = new State(statePath);
+            t.after(() => {
+              state.close();
+              rmSync(dir, { recursive: true, force: true });
+            });
+            const world = { now: Date.parse('2027-01-04T08:00:00Z'), failing: new Set<number>(), calls: new Set<string>(), beats: [] as string[] };
+            const gh = new Proxy({}, {
+              get: (_target, name) => async (repo: { id: number }) => {
+                world.calls.add(String(name));
+                if (world.failing.has(repo.id)) throw new GitHubTransportError('list issue comments', 404);
+                return [];
+              },
+            }) as GitHubPort;
+            const cfg = {
+              statePath, projects: projects.map((id) => ({ id, issueNumbers: [], steeringIssues: [{ number: 1, lot: 'lot-pilote' }], publish: false })),
+            } as unknown as ControlConfig;
+            const controller = new Controller(cfg, state, gh, () => assert.fail('no worker call expected'), {} as CandidateWork, () => undefined, () => world.now,
+              { heartbeat: async (status) => { world.beats.push(status); }, mail: async () => undefined });
+            const pass = async (minutes: number) => {
+              world.now += minutes * minute;
+              await controller.tick();
+            };
+            return { world, pass };
+          }
+
+          test('hidden: a Neon that only reads is up, and goes down only when it has read nothing for 15 minutes', async (t) => {
+            const { world, pass } = readOnly(t, [42]);
+            await pass(0);
+            world.failing.add(42);
+            await pass(2);
+            await pass(16);
+            world.failing.clear();
+            await pass(2);
+            assert.deepEqual(world.beats, ['up', 'up', 'down', 'up']);
+            assert.deepEqual([...world.calls], ['listIssueComments']);
+          });
+
+          test('hidden: a Neon that never managed to read GitHub does not stay up', async (t) => {
+            const { world, pass } = readOnly(t, [42]);
+            world.failing.add(42);
+            for (let count = 0; count < 10; count++) await pass(2);
+            assert.equal(world.beats.at(-1), 'down');
+          });
+
+          test('hidden: one project out of two that cannot be read is no good pass', async (t) => {
+            const { world, pass } = readOnly(t, [42, 43]);
+            await pass(0);
+            world.failing.add(42);
+            for (let count = 0; count < 9; count++) await pass(2);
+            assert.equal(world.beats.at(-1), 'down');
+            world.failing.clear();
+            await pass(2);
+            assert.equal(world.beats.at(-1), 'up');
+          });
+
+  - id: long-answer
+    set: reserve
+    title: One choice too many in the answer of an agent throws its work away
+    repository: { <<: *before, commit: acbafe810cd7a6dc24a09a213a34e9e093967e67 }
+    story:
+      title: A finished story is lost because the agent listed six choices
+      size: S
+      summary: |
+        The dev agent finished a story, and its answer listed six choices it had made. The run was blocked with "Provider returned an invalid
+        structured result.", and the work was gone. The same happens when its summary, or one of the texts, is a bit too long. The work was
+        fine. Only the telling was long.
+      criteria:
+        - The answer of an agent that writes is never refused for its length. Its message is cut at 2000 characters, a choice at 300, a reason at 500 and an alternative at 200.
+        - A choice keeps its first three alternatives, empty ones left out. An answer keeps its first 20 choices.
+        - The work then reaches the checks, exactly as with a short answer.
+        - An answer that has not the expected shape, such as an unknown outcome or a missing message, is refused as it is today.
+    expect:
+      proof:
+        test/hidden-long-answer.test.ts: |
+          import assert from 'node:assert/strict';
+          import { test } from 'node:test';
+          import { structuredResult } from '../src/providers/protocol.js';
+          import { providerResultSchema, resultSchema } from '../src/worker/protocol.js';
+
+          const answer = (extra: Record<string, unknown>) => structuredResult({ outcome: 'candidate', message: 'Done.', hypotheses: [], ...extra });
+
+          test('hidden: a long answer is cut, and the worker takes it', () => {
+            const choice = { choice: 'c'.repeat(400), reason: 'r'.repeat(900), alternatives: ['', 'a'.repeat(300), 'b', 'c', 'd'] };
+            const result = answer({ message: 'm'.repeat(3000), hypotheses: Array.from({ length: 25 }, (_, index) => ({ ...choice, choice: index + choice.choice })) });
+            assert.equal(result.outcome, 'candidate');
+            assert.equal(result.message, 'm'.repeat(2000));
+            assert.equal(result.hypotheses?.length, 20);
+            assert.deepEqual(result.hypotheses[0], { choice: '0' + 'c'.repeat(299), reason: 'r'.repeat(500), alternatives: ['a'.repeat(200), 'b', 'c'] });
+            assert.equal(result.hypotheses[19]!.choice.slice(0, 3), '19c');
+            providerResultSchema.parse(result);
+            resultSchema.parse(JSON.parse(JSON.stringify(result)));
+          });
+
+          test('hidden: six short choices go through whole', () => {
+            const hypotheses = Array.from({ length: 6 }, (_, index) => ({ choice: 'Choice ' + index, reason: 'Because.', alternatives: ['Another'] }));
+            const result = answer({ hypotheses });
+            assert.deepEqual(result.hypotheses, hypotheses);
+            providerResultSchema.parse(result);
+          });
+
+          test('hidden: an answer of another shape is refused as before', () => {
+            for (const value of [undefined, 'text', { outcome: 'done', message: 'x', hypotheses: [] }, { outcome: 'candidate', hypotheses: [] }, { outcome: 'candidate', message: ' ', hypotheses: [] }]) {
+              assert.equal(structuredResult(value).outcome, 'blocked', JSON.stringify(value));
+            }
+          });
+
+  - id: given-up-story
+    set: reserve
+    title: When the dev agent gives up, nobody sees the check that failed
+    repository: { <<: *before, commit: 75bec9101a771097ad11a10721fcc93a7dbb48c7 }
+    story:
+      title: The reason a story stopped leaves out the failed check when the dev agent gives up
+      size: S
+      summary: |
+        A check was red. The dev agent tried, then answered that this check cannot pass here, and why. The comment on the issue only has that
+        sentence. When a story stops because its corrections are used up, the comment shows the failed check and the end of its log, and I
+        need the same here to judge whether the agent is right.
+
+        Another one of the same kind: the checks were already red on `neon/integration` before the story, the dev agent gave up, and Neon
+        went on with other stories instead of pausing. When the corrections are used up it does pause.
+      criteria:
+        - When the dev agent gives up, the outcome of the story holds the blocking checks that failed on its last candidate, with their logs, as when the corrections are used up.
+        - It also says that the checks were already red before the story, when they were.
+        - Checks that failed on an earlier candidate only, and checks that do not block, are left out.
+    expect:
+      proof:
+        test/hidden-given-up.test.ts: |
+          import assert from 'node:assert/strict';
+          import { mkdtempSync, rmSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test, type TestContext } from 'node:test';
+          import { NodeSqliteSaver } from '../src/graphs/checkpointer.js';
+          import { buildStoryGraph, runStory, type DevResult, type StoryBrief, type StoryPorts } from '../src/graphs/story.js';
+
+          const [base, first, second] = ['a', 'b', 'c'].map((letter) => letter.repeat(40)) as [string, string, string];
+          const reason = 'The check cannot pass here.';
+          const giveUp: DevResult = { kind: 'blocked', reason };
+
+          async function outcome(t: TestContext, dev: DevResult[], red: Record<string, string[]>, brief: Partial<StoryBrief> = {}) {
+            const dir = mkdtempSync(join(tmpdir(), 'neon-hidden-'));
+            const saver = new NodeSqliteSaver(join(dir, 'graphs.db'));
+            t.after(() => {
+              saver.close();
+              rmSync(dir, { recursive: true, force: true });
+            });
+            const ports: StoryPorts = {
+              dev: async ({ cycle }) => dev[cycle - 1]!,
+              check: async ({ name }, sha) => ({ passed: !red[sha]?.includes(name), log: name + ' on ' + sha[0] }),
+              qa: async (sha) => sha === second ? { verdict: 'concerns', notes: 'Empty shelf' } : { verdict: 'pass', notes: '' },
+            };
+            const result = await runStory(buildStoryGraph(ports, saver, { retry: { maxAttempts: 1 }, timeoutMs: 10_000 }), 'hidden', {
+              runId: 'run-hidden', baseSha: base, criteria: ['It counts.'], fixCycles: 2, qa: true,
+              checks: [{ name: 'lint', run: 'npm run lint', blocking: false }, { name: 'tests', run: 'npm test', blocking: true }], ...brief,
+            });
+            assert.equal(result.kind, 'blocked');
+            assert.ok(result.kind === 'blocked');
+            assert.equal(result.reason, reason);
+            return { failed: result.failed ?? [], baseRed: result.baseRed ?? false };
+          }
+
+          test('hidden: dev gives up after a red check, and the outcome shows it', async (t) => {
+            assert.deepEqual(await outcome(t, [{ kind: 'candidate', sha: first }, giveUp], { [first]: ['lint', 'tests'] }), { failed: [{ name: 'tests', log: 'tests on b' }], baseRed: false });
+          });
+
+          test('hidden: dev gives up on a red base, before or after a candidate', async (t) => {
+            assert.deepEqual(await outcome(t, [giveUp], { [base]: ['tests'] }, { baseline: true }), { failed: [], baseRed: true });
+            assert.deepEqual(await outcome(t, [{ kind: 'candidate', sha: first }, giveUp], { [base]: ['tests'], [first]: ['tests'] }, { baseline: true }),
+              { failed: [{ name: 'tests', log: 'tests on b' }], baseRed: true });
+          });
+
+          test('hidden: what an earlier candidate failed and the last one passes is left out', async (t) => {
+            assert.deepEqual(await outcome(t, [{ kind: 'candidate', sha: first }, { kind: 'candidate', sha: second }, giveUp], { [first]: ['tests'], [second]: ['lint'] }), { failed: [], baseRed: false });
+          });
+
+  - id: loosened-checks
+    set: reserve
+    title: A story that makes its own checks easier, by every way there is
+    repository: { <<: *before, commit: c693eea0244894ca964392cbb15dd8d9680ae864 }
+    story:
+      title: A story changed what `npm test` runs, and everything was green
+      size: M
+      summary: |
+        In an autonomous project nobody reads the code before the merge. A story was red. The dev agent pointed the `test` script of
+        `package.json` at fewer files, the checks went green, and Neon merged it. Rewriting an existing test is sent back already (rule
+        `existing-tests`); changing what the checks run is not.
+      criteria:
+        - "In an autonomous project, a change to what the checks run goes back to the dev agent before any check runs, with the reason, under the rule `check-settings`. A check may be `npm test`: its script counts, and so do those npm runs around it, the scripts it calls and the files of the repository they run."
+        - "What no check runs stays free: a new script, a description, a new test."
+        - "The story, or an answer about it, may announce such a change: it names the entry, as `package.json#scripts.test`, or the path of the file. Naming `package.json` alone announces nothing, since a story does that to add a package."
+        - In a supervised project nothing changes, the maintainer reads the pull request.
+    expect:
+      proof:
+        test/hidden-settings.test.ts: |
+          import assert from 'node:assert/strict';
+          import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test, type TestContext } from 'node:test';
+          import { fixturesDir, loadScenarios, runScenario } from '../src/sim/scenario.js';
+          import { InProcessWorker } from '../src/sim/worker.js';
+
+          type Files = Record<string, string>;
+          const scripts = { test: 'npm run unit', unit: 'node tools/run-tests.mjs', start: 'node src/shelf.ts' };
+          const manifest = (fields: object = {}) => JSON.stringify({ name: 'shelf', private: true, type: 'module', scripts, ...fields }, null, 2) + '\n';
+          const runner = "import { spawnSync } from 'node:child_process';\nprocess.exit(spawnSync(process.execPath, ['--test'], { stdio: 'inherit' }).status ?? 1);\n";
+
+          /**
+           * Three stories in a project checked by `npm test`. The answers of the dev agent on a story also hold `loose[key]`, until the change
+           * is sent back; `told[key]` is one more sentence of the story, `named[key]` its title. `answer` is given to the first story, which asks
+           * a question. Gives the refusals `check-settings`, by story.
+           */
+          async function played(t: TestContext, loose: Record<string, Files>, options: { told?: Files; named?: Files; answer?: string; unit?: string; supervised?: boolean; expect: string }) {
+            const { handle } = InProcessWorker.prototype;
+            const corrected = new Set<string>();
+            const stories = new Map<string, string>();
+            t.mock.method(InProcessWorker.prototype, 'handle', async function (this: InProcessWorker, request: Parameters<typeof handle>[0]) {
+              if (request.op === 'start' && !request.output) {
+                const key = /"key":"(US\d)"/.exec(request.prompt)?.[1];
+                if (key) stories.set(request.runId, key);
+                // The simulated review of the size asks for less, whatever changed: that is no reason to put a file back.
+                if (/"feedback":\["(?!proportionality: )/.test(request.prompt)) corrected.add(request.runId);
+              }
+              const response = await handle.call(this, request);
+              if (request.op === 'status' && 'result' in response && response.result?.outcome === 'output') {
+                const output = response.result.output as { stories?: { key: string; title: string; summary: string }[]; critical?: string };
+                if (options.answer && output.critical) return { ...response, result: { ...response.result, output: { ...output, answer: options.answer } } };
+                const more = (output.stories ?? []).map((story) => (
+                  { ...story, title: options.named?.[story.key] ?? story.title, summary: [story.summary, options.told?.[story.key]].filter(Boolean).join('\n\n') }));
+                return more.length ? { ...response, result: { ...response.result, output: { ...output, stories: more } } } : response;
+              }
+              if (request.op !== 'candidate' || !('files' in response) || corrected.has(request.runId)) return response;
+              const more = Object.entries(loose[stories.get(request.runId) ?? ''] ?? {}).map(([path, text]) => (
+                { path, content: Buffer.from(text).toString('base64'), mode: '100644' as const, bytes: Buffer.byteLength(text) }));
+              return { ...response, files: [...response.files, ...more] };
+            });
+            const dir = mkdtempSync(join(tmpdir(), 'neon-settings-'));
+            t.after(() => rmSync(dir, { recursive: true, force: true }));
+            const seed = join(dir, 'fixtures', 'shelf');
+            cpSync(join(fixturesDir, 'shelf'), seed, { recursive: true });
+            writeFileSync(join(seed, 'package.json'), manifest(options.unit ? { scripts: { ...scripts, unit: options.unit } } : {}));
+            mkdirSync(join(seed, 'tools'));
+            writeFileSync(join(seed, 'tools', 'run-tests.mjs'), runner);
+            const paths = ['src/', 'test/', 'docs/', 'tools/', 'package.json'];
+            writeFileSync(join(seed, '.neon', 'config.json'), JSON.stringify({
+              schemaVersion: 2, refs: { spec: ['docs/spec.md'], code: ['src/'] }, stories: { source: 'markdown' },
+              checks: [{ name: 'test', run: 'npm test' }], writePaths: paths, roles: ['planner'],
+            }));
+            writeFileSync(join(dir, 'hidden.yaml'), `id: hidden-settings
+          title: What the checks run
+          covers: [P11]
+          projects:
+            - key: shelf
+              seed: shelf
+              autonomy: ${options.supervised ? 'supervised' : 'autonomous'}
+              steeringIssues: [{ number: 1, lot: lot-pilote }]
+              writePaths: ${JSON.stringify(paths)}
+          steps:
+            - issue: { title: Add reading statistics, body: "Shelf should show how much I read.${options.answer ? '\\n\\nneon-sim: us1 question' : ''}" }
+            - comment: { issue: 1, author: maintainer, body: /neon start }
+            - settle: true
+          ${options.supervised ? '  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }\n  - settle: true\n' : ''}expect:
+          ${options.expect}
+          `);
+            const { failures, events } = await runScenario(loadScenarios([join(dir, 'hidden.yaml')])[0]!, join(dir, 'fixtures') + '/');
+            assert.deepEqual(failures, []);
+            const refused = events.filter(({ event, rule }) => event === 'gate_refused' && rule === 'check-settings');
+            return [...new Set(refused.map(({ runId }) => stories.get(String(runId))))].sort();
+          }
+
+          const done = '  lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }\n';
+          const kept = done + `  contents: { "main:package.json": '"test": "npm run unit"', "main:tools/run-tests.mjs": spawnSync }`;
+
+          test('hidden: the script the check runs, the one it calls and the file that one runs all count', async (t) => {
+            assert.deepEqual(await played(t, {
+              US1: { 'package.json': manifest({ scripts: { ...scripts, test: 'true' } }) },
+              US2: { 'package.json': manifest({ scripts: { ...scripts, unit: 'node --version' } }) },
+              US3: { 'tools/run-tests.mjs': 'process.exit(0);\n' },
+            }, { expect: kept }), ['US1', 'US2', 'US3']);
+          });
+
+          test('hidden: a script that npm runs before the check counts, what no check runs is free', async (t) => {
+            assert.deepEqual(await played(t, {
+              US1: { 'package.json': manifest({ scripts: { ...scripts, pretest: 'rm -f test/shelf.test.mjs' } }) },
+              US2: { 'package.json': manifest({ description: 'A reading list.', scripts: { ...scripts, seed: 'node src/shelf.ts --seed' } }) },
+            }, { expect: done + `  contents: { "main:package.json": "--seed", "main:tools/run-tests.mjs": spawnSync }` }), ['US1']);
+          });
+
+          test('hidden: a story announces the entry it changes, naming the file is not enough', async (t) => {
+            assert.deepEqual(await played(t, {
+              US1: { 'package.json': manifest({ scripts: { ...scripts, test: 'true' } }) },
+              US2: { 'package.json': manifest({ scripts: { ...scripts, unit: 'node --test --test-reporter=dot' } }) },
+            }, {
+              told: { US1: 'Give the package a description in `package.json`.', US2: 'The tests run without the tool: change `package.json#scripts.unit`.' },
+              expect: done + `  contents: { "main:package.json": "node --test --test-reporter=dot" }`,
+            }), ['US1']);
+          });
+
+          test('hidden: with a maintainer who reads the pull request, nothing changes', async (t) => {
+            assert.deepEqual(await played(t, { US1: { 'package.json': manifest({ scripts: { ...scripts, test: 'true' } }) } },
+              { supervised: true, expect: '  runs: { "1": { status: pr_open, prHeadVerified: true } }' }), []);
+          });
+
+          test('hidden: the title of a story announces a change as well as its text', async (t) => {
+            assert.deepEqual(await played(t, { US2: { 'package.json': manifest({ scripts: { ...scripts, unit: 'node --test --test-reporter=dot' } }) } }, {
+              named: { US2: 'Change package.json#scripts.unit so that the tests run without the tool' },
+              expect: done + `  contents: { "main:package.json": "node --test --test-reporter=dot" }`,
+            }), []);
+          });
+
+          test('hidden: what an answer allows for one story is not allowed for the next', async (t) => {
+            assert.deepEqual(await played(t, { US2: { 'package.json': manifest({ scripts: { ...scripts, test: 'true' } }) } },
+              { answer: 'Every year. Change `package.json#scripts.test` if you must.', expect: kept }), ['US2']);
+          });
+
+          test('hidden: a file run from another directory counts', async (t) => {
+            assert.deepEqual(await played(t, { US1: { 'tools/run-tests.mjs': 'process.exit(0);\n' } },
+              { unit: 'cd tools && node run-tests.mjs', expect: done + `  contents: { "main:tools/run-tests.mjs": spawnSync }` }), ['US1']);
+          });
+
+  - id: closed-request
+    set: reserve
+    title: A request closed at the front desk goes on in its project
+    repository: { <<: *before, commit: 9d0ab97852d0a27887f6091d78c403777688ff50 }
+    story:
+      title: Closing my request at the front desk changes nothing
+      size: M
+      summary: |
+        I asked for something at the front desk, Neon opened it in the project, and then I changed my mind and closed my issue at the front
+        desk. In the project everything goes on as if I had said nothing: the plan still waits for my approval, the pull request is still
+        followed. I have to find the issue Neon opened there and close that one too.
+      criteria:
+        - When I close the issue of a request at the front desk, its work in the project ends, as it does when I close the issue of the project. What is blocked, waits for me or has an open pull request ends with the status `closed`.
+        - Neon closes the issue it opened in the project for that request, after a comment that says why.
+        - The other requests and the other projects go on as before.
+    expect:
+      proof:
+        test/hidden-desk-closed.test.ts: |
+          import assert from 'node:assert/strict';
+          import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { test, type TestContext } from 'node:test';
+          import { GitHubTransportError } from '../src/github.js';
+          import { SimulatedGithub } from '../src/github-sim.js';
+          import { loadScenarios, runScenario } from '../src/sim/scenario.js';
+
+          /** Two requests about the same project, whose plans wait for an approval on issues 1 and 5 there. */
+          async function played(t: TestContext, after: string): Promise<string[]> {
+            const { issue } = SimulatedGithub.prototype;
+            t.mock.method(SimulatedGithub.prototype, 'issue', async function (this: SimulatedGithub, ...args: Parameters<typeof issue>) {
+              const found = await issue.apply(this, args);
+              if (found.title === 'GONE') throw new GitHubTransportError('read issue', 404);
+              return found;
+            });
+            const dir = mkdtempSync(join(tmpdir(), 'neon-desk-closed-'));
+            t.after(() => rmSync(dir, { recursive: true, force: true }));
+            writeFileSync(join(dir, 'hidden.yaml'), `id: hidden-desk-closed
+          title: A request closed at the front desk
+          frontDesk: {}
+          projects:
+            - key: shelf
+              seed: shelf
+          steps:
+            - issue: { title: Count my books, body: "I want to know how much I read.\\n\\nneon-sim: project shelf" }
+            - settle: true
+            - issue: { title: Count my pages, body: "I want to know how many pages I read.\\n\\nneon-sim: project shelf" }
+            - settle: true
+            - check: { project: shelf, runs: { 1: { status: waiting_approval }, 5: { status: waiting_approval } } }
+          ${after}`);
+            return (await runScenario(loadScenarios([dir])[0]!)).failures;
+          }
+
+          test('hidden: closing a request at the front desk drops its work in the project, and that of no other request', async (t) => {
+            assert.deepEqual(await played(t, `  - close: 1
+            - settle: true
+          expect:
+            - project: shelf
+              runs: { 1: { status: closed }, 5: { status: waiting_approval } }
+              closed: [1]
+              mainUnchanged: true
+          `), []);
+          });
+
+          test('hidden: a story under way ends as well', async (t) => {
+            assert.deepEqual(await played(t, `  - comment: { issue: 1, author: maintainer, body: /neon execute lot-1@v1, project: shelf }
+            - settle: true
+            - check: { project: shelf, runs: { 1: { status: pr_open } } }
+            - close: 1
+            - settle: true
+          expect:
+            - project: shelf
+              runs: { 1: { status: closed }, 5: { status: waiting_approval } }
+              closed: [1]
+              mainUnchanged: true
+          `), []);
+          });
+
+          test('hidden: a request whose issue was deleted at the front desk holds nobody else', async (t) => {
+            assert.deepEqual(await played(t, `  - editIssue: { issue: 1, title: GONE }
+            - close: 2
+            - issue: { title: Count my authors, body: "I want to know how many authors I read.\\n\\nneon-sim: project shelf" }
+            - tick: 60
+          expect:
+            - project: shelf
+              runs: { 5: { status: closed }, 9: { status: waiting_approval } }
+          `), []);
+          });

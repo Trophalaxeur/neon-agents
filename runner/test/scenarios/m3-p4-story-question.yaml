@@ -1,0 +1,36 @@
+id: m3-p4-story-question
+title: A question of the dev role waits for the right answer; one given while the controller is down resumes the same run
+covers: [P4]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 question" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  - settle: true
+  - check:
+      runs: { "1": { status: waiting_input, question: Q1 } }
+      counters: { pushes: 0 }
+      commented: { "1": ["Should the statistics cover the current year only?"] }
+      mailed: [lot-pilote@v1 needs your approval, Q1 needs your answer]
+  - comment: { issue: 1, author: maintainer, body: /neon answer Q2 Every year. }
+  - comment: { issue: 1, author: 99, body: /neon answer Q1 Every year. }
+  - settle: true
+  - check:
+      runs: { "1": { status: waiting_input, question: Q1 } }
+      gates:
+        - { issue: 1, rule: question-id, verdict: refused }
+        - { issue: 1, rule: maintainer-id, verdict: refused }
+  - comment: { issue: 1, author: maintainer, body: /neon answer Q1 Every year. }
+  - restart: true
+  - settle: true
+  - merge: { pr: 5, squash: true }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  lots: { lot-pilote: { merged: [US1] } }
+  counters: { pullCreates: 2 }
+  contents: { "neon/integration:.neon/journal/lot-pilote/v1-us1.md": Every year. }

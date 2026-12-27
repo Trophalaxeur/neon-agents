@@ -1,0 +1,21 @@
+id: desk-outside-data
+title: A request that needs data from outside becomes a project that may read them, and its session is exported whole, from the desk to the report
+frontDesk: {}
+sources: [neon-journal]
+testEnvironment: [online]
+steps:
+  - issue: { title: Team viewer, body: "A page that shows the work of the team. Ask owner@example.org.\n\nneon-sim: reads neon-journal" }
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed } }
+    closed: [1]
+    commented:
+      1: ["It may read these data of yours, and never write them: `neon-journal`."]
+    sessions: [[desk, prepare, story, story, story, report]]
+    noLeak: [owner@example.org]
+  - project: team-viewer
+    lots: { lot-1: { status: done, stories: 3 } }
+    mainAt: neon/integration
+    contents:
+      main:.neon/config.json: neon-journal

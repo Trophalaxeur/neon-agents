@@ -1,0 +1,39 @@
+id: m4-merge-after-comments
+title: Neon merges one pass after its comments are on the issue, so a change asked in between is taken, even when GitHub loses an acknowledgement
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 assume" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - comment: { issue: 1, author: maintainer, body: /neon calibration off }
+  - comment: { issue: 1, author: maintainer, body: /neon execute lot-pilote@v1 }
+  # Candidate, push, pull request, then the comment that announces it.
+  - tick: 4
+  - check:
+      pulls: { "5": open }
+      counters: { merges: 0 }
+      commented: { "1": ["If one is wrong, comment `/neon change <text>`", "Neon merges pull request #5 in about a minute, once nothing is pending."] }
+  - comment: { issue: 5, author: maintainer, body: /neon change Round the average. }
+  - tick: 1
+  - check:
+      pulls: { "5": open }
+      counters: { merges: 0 }
+      gates: [{ issue: 5, rule: open-story, verdict: allowed }]
+  # The reworked version is announced again; its comment is posted, but the acknowledgement is lost.
+  - tick: 2
+  - fault: comment
+  - tick: 1
+  - check:
+      pulls: { "5": open }
+      counters: { merges: 0 }
+      commented: { "1": ["- **You asked for**: Round the average."] }
+      events: { "1": [run.waiting, run.waiting, effect.uncertain] }
+  - settle: true
+expect:
+  lots: { lot-pilote: { status: done, merged: [US1, US2, US3] } }
+  counters: { merges: 3, pullCreates: 3 }
+  contents: { "neon/integration:docs/us1.md": "Round the average." }

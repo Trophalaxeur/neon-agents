@@ -1,0 +1,29 @@
+id: auto-promotion-refused
+title: The base branch holds a commit of its own, so Neon hands the promotion over, then goes on with the request once the maintainer did it
+covers: [P13]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+steps:
+
+  - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: later" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - tick: 5
+  - commit: { branch: main, path: docs/guide.md, content: "A guide.\n" }
+  - settle: true
+  - check:
+      lots: { lot-1: { status: done } }
+      labelled: { "neon:follow-up": 0 }
+      gates: [{ issue: 1, rule: fast-forward, verdict: refused }]
+      mailed: ["#1 needs you"]
+  - mergeBranch: { from: main, into: neon/integration }
+  - comment: { issue: 1, author: maintainer, body: "/neon promote {head:neon/integration}" }
+  - settle: true
+expect:
+  lots: { lot-4: { status: done } }
+  labelled: { "neon:follow-up": 1 }
+  closed: [1, 2, 4, 5]
+  mainAt: neon/integration
+  mailed: ["#1 needs you", "#4 is done"]
+  commented: { "1": ["Neon cannot go on by itself: this one is for you. `main` holds commits that `lot-1@v1` does not."] }

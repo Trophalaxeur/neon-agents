@@ -1,0 +1,22 @@
+id: m2-proportionality-simplify
+title: A plan that adds a plugin system goes to JeanMichel, who asks for a smaller plan; the second plan passes without review
+covers: [P6]
+projects:
+  - key: shelf
+    seed: shelf
+    steeringIssues: [{ number: 1, lot: lot-pilote }]
+steps:
+  - issue: { title: Add reading statistics, body: "Make statistics extensible.\n\nneon-sim: overbuilt" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "1": { status: waiting_approval } }
+  lots:
+    lot-pilote: { version: 1, status: proposed, stories: 3 }
+  counters: { issueCreates: 3 }
+  roleVersions: { proportionality: proportionality@1.1.2 }
+  commented:
+    "1":
+      - "- **Monique** (triage): route `prepare-backlog`. Scripted triage.\n"
+      - "- **JeanMichel** (proportionality): simplify. A plugin system is not needed.\n"
+      - "- **Martine** (planner): One story per statistic, then the command.\n"

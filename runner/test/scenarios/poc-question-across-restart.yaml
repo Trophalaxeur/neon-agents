@@ -1,0 +1,19 @@
+id: poc-question-across-restart
+title: A question survives a controller stop and the answer given during the stop resumes the same run
+covers: [P4, recette-2.3]
+steps:
+  - issue:
+      title: Document the fictional account status
+      body: |
+        Document the visible status of the fictional account.
+        neon-sim: question
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - restart: true
+  - comment: { issue: 1, author: maintainer, body: '/neon answer Q1 Use "Available".' }
+  - settle: true
+expect:
+  runs: { "1": { status: pr_open, prHeadVerified: true } }
+  counters: { pushes: 1, pullCreates: 1, commentPosts: 2 }
+  botComments: { "1": 2 }
+  contents: { "neon/issue-1:docs/neon-poc/status.md": "Status: Available" }

@@ -1,0 +1,19 @@
+id: research-told
+title: A project Neon creates may have facts looked up, and the report gives their sources
+research: {}
+frontDesk: {}
+testEnvironment: [online]
+steps:
+  - issue: { title: Loan board, body: "A page that shows the loans.\n\nneon-sim: look-up" }
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed } }
+    commented:
+      1:
+        - "Colette looks up on the web what the work depends on: A book may be borrowed for 21 days."
+        - "### D’où viennent les informations"
+        - "- A book may be borrowed for 21 days. — [library.example.org](https://library.example.org/loans), lu le "
+  - project: loan-board
+    givenBy: { planner: [intake, spec, triage, research], dev: [planner, research] }
+    lots: { lot-1: { status: done, stories: 3 } }

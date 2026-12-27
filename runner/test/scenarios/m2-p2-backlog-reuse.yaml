@@ -1,0 +1,23 @@
+id: m2-p2-backlog-reuse
+title: On Pantry the planner reuses a valid story issue, updates a vague one and creates only the missing story
+covers: [P2]
+projects:
+  - key: pantry
+    seed: pantry
+    steeringIssues: [{ number: 3, lot: alerts }]
+steps:
+  - issue: { title: Track expiry dates, body: "Each item stores an expiry date (YYYY-MM-DD).", labels: [story] }
+  - issue: { title: Expiry stuff, body: Something about alerts., labels: [story] }
+  - issue: { title: Expiry alerts, body: "Warn me before food expires.\n\nneon-sim: backlog" }
+  - comment: { issue: 3, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  runs: { "3": { status: waiting_approval } }
+  lots:
+    alerts: { version: 1, status: proposed, stories: 3, issuesLinked: true }
+  counters: { issueCreates: 1, issueUpdates: 1, commentPosts: 1, pullCreates: 0 }
+  labelled: { "neon:proposed": 1, story: 2 }
+  roleVersions: { planner: planner@1.5.1 }
+  gates:
+    - { issue: 3, rule: known-reuse, verdict: allowed }
+    - { issue: 3, rule: targets-per-lot, verdict: allowed }

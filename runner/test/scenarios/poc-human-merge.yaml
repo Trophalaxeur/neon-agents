@@ -1,0 +1,13 @@
+id: poc-human-merge
+title: After the maintainer merges the PR, the run closes and main holds the change
+covers: [P1-merge]
+steps:
+  - issue: { title: Document the fictional account status, body: Set the status of the fictional account to Ready. }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+  - merge: { pr: 2, squash: true }
+  - settle: true
+expect:
+  runs: { "1": { status: closed } }
+  counters: { pushes: 1, pullCreates: 1 }
+  contents: { "main:docs/neon-poc/status.md": "Status: Ready" }

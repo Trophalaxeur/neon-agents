@@ -1,0 +1,28 @@
+id: desk-refusals
+title: Without the right to create a repository, or past the budget of the day, the request waits for the maintainer and resumes
+frontDesk: { projectsPer24h: 1 }
+steps:
+  - creation: refused
+  - issue: { title: First board, body: "A board.\n\nneon-sim: command" }
+  - settle: true
+  - check:
+      runs: { 1: { status: blocked } }
+      mailed: [The request is blocked]
+      commented:
+        1: ["give \"Repository creation\" the access \"Read and write\""]
+  - creation: allowed
+  - comment: { issue: 1, author: maintainer, body: /neon resume }
+  - tick: 6
+  - issue: { title: Second board, body: Another board. }
+  - settle: true
+  - settle: true
+expect:
+  - project: desk
+    runs: { 1: { status: closed }, 2: { status: blocked } }
+    counters: { repositoryCreates: 1 }
+    commented:
+      2: ["Neon already created 1 repositories in 24 hours, and may create 1."]
+    gates:
+      - { issue: 2, rule: projects-per-24h, verdict: refused }
+  - project: first-board
+    lots: { lot-1: { status: done } }
