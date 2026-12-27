@@ -240,7 +240,7 @@ test("a check asked for the report of its tests gets a place to write it, and on
   assert.equal(await testsOf("check-4", true), undefined, "a link");
   await rm(join(root, "link-report"));
   await writeFile(join(root, "tests.xml"), '<testcase name="adds"/>' + " ".repeat(maxReportFile));
-  assert.equal(await testsOf("check-5", true), undefined, "too long");
+  assert.equal(await testsOf("check-5", true), "too long");
 });
 
 test("an agent that searches the web gets its questions and nothing of the run", async (t) => {

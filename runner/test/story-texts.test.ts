@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { planLot } from '../src/lot.js';
-import { checksLeft, lotDoneMail, requestDoneBody, type Delivery } from '../src/story.js';
+import { checksLeft, leftToCheck, lotDoneMail, requestDoneBody, type Delivery } from '../src/story.js';
+import { noReport } from '../src/test-report.js';
 
 const lot = planLot({ repoId: 1, lot: 'lot-1', version: 1, runId: 'run-1', steeringIssue: 1, createdAt: 0 }, ['US1', 'US2'].map((key) => ({
   key, title: 'Count', summary: '', criteria: ['It counts.'], deps: [], refs: [], reuse: 0, update: false, size: 'S', introduces: [],
@@ -22,4 +23,11 @@ test('nothing is said when the agents proved it all', () => {
   const deliveries = [delivery(0, [])];
   assert.equal(checksLeft(deliveries), '');
   assert.doesNotMatch(lotDoneMail(lot, deliveries, 'main') + requestDoneBody({ baseRef: 'main', lots: [{ name: 'lot-1', deliveries }] }), /by hand|checks above/);
+});
+
+test('a check without its report is left to the maintainer only when it can stop a story', () => {
+  const check = (name: string, blocking: boolean) => ({ name, sha: 'a'.repeat(40), passed: true, blocking, log: '', note: noReport });
+  const left = leftToCheck([{ kind: 'candidate', sha: 'a'.repeat(40), cycles: 1, qa: [], checks: [check('test', true), check('lint', false)] }]);
+  assert.equal(left.length, 1);
+  assert.match(left[0]!, /^The test check wrote no report/);
 });

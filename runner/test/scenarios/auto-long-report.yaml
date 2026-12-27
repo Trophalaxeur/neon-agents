@@ -1,0 +1,20 @@
+id: auto-long-report
+title: A story that makes the report of the tests too long is not refused for it
+covers: [P11]
+projects:
+  - key: shelf
+    seed: shelf
+    autonomy: autonomous
+    contract:
+      checks:
+        - name: test
+          run: node --test test/*.test.mjs; result=$?; if ls src | grep -q us1; then yes '<testcase name="adds"/>' | head -n 5001 > "$NEON_REPORT"; fi; exit $result
+          report: NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$NEON_REPORT"
+steps:
+  - issue: { title: The list crashes, body: "`shelf list` crashes on an empty file.\n\nneon-sim: fix" }
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - settle: true
+expect:
+  lots: { lot-1: { status: done, merged: [US1] } }
+  commented: { "1": ["- **Checks**: test passed (too many tests to compare them)"] }
+  mailed: ["#1 is done"]

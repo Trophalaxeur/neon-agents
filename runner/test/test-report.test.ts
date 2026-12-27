@@ -74,11 +74,13 @@ test('the report of each test runner says which tests passed, which were skipped
 test('a report that cannot be read, is empty or never ends says nothing, and does not hold the worker', () => {
   const cases = '<testcase name="a"/>';
   assert.deepEqual(readReport(cases + '<![CDATA[<testcase name="b"/>]]><!-- <testcase name="c"/> -->' + cases, root), [{ name: 'a' }, { name: 'a' }]);
-  for (const text of ['', 'no tests', '<testsuites></testsuites>', cases + '<testcase name="b"', cases + '<!-- ', cases + '<testcase name=b/>', cases.repeat(5001), '<testsuite name="s">'.repeat(51) + cases]) {
+  for (const text of ['', 'no tests', '<testsuites></testsuites>', cases + '<testcase name="b"', cases + '<!-- ', cases + '<testcase name=b/>', '<testsuite name="s">'.repeat(51) + cases]) {
     assert.equal(readReport(text, root), undefined, text.slice(0, 40));
   }
-  assert.equal(readReport('<testcase name="' + '&#1;'.repeat(300) + '"/>', root)?.[0]?.name.length, 300);
-  assert.equal(readReport(('<testcase name="' + '&#1;'.repeat(300) + '"/>').repeat(400), root), undefined, 'too long for a message of the worker');
+  assert.deepEqual(readReport('<testcase name="' + '&#1;'.repeat(400) + '"/>', root), [{ name: '\u0001'.repeat(300) }]);
+  assert.equal(readReport(cases.repeat(5000), root)?.length, 5000);
+  assert.equal(readReport(cases.repeat(5001), root), 'too long', 'not the same as no report');
+  assert.equal(readReport(('<testcase name="' + '&#1;'.repeat(300) + '"/>').repeat(400), root), 'too long', 'for a message of the worker');
   const start = performance.now();
   for (const part of ['<', '<a ', '</a>', '<a b="c" ', '<testsuite name="' + '.A'.repeat(200) + '">', '<testcase classname="' + '.A'.repeat(200) + '"/>']) readReport(part.repeat(4_000_000 / part.length), root);
   assert.ok(performance.now() - start < 5000);
@@ -93,6 +95,9 @@ test('tests are compared by name, whatever changes in a name from one run to the
   assert.deepEqual(comparedTests(named('adds', 'removes'), [...named('removes'), ...skipped('adds')]), { lost: named('adds'), skipped: [] }, 'told once');
   assert.deepEqual(comparedTests([...named('adds'), ...skipped('later')], [...named('adds'), ...skipped('later', 'sorts')]), { lost: [], skipped: skipped('sorts') });
   assert.deepEqual(comparedTests(named('took 12 ms', 'on 2026-12-27', 'id 3f2504e0-4f89-41d3-9a0c-0305e82c3301', 'at a1b2c3d4'), named('took 9 ms', 'on 2027-01-04', 'id 9b2d1c3e-0000-4bcd-8ef0-1234567890ab', 'at 99ffee00')), { lost: [], skipped: [] });
+  assert.deepEqual(comparedTests(named('in /tmp/shelf-aB3dKx/books'), named('in /tmp/shelf-Zq81Lm/books')), { lost: [], skipped: [] });
+  assert.deepEqual(comparedTests(named('adds'), named('adds > negative')), { lost: [], skipped: [] }, 'given tests of its own, which makes it a suite');
+  assert.deepEqual(comparedTests(named('adds'), skipped('adds > negative')).lost, named('adds'));
   assert.deepEqual(comparedTests(named('page 1', 'page 2', 'page 3'), named('page 1', 'page 3')), { lost: named('page 2'), skipped: [] }, 'the right one is named');
   assert.equal(comparedTests([{ name: 'us1 adds', file: 'test/us1.test.js' }], [{ name: 'us2 adds', file: 'test/us2.test.js' }]).lost.length, 1, 'a file is told by its whole name');
   assert.equal(namedTests([...named('adds'), { name: 'x'.repeat(200) }, ...named('1', '2', '3', '4', '5')]),

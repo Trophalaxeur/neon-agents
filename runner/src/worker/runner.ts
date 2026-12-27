@@ -8,7 +8,7 @@ import { playReport } from "../look.js";
 import type { PlayRequest } from "../look.js";
 import { scratch } from "../providers/codex.js";
 import { keyOf, lockFile, manifestFile, namesPackages } from "../packages.js";
-import { maxReportFile, readReport, type ReportedTest } from "../test-report.js";
+import { maxReportFile, readReport, type TestReport } from "../test-report.js";
 import { execute, workerEnvironment } from "./exec.js";
 import { checkedPodman, exists, podman, removeContainer, sourceVolumes } from "./podman.js";
 import {
@@ -142,10 +142,11 @@ export class WorkerRunner {
     return providerResultSchema.parse(JSON.parse(await readFile(path, "utf8")));
   }
 
-  /** The tests a check says it ran, once its report is a bounded regular file. */
-  async #reportedTests(path: string): Promise<ReportedTest[] | undefined> {
+  /** The tests a check says it ran, in a regular file. */
+  async #reportedTests(path: string): Promise<TestReport | undefined> {
     const info = await lstat(path).catch(() => undefined);
-    return info?.isFile() && info.nlink === 1 && info.size <= maxReportFile ? readReport(await readFile(path, "utf8"), candidateRoot) : undefined;
+    if (!info?.isFile() || info.nlink !== 1) return undefined;
+    return info.size > maxReportFile ? "too long" : readReport(await readFile(path, "utf8"), candidateRoot);
   }
 
   #installedDir(key: string): string {

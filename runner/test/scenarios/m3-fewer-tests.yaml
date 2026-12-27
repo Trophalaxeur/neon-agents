@@ -23,6 +23,9 @@ steps:
   - check:
       runs: { "1": { status: pr_open, prHeadVerified: true } }
       commented: { "1": ['test passed (5 tests, these passed before and do not any more: "prints as json" (test/formats.test.mjs)), silent'] }
+  # He names the file himself: he is still told what is missing there.
+  - comment: { issue: 1, author: maintainer, body: "/neon change Say in a comment what test/formats.test.mjs is for." }
+  - settle: true
   - merge: { pr: 6 }
   - settle: true
 expect:
@@ -30,3 +33,5 @@ expect:
   contents:
     "neon/integration:.neon/journal/lot-pilote/v1-us1.md": "- test: passed (5 tests)"
     "neon/integration:.neon/journal/lot-pilote/v1-us2.md": '- test: passed (5 tests, these passed before and do not any more: "prints as json" (test/formats.test.mjs))'
+  # The silent check is not blocking: nothing is left to do for it.
+  noLeak: [nobody knows which ones ran]

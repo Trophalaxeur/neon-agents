@@ -8,8 +8,8 @@ projects:
     contract:
       checks:
         - name: test
-          run: node --test
-          report: '--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$NEON_REPORT"; result=$?; if test -e src/no-report; then rm "$NEON_REPORT"; fi; exit $result'
+          run: API_KEY=dummy node --test test/*.test.mjs; result=$?; if test -e src/no-report; then rm "$NEON_REPORT"; fi; exit $result
+          report: NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$NEON_REPORT"
 steps:
   - issue: { title: Add reading statistics, body: "Shelf should show how much I read.\n\nneon-sim: us1 formats\nneon-sim: us2 fewer-formats\nneon-sim: us3 no-report" }
   - comment: { issue: 1, author: maintainer, body: /neon start }

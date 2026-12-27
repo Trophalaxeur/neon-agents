@@ -6,6 +6,7 @@ import { integrationBranch, type MergeRequest, type PullDraft } from './github.j
 import { block, line } from './lot.js';
 import type { CheckResult, LookVerdict, QaVerdict, StoryOutcome } from './graphs/story.js';
 import type { Decision, Lot, LotStory, NeonEvent, Question, Run } from './state.js';
+import { noReport } from './test-report.js';
 import { findings } from './voices.js';
 
 /** Longest answer Neon takes from a comment; the journal keeps it whole. */
@@ -212,9 +213,13 @@ export interface StoryRecord {
   alone?: boolean;
 }
 
-/** What the last quality review of a story leaves to the maintainer: nobody in the team can check it. */
+/** What a story leaves to the maintainer: what nobody in the team can check, for its last quality review, and a check that does not say which tests ran. */
 export function leftToCheck(candidates: StoryRecord['candidates']): string[] {
-  return candidates.findLast((item) => item.qa.length)?.qa.at(-1)?.manual ?? [];
+  const silent = (candidates.at(-1)?.checks ?? []).filter(({ blocking, note }) => blocking && note === noReport);
+  return [
+    ...candidates.findLast((item) => item.qa.length)?.qa.at(-1)?.manual ?? [],
+    ...silent.map(({ name }) => 'The ' + name + ' check wrote no report of its tests, so nobody knows which ones ran: correct its `report` in `.neon/config.json`.'),
+  ];
 }
 
 /** What a reader of the branch needs to understand the story later; the full trace stays on the Neon host. */
