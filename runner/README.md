@@ -1,5 +1,7 @@
 # Neon minimal POC
 
+[Neon en deux minutes](../docs/neon/presentation/README.md) · Du prompt au prototype déployé, avec la vidéo, l’infographie et le scénario du morpion médiéval.
+
 Neon prend en charge deux issues explicitement autorisées dans un seul dépôt pilote privé. Il garde l’état dans SQLite et publie une PR ordinaire sur la branche par défaut après vérification locale du commit candidat. La publication porte uniquement sur des ajouts et modifications Markdown dans `docs/neon-poc/`. [Dossier de spécification](../docs/neon-minimal/README.md)
 
 ## Construire

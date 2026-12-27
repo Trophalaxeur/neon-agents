@@ -63,6 +63,10 @@ Everything else (Multica, context system, operations, agents) can be read on dem
 | [Skill authoring](agents/skill-authoring.md) | Creating a new agent skill |
 | [JeanMichelPO](agents/jean-michel-po.md) | PO agent specification |
 
+## Neon in two minutes
+
+[Du prompt au POC déployé (FR)](neon/presentation/README.md) follows the Neon team as it builds a medieval tic-tac-toe game, fixes a mobile display bug and delivers a link to the prototype. The page includes the video, infographics and script.
+
 ## Diagrams
 
 Full-size D2 diagrams for use outside of GitHub (presentations, print, offline reading):

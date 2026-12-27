@@ -4,6 +4,8 @@ Platform hosting AI agents orchestrated by [Multica](https://multica.ai).
 
 📖 **Full documentation:** [docs/](docs/)
 
+[Neon in two minutes (FR)](docs/neon/presentation/README.md) — a prompt, a working prototype and a mobile bug the team catches before deployment. Includes the video, infographics and script.
+
 [Neon minimal design specification](docs/neon-minimal/README.md)
 
 ---
