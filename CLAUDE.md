@@ -1,5 +1,16 @@
 # neon-agents
 
+Two things live here: **Neon**, the development engine in `runner/`, and the older Multica agents, which the rest of this file
+describes.
+
+## Neon (`runner/`)
+
+- TypeScript on Node 24. `runner/README.md` is its documentation, `runner/roles/` what each agent is told, `next-steps.md` the tickets.
+- Check a change: `cd runner && npm ci && npm test` (builds, then plays every test, without network or model).
+- Reviews: `@claude review` in a pull request, with the brief of `REVIEW.md`. Claude reads the brief from `main`.
+
+## Multica agents
+
 Platform hosting Claude Code agents managed by Multica (self-hosted).
 
 - GitHub: `Trophalaxeur/neon-agents` (public)

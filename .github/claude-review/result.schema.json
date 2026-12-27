@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "findings", "others", "questions", "checked", "notReviewed"],
+  "properties": {
+    "summary": { "type": "string", "maxLength": 600, "description": "What was reviewed and the conclusion, in two or three sentences" },
+    "findings": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "path", "line", "title", "problem", "proof", "fix"],
+        "properties": {
+          "severity": { "enum": ["blocking", "important", "minor"] },
+          "path": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "title": { "type": "string", "maxLength": 120 },
+          "problem": { "type": "string", "maxLength": 900, "description": "The trigger and its effect" },
+          "proof": { "type": "string", "maxLength": 1200, "description": "What was run and what it printed, or the file:line of each step" },
+          "fix": { "type": "string", "maxLength": 700, "description": "The smallest one" }
+        }
+      }
+    },
+    "others": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 300 }, "description": "The other proved defects: `path:line`, what goes wrong, and the proof in a few words" },
+    "questions": { "type": "array", "maxItems": 3, "items": { "type": "string", "maxLength": 400 }, "description": "What would matter and could not be proved" },
+    "checked": { "type": "array", "maxItems": 25, "items": { "type": "string", "maxLength": 250 }, "description": "What could go wrong, and how you know it does not" },
+    "notReviewed": { "type": "string", "maxLength": 400, "description": "Empty when the whole range was read" }
+  }
+}
