@@ -81,6 +81,7 @@ export class StoryFlow extends GraphFlow {
   }
 
   async dispatch(project: Project): Promise<void> {
+    await this.endEmptied(project);
     await this.start(project);
     this.driveRuns(project);
   }
@@ -674,9 +675,9 @@ export class StoryFlow extends GraphFlow {
     const version = state.latestLot(lot.repoId, lot.lot)!.version + 1;
     const amended = amendLot(lot, { version, runId: run.runId, createdAt: this.ctx.now() }, remote, merged);
     if ('refused' in amended) {
-      const last = lot.status === 'approved' ? this.lastMerged(lot) : undefined;
+      const last = this.lastMerged(lot);
       if (last && lot.stories.every((story) => merged.has(story.key) || remote.get(story.key)?.state !== 'open')) {
-        this.endLot(project, last, lot, last.journalSha!);
+        this.endDropped(project, lot, last);
         return;
       }
       // A proposed lot can still be fixed and approved; an approved one has nothing left that anyone approved.
@@ -693,23 +694,37 @@ export class StoryFlow extends GraphFlow {
     this.prepare.amend(run, lot, amended.lot);
   }
 
-  // One story: from the approved lot to a run.
+  /** What was left of the lot is dropped, and so is the approval it may wait for: it ends with what is merged. Called in a transaction. */
+  private endDropped(project: Project, lot: Lot, last: Run): void {
+    const prepared = this.requireRun(lot.runId);
+    if (prepared.status !== 'closed') {
+      this.ctx.state.saveRun({ ...prepared, status: 'closed', updatedAt: this.ctx.now() });
+      this.ctx.event('run.finished', prepared, { data: { status: 'closed', reason: 'nothing-left' } });
+    }
+    this.endLot(project, last, lot, last.journalSha!);
+  }
 
-  /** Preparation runs of the lots whose next story GitHub refuses, once the maintainer was told. */
-  private readonly toldRefused = new Set<string>();
+  /** Ends the lots proposed again after a merge whose last issues are closed since: nobody approves what is not there. */
+  private async endEmptied(project: Project): Promise<void> {
+    for (const lot of this.ctx.state.listLots(project.id, 'proposed')) {
+      const last = this.lastMerged(lot);
+      if (!last || this.requireRun(lot.runId).status !== 'waiting_approval') continue;
+      await this.ctx.contained('end ' + lot.runId, async () => {
+        const remote = await this.remoteStories(project, lot, new Set());
+        if ([...remote.values()].every(({ state }) => state !== 'open')) this.ctx.state.tx(() => this.endDropped(project, lot, last));
+      }, () => undefined);
+    }
+  }
+
+  // One story: from the approved lot to a run.
 
   /** Opens the run of the next story of each approved lot with none active. */
   private async start(project: Project): Promise<void> {
     for (const lot of this.ctx.state.listLots(project.id, 'approved')) {
       const prepared = this.requireRun(lot.runId);
-      await this.ctx.contained('start ' + lot.runId, async () => {
-        await this.startNext(project, lot);
-        this.toldRefused.delete(lot.runId);
-      }, (reason) => {
-        if (this.toldRefused.has(lot.runId)) return;
-        this.toldRefused.add(lot.runId);
-        this.ctx.mail(prepared, 'start-refused-' + this.ctx.now(), 'The next story of ' + lotLabel(lot) + ' cannot start', reason + ' Neon keeps trying.');
-      });
+      // One mail for each story that waits: the run before it tells them apart.
+      await this.ctx.contained('start ' + lot.runId, () => this.startNext(project, lot), (reason) => this.ctx.mail(prepared,
+        'start-refused-' + this.ctx.state.findRun(project.id, lot.steeringIssue)?.runId, 'The next story of ' + lotLabel(lot) + ' cannot start', reason + ' Neon keeps trying.'));
     }
   }
 

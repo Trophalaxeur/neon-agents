@@ -88,6 +88,11 @@ function issueUrl(project: Project, issueNumber: number): string {
   return 'https://github.com/' + project.owner + '/' + project.name + '/issues/' + issueNumber;
 }
 
+/** A run cannot go on without this effect. */
+function holdsRun({ type }: Effect): boolean {
+  return deskEffects.has(type) || ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(type);
+}
+
 function refusalText(error: { operation: string; status: number }): string {
   return 'GitHub refused to ' + error.operation + ' (HTTP ' + error.status + '), several times in a row.';
 }
@@ -753,8 +758,9 @@ export class Controller {
     if (added) this.event('effect.intent', run, { stepId: run.stage, data: { actionKey, type, target: effectTarget(run, type, payload) } });
   }
 
-  /** A mail is a heads-up with a link; decisions stay on GitHub. */
+  /** A mail is a heads-up with a link, sent once per key; decisions stay on GitHub. */
   private mailEffect(run: Run, key: string, subject: string, body: string): void {
+    if (this.state.getEffect(run.runId, 'mail-' + key)) return;
     const project = this.project(run.repoId)!;
     this.effect(run, 'mail-' + key, 'mail', { subject: redact(subject).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 150), body: redact(body).slice(0, 12_000) + '\n\n' + issueUrl(project, run.issueNumber) + '\n' });
   }
@@ -775,8 +781,13 @@ export class Controller {
 
   /** GitHub refuses what a run needs: only the maintainer can put that right, unless Neon tries again by itself first. */
   private blockRefused(run: Run, reason: string, rule: 'github-refused' | 'effect'): void {
-    const again = lotProfiles.has(run.profile) && isAutonomous(this.project(run.repoId)) && recoveryOf(run, rule);
+    const again = isAutonomous(this.project(run.repoId)) && recoveryOf(run, rule);
     this.block(run, reason + (again ? '' : ' Put it right on GitHub, then reply `/neon resume`.'), rule);
+  }
+
+  /** A blocked run was resumed, by itself or by another run. One that was dropped is not: the reason of its block still tells why. */
+  private wentOn(run: Run): boolean {
+    return run.status === 'closed' ? this.state.listRunsForIssue(run.repoId, run.issueNumber).some(({ resumedFrom }) => resumedFrom === run.runId) : run.status !== 'blocked';
   }
 
   /** How to go on after a block, unless its reason says so. */
@@ -1107,11 +1118,12 @@ export class Controller {
           });
           continue;
         }
-        if (effect.type === 'verdict' && pending && !this.user.awaits(run, effect)) {
+        const outdated = effect.type === 'verdict' && !this.user.awaits(run, effect) ? String(effect.payload.matter) + ' was settled before the answer was sent.'
+          : /^blocked(?:-\d+)?$/.test(effect.actionKey) && this.wentOn(run) ? 'The run went on before the comment that says it is paused was sent.' : undefined;
+        if (outdated && pending) {
           this.state.tx(() => {
             this.state.saveEffect({ ...effectInFlight, status: 'done' });
-            this.gate({ gate: 'effect', rule: 'open-matter', verdict: 'refused', reason: String(effect.payload.matter) + ' was settled before the answer was sent.' }, run,
-              { data: { actionKey: effect.actionKey } });
+            this.gate({ gate: 'effect', rule: 'open-matter', verdict: 'refused', reason: outdated }, run, { data: { actionKey: effect.actionKey } });
           });
           continue;
         }
@@ -1254,10 +1266,7 @@ export class Controller {
         }
         if (isRefusal(error)) {
           this.log('github_refused', { runId: run.runId, action: effect.actionKey, operation: error.operation, status: error.status });
-          // Refused while nothing was written yet: it can still be sent, a few times.
-          if (!writeStarted && effectInFlight.attempts < refusalsBeforeGivingUp) {
-            this.state.saveEffect({ ...effectInFlight, status: 'pending', nextAt: this.now() + minute * 2 ** effect.attempts });
-          } else this.defer(effectInFlight, run, false, refusalText(error));
+          this.refused(effect, run, refusalText(error));
           continue;
         }
         if (!writeStarted || (pending && error instanceof GitHubRateLimitError)) {
@@ -1293,6 +1302,29 @@ export class Controller {
     });
   }
 
+  /**
+   * GitHub said no: nothing was written, and the effect can be sent again as it was. A run that cannot go on without it
+   * stops after a few times, and `/neon resume` sends it again. Nobody resumes the others, such as the comment that ends a
+   * lot: Neon tries until GitHub takes them, and says so once by mail.
+   */
+  private refused(effect: Effect, run: Run, refusal: string): void {
+    if (holdsRun(effect) && lotProfiles.has(run.profile)) {
+      const attempts = effect.attempts + 1;
+      if (attempts >= refusalsBeforeGivingUp) this.defer({ ...effect, attempts }, run, false, refusal);
+      else this.state.saveEffect({ ...effect, attempts, nextAt: this.now() + minute * 2 ** effect.attempts });
+      return;
+    }
+    const key = ['effect', run.runId, effect.actionKey].join(' ');
+    const times = (this.refusals.get(key) ?? 0) + 1;
+    this.refusals.set(key, times);
+    this.state.tx(() => {
+      this.state.saveEffect({ ...effect, nextAt: this.now() + minute * 2 ** Math.min(times - 1, 4) });
+      if (times !== refusalsBeforeGivingUp) return;
+      this.mailEffect(run, 'refused-' + effect.actionKey, '#' + run.issueNumber + ' needs you',
+        refusal + ' What Neon has to write there waits (`' + effect.actionKey + '`). Put it right on GitHub: Neon tries again every quarter of an hour, and goes on by itself.');
+    });
+  }
+
   private defer(effect: Effect, run: Run, conflict = false, refusal?: string): void {
     const failed = conflict || effect.attempts >= 5;
     this.state.tx(() => {
@@ -1301,7 +1333,7 @@ export class Controller {
       this.event(failed ? 'effect.blocked' : 'effect.uncertain', run, {
         data: { actionKey: effect.actionKey, type: effect.type, attempts: effect.attempts, conflict, nextAt: failed ? undefined : nextAt },
       });
-      if (failed && (deskEffects.has(effect.type) || ['push', 'pull', 'question', 'issue', 'issue-update', 'preview'].includes(effect.type))) {
+      if (failed && holdsRun(effect)) {
         if (refusal) this.blockRefused(run, refusal, 'effect');
         else this.block(run, 'Publication is ambiguous or conflicts with GitHub. Inspect the run state before retrying.', 'effect');
       } else if (failed) {

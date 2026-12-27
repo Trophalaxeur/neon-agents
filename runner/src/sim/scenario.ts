@@ -135,6 +135,8 @@ const stepSchema = z.union([
   z.strictObject({ note: z.string().min(1) }),
   /** The maintainer gives the App the right to create repositories, or takes it back. */
   z.strictObject({ creation: z.enum(['allowed', 'refused']) }),
+  /** The same for the right to write issues and pull requests: Neon still reads them. */
+  z.strictObject({ writes: z.enum(['allowed', 'refused']) }),
   /** Somebody creates a repository Neon knows nothing about. */
   z.strictObject({ repository: z.string().min(1) }),
   z.strictObject({ reopen: issueNumber }),
@@ -368,6 +370,7 @@ export async function runScenario(scenario: Scenario, fixtures = fixturesDir): P
         const { title, body, labels, project, author: by } = step.issue;
         byKey(project).gh.createIssue(title, body, labels, by === 'maintainer' ? maintainerId : by === 'bot' ? botAuthorId : by);
       } else if ('creation' in step) primary.gh.allowCreation(step.creation === 'allowed');
+      else if ('writes' in step) primary.gh.allowWrites(step.writes === 'allowed');
       else if ('repository' in step) SimulatedGithub.create(join(accountDir, step.repository), { owner: 'neon-sim', name: step.repository, id: 9000 }, 'Somebody else’s');
       else if ('comment' in step) {
         const { issue, author: by } = step.comment;

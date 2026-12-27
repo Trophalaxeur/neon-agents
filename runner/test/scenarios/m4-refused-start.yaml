@@ -1,5 +1,5 @@
 id: m4-refused-start
-title: Each story whose issue GitHub refuses to show is told once by mail, however long it lasts, and starts when it can be read
+title: Each story whose issue GitHub refuses to show is told once by mail, however long it lasts and whatever restarts meanwhile, and starts when it can be read
 covers: [P7c]
 projects:
   - key: shelf
@@ -14,6 +14,8 @@ steps:
   - tick: 1
   - refuse: 3
   - tick: 25
+  - restart: true
+  - tick: 10
   - check:
       lots: { lot-pilote: { merged: [US1] } }
       mailed: ["lot-pilote@v1 needs your approval", "The next story of lot-pilote@v1 cannot start"]

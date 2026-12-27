@@ -81,6 +81,8 @@ interface SimDocument {
   /** Issues the maintainer deleted, and those GitHub refuses to show. */
   deleted?: number[];
   refused?: number[];
+  /** The App may only read. */
+  writesRefused?: boolean;
 }
 
 export interface SimSnapshot {
@@ -221,6 +223,7 @@ export class SimulatedGithub implements GitHubPort {
     if (matches[0] !== undefined || !allowPost) return matches[0] ?? null;
     await this.issue(repo, issue);
     beforeWrite?.();
+    this.writable('create issue comment');
     const comment = this.addComment(issue, simBotId, 'Bot', payload);
     this.mutate((document) => { document.counters.commentPosts++; });
     this.lose('comment');
@@ -240,6 +243,7 @@ export class SimulatedGithub implements GitHubPort {
     const headSha = this.ref(head);
     if (!headSha || !this.ref(base)) throw new GitHubTransportError('create pull request', 422);
     beforeWrite?.();
+    this.writable('create pull request');
     const pull = this.mutate((document) => {
       const created: SimPull = {
         number: document.nextNumber++, head, base, authorId: simBotId, authorType: 'Bot', body: payload, headSha,
@@ -267,6 +271,7 @@ export class SimulatedGithub implements GitHubPort {
     if (matches.length > 1) throw new GitHubConflictError('reconcile issue');
     if (matches[0] !== undefined || !allowPost) return matches[0] ?? null;
     beforeWrite?.();
+    this.writable('create issue');
     const created = this.mutate((document) => {
       const issue: SimIssue = {
         number: document.nextNumber++, title: draft.title, body: payload, state: 'open', isPullRequest: false,
@@ -284,6 +289,7 @@ export class SimulatedGithub implements GitHubPort {
     checkIssue(number);
     patch.labels?.forEach(checkLabel);
     this.read(repo);
+    this.writable('update issue');
     const updated = this.mutate((document) => {
       const issue = document.issues.find((item) => item.number === number && !item.isPullRequest);
       if (!issue) throw new GitHubTransportError('update issue', 404);
@@ -561,6 +567,11 @@ export class SimulatedGithub implements GitHubPort {
     this.mutate((document) => { document.creationRefused = !allowed; });
   }
 
+  /** The App loses its right to write issues and pull requests, or gets it back. */
+  allowWrites(allowed: boolean): void {
+    this.mutate((document) => { document.writesRefused = !allowed; });
+  }
+
   /** Arms a one-shot fault: the next write of that kind succeeds remotely but its acknowledgement is lost. */
   armFault(kind: SimFault): void {
     this.mutate((document) => { document.faults.push(kind); });
@@ -616,6 +627,10 @@ export class SimulatedGithub implements GitHubPort {
       document.comments.push(comment);
       return comment;
     });
+  }
+
+  private writable(operation: string): void {
+    if (this.read().writesRefused) throw new GitHubTransportError(operation, 403);
   }
 
   private lose(kind: SimFault): void {
