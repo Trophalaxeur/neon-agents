@@ -1,0 +1,20 @@
+id: poc-refused-block
+title: A run stopped by a red check while GitHub refuses its issue still says so by mail, since nothing else can
+covers: [P7c]
+steps:
+  - issue:
+      title: Document the fictional account status
+      body: |
+        Set the status of the fictional account.
+        neon-sim: red
+  - comment: { issue: 1, author: maintainer, body: /neon start }
+  - tick: 4
+  - refuse: 1
+  - tick: 90
+  - check: { mailed: ["#1 needs you"] }
+  - show: 1
+  - tick: 16
+  - settle: true
+expect:
+  runs: { "1": { status: blocked } }
+  counters: { pushes: 0, pullCreates: 0, commentPosts: 1 }

@@ -1320,7 +1320,7 @@ export class Controller {
     this.state.tx(() => {
       this.state.saveEffect({ ...effect, nextAt: this.now() + minute * 2 ** Math.min(times - 1, 4) });
       // The mail of a block says what to do already, and the other writes of the run wait for the same thing.
-      if (times < refusalsBeforeGivingUp || (run.status === 'blocked' && !run.recovery)) return;
+      if (times < refusalsBeforeGivingUp || (run.status === 'blocked' && !run.recovery && lotProfiles.has(run.profile))) return;
       if (this.state.unsentEffects().some((other) => other.runId === run.runId && this.state.getEffect(run.runId, 'mail-refused-' + other.actionKey))) return;
       this.mailEffect(run, 'refused-' + effect.actionKey, '#' + run.issueNumber + ' needs you',
         refusal + ' What Neon has to write there waits (`' + effect.actionKey + '`). Put it right on GitHub: Neon tries again every quarter of an hour, and goes on by itself.');
