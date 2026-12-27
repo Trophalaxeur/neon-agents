@@ -26,8 +26,8 @@ So that he does not bring the endless rounds back:
    correction brings a test.
 4. The rest is listed in the report and holds nothing up.
 
-Guess, to be measured: 100,000 to 200,000 tokens and a few minutes per lot. Needs recorded cases, sound applications included, and his name in the cast
-of `roles/personas.yml` and of `jeanmichel-bench`. **Before step 5 of the plan.**
+Guess, to be measured: 100,000 to 200,000 tokens and a few minutes per lot. Needs recorded cases, sound applications included, and his name in
+`roles/personas.yml`, once checked against the characters of `jeanmichel-bench`. **Before step 5 of the plan.**
 
 ## A cap on the share of the quota Neon may take
 
