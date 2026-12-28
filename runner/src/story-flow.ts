@@ -23,7 +23,7 @@ import { redact } from './redact.js';
 import { hasFindings } from './research.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
-  changeReply, checksLeft, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, leftToCheck, logEnd, lotDoneBody, lotDoneMail, lotLabel, mergedEarlyBody,
+  changeReply, checksLeft, contractLeft, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, leftToCheck, leftToCorrect, logEnd, lotDoneBody, lotDoneMail, lotLabel, mergedEarlyBody,
   lookDecision, notOnline, onlineLines, promotedBody, qualityDecision, repoUrl, requestDoneBody, resultBody, reviewDecision, storyBranch, storyMerge, storyPull,
   type Delivery, type Deployment, type PromotedStory, type StoryRecord, type StoryReport,
 } from './story.js';
@@ -314,14 +314,17 @@ export class StoryFlow extends GraphFlow {
     const merged = versions.flatMap((version) => this.runsOf(version)).filter((run) => run.journalSha);
     return [...stories.values()].map((story) => {
       const run = merged.find((run) => run.story!.key === story.key);
-      return { story, run, manual: run ? leftToCheck(this.candidates(run)) : [] };
+      const candidates = run ? this.candidates(run) : [];
+      return { story, run, manual: leftToCheck(candidates), contract: leftToCorrect(candidates) };
     });
   }
 
   /** What nobody in the team can check in what these lots delivered, by story. */
   leftOf(lots: Lot[]): { story: string; items: string[] }[] {
     const last = new Map(lots.map((lot) => [lot.lot, lot]));
-    return [...last.values()].flatMap((lot) => this.deliveries(lot)).flatMap(({ story, manual }) => manual.length ? [{ story: story.key + ' (' + story.title + ')', items: manual }] : []);
+    const deliveries = [...last.values()].flatMap((lot) => this.deliveries(lot));
+    return [...deliveries.map(({ story, manual }) => ({ story: story.key + ' (' + story.title + ')', items: manual })), { story: 'the whole project', items: contractLeft(deliveries) }]
+      .filter(({ items }) => items.length);
   }
 
   /** The outcomes of a story that ended with a candidate, oldest first; the last one is about the merged SHA. */
@@ -853,7 +856,8 @@ export class StoryFlow extends GraphFlow {
     const note = tests ? ran + (ran === 1 ? ' test' : ' tests') : noReport;
     const base = rechecks(run) ? run.checkedAgainst! : run.baseSha!;
     const before = cycle ? this.resultOn(run, base, check)?.tests : undefined;
-    if (!passed || !before || before === 'too long') return { passed, log, note };
+    if (before === 'too long') return { passed, log, note: note + ', too many before this story to compare them' };
+    if (!passed || !before) return { passed, log, note };
     const refuses = this.alone(run) && check.blocking;
     // The maintainer is told about every test, also those of a file the story names.
     const { lost, skipped } = !tests ? { lost: [], skipped: [] }

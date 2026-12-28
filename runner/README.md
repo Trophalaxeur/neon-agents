@@ -315,6 +315,9 @@ variable, `NAME=value`, for the whole of it.
 Node.js reads no option after the first file it is given, hence the variable: `node --test test/*.test.js`, or `npm test`. The other options come
 after `--` behind `npm test`. Jest needs a package for it. Neon gives this line to the projects it creates.
 
+Such a check runs the tests once. A second run, as in `npm run test:unit && npm run test:e2e`, writes its report over the first one, and Neon would
+not see a test lost there: give each run a check of its own.
+
 The names are compared, not the number, since a story brings tests of its own: those that passed on the base have to pass on the candidate,
 and no new one may be skipped. In an autonomous project, a blocking check that passes without that goes back to dev (rule `lost-tests`), and so
 does one that stops writing its report. As above, a story or an answer that names the file of these tests allows it. A date, a number, a
@@ -322,7 +325,7 @@ hexadecimal identifier or a temporary path in a name does not count, and neither
 comment and the journal say how many tests ran, and name those that do not any more.
 
 Nothing is compared when the base has no report either: the comment and the mail that end the lot or the request then ask to correct the contract.
-Nor is it above 5,000 tests, which the result comment says.
+Nor is it above 5,000 tests, on either side, which the result comment says.
 
 **Checking Ginette.** `evals/user.yaml` holds the cases agreed with the maintainer: what she decides, and what she must leave (see "Recorded
 cases"). A critical one is played three times by default, and one miss there keeps a project out of the autonomous mode.

@@ -123,7 +123,8 @@ function without(tests: ReportedTest[], others: ReportedTest[]): ReportedTest[] 
 /** What a change did to the tests: those that passed and do not any more, and the new ones that are skipped. */
 export function comparedTests(before: ReportedTest[], after: ReportedTest[]): { lost: ReportedTest[]; skipped: ReportedTest[] } {
   const [ran, runs] = [before, after].map((tests) => tests.filter((test) => !test.skipped)) as [ReportedTest[], ReportedTest[]];
-  // In a report of Node.js, a test that is given tests of its own becomes a suite.
-  const lost = without(ran, runs).filter(({ file, name }) => !runs.some((test) => test.file === file && test.name.startsWith(name + ' > ')));
+  // In a report of Node.js, a test that is given its first tests becomes a suite.
+  const isSuite = (tests: ReportedTest[], { file, name }: ReportedTest): boolean => tests.some((test) => test.file === file && test.name.startsWith(name + ' > '));
+  const lost = without(ran, runs).filter((test) => isSuite(before, test) || !isSuite(runs, test));
   return { lost, skipped: without(without(after.filter((test) => test.skipped), before.filter((test) => test.skipped)), lost) };
 }

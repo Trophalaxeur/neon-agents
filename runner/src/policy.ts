@@ -58,8 +58,8 @@ export function checkFiles(checks: Check[]): string[] {
         before = '';
         continue;
       }
-      // The value of an option or of a variable is a file too: `--import=./test/setup.mjs`.
-      const token = raw.replace(/^(?:[\w-]+=)+/, '').replace(/^['"]|['"]$/g, '').replace(/^\.\//, '');
+      // The value of an option or of a variable is a file too: `--import=./test/setup.mjs`, `NODE_OPTIONS="--import=./test/setup.mjs"`.
+      const token = raw.replace(/^(?:['"]?[\w-]+=)+/, '').replace(/^['"]|['"]$/g, '').replace(/^\.\//, '');
       if (!token || token.startsWith('-')) continue;
       const entered = before === 'cd';
       const file = /\.[A-Za-z0-9]+$/.test(token) ? token.includes('/') || /\.(?:sh|mjs|cjs|js|ts|py)$/.test(token)

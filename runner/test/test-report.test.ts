@@ -98,6 +98,7 @@ test('tests are compared by name, whatever changes in a name from one run to the
   assert.deepEqual(comparedTests(named('in /tmp/shelf-aB3dKx/books'), named('in /tmp/shelf-Zq81Lm/books')), { lost: [], skipped: [] });
   assert.deepEqual(comparedTests(named('adds'), named('adds > negative')), { lost: [], skipped: [] }, 'given tests of its own, which makes it a suite');
   assert.deepEqual(comparedTests(named('adds'), skipped('adds > negative')).lost, named('adds'));
+  assert.deepEqual(comparedTests(named('formats', 'formats > json'), named('formats > json')).lost, named('formats'), 'a suite of the same name was there before');
   assert.deepEqual(comparedTests(named('page 1', 'page 2', 'page 3'), named('page 1', 'page 3')), { lost: named('page 2'), skipped: [] }, 'the right one is named');
   assert.equal(comparedTests([{ name: 'us1 adds', file: 'test/us1.test.js' }], [{ name: 'us2 adds', file: 'test/us2.test.js' }]).lost.length, 1, 'a file is told by its whole name');
   assert.equal(namedTests([...named('adds'), { name: 'x'.repeat(200) }, ...named('1', '2', '3', '4', '5')]),

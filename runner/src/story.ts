@@ -213,13 +213,15 @@ export interface StoryRecord {
   alone?: boolean;
 }
 
-/** What a story leaves to the maintainer: what nobody in the team can check, for its last quality review, and a check that does not say which tests ran. */
+/** What the last quality review of a story leaves to the maintainer: nobody in the team can check it. */
 export function leftToCheck(candidates: StoryRecord['candidates']): string[] {
-  const silent = (candidates.at(-1)?.checks ?? []).filter(({ blocking, note }) => blocking && note === noReport);
-  return [
-    ...candidates.findLast((item) => item.qa.length)?.qa.at(-1)?.manual ?? [],
-    ...silent.map(({ name }) => 'The ' + name + ' check wrote no report of its tests, so nobody knows which ones ran: correct its `report` in `.neon/config.json`.'),
-  ];
+  return candidates.findLast((item) => item.qa.length)?.qa.at(-1)?.manual ?? [];
+}
+
+/** What the maintainer has to correct in the contract: a check that does not say which tests ran. */
+export function leftToCorrect(candidates: StoryRecord['candidates']): string[] {
+  return (candidates.at(-1)?.checks ?? []).filter(({ blocking, note }) => blocking && note === noReport)
+    .map(({ name }) => 'The ' + name + ' check wrote no report of its tests, so nobody knows which ones ran: correct its `report` in `.neon/config.json`.');
 }
 
 /** What a reader of the branch needs to understand the story later; the full trace stays on the Neon host. */
@@ -250,7 +252,7 @@ export function journalEntry(record: StoryRecord): string {
       ...(looked?.lookRework ? ['Sent back once: ' + sentBack(looked.lookRework)] : []),
       ...(looked?.look ? [(looked.look.verdict === 'not_run' ? 'did not run' : looked.look.verdict) + (looked.look.notes ? ': ' + line(looked.look.notes, 1000) : '')] : []),
     ]),
-    ...section('To check by hand', leftToCheck(candidates).map((item) => line(item, 1000))),
+    ...section('To check by hand', [...leftToCheck(candidates), ...leftToCorrect(candidates)].map((item) => line(item, 1000))),
     ...section('Proportionality review', review ? [review.verdict + ': ' + line(review.reason, 1000)] : []),
     ...section('Assumptions', hypotheses.map((event) => line(String(event.data.id) + ' · ' + String(event.data.choice) + ' (' + String(event.data.reason) + ')', 1000))),
     ...section('Answers', questions.filter((item) => item.answer !== undefined)
@@ -268,20 +270,30 @@ export interface Delivery {
   run?: Run;
   /** What only the maintainer can check. */
   manual: string[];
+  /** What the maintainer has to correct in the contract; it is about the project, so several stories say the same. */
+  contract?: string[];
 }
 
 function delivered({ story, run }: Delivery): string {
   return '- **' + story.key + ' · ' + line(story.title, 200) + '**' + (run ? ' (#' + run.prNumber + ')' : ': dropped, #' + story.issue + ' is closed.');
 }
 
+/** What there is to correct in the contract, each thing once. */
+export function contractLeft(deliveries: Delivery[]): string[] {
+  return [...new Set(deliveries.flatMap(({ contract = [] }) => contract))];
+}
+
 function byHand(deliveries: Delivery[]): string[] {
-  const items = deliveries.flatMap(({ story, manual }) => manual.map((item) => '- **' + story.key + '**: ' + line(item, 1000)));
+  const items = [
+    ...deliveries.flatMap(({ story, manual }) => manual.map((item) => '- **' + story.key + '**: ' + line(item, 1000))),
+    ...contractLeft(deliveries).map((item) => '- ' + line(item, 1000)),
+  ];
   return items.length ? ['**To check by hand**, because no agent can:', ...items, ''] : [];
 }
 
 /** The mail that ends a request, or a lot of a supervised project, says it from its subject. */
 export function checksLeft(deliveries: Delivery[]): string {
-  const count = deliveries.reduce((total, { manual }) => total + manual.length, 0);
+  const count = deliveries.reduce((total, { manual }) => total + manual.length, contractLeft(deliveries).length);
   return count ? ', with ' + count + (count > 1 ? ' checks' : ' check') + ' left to you' : '';
 }
 

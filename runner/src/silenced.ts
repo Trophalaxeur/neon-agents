@@ -187,7 +187,7 @@ function declarationsIn(code: Code): Map<string, number[]> {
   const starts = new Map<string, number[]>();
   const value = /=(?![=>])\s*/y;
   // `options = { skip }`, a statement of its own, gives a value to a name declared before.
-  for (const { 0: { length }, 1: kept, 2: named, 3: given, index } of code.text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*(?=[:=])|\bfunction\s+([\w$]+)(?=\s*[(<])|(?:^[ \t]*|(?<=[;{})][ \t]{0,200}))([\w$]+)[ \t]*(?==)/gm)) {
+  for (const { 0: { length }, 1: kept, 2: named, 3: given, index } of code.text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*(?=[:=])|\bfunction\s+([\w$]+)(?=\s*[(<])|(?:^[ \t]*|(?<=[;{})][ \t]{0,200}|\belse[ \t]{1,200}))([\w$]+)[ \t]*(?==)/gm)) {
     const name = kept ?? named ?? given!;
     let start = index;
     if (!named) {
@@ -213,6 +213,8 @@ function silencedCalls(code: Code): number {
   const { text, closings } = code;
   const declared = declarationsIn(code);
   const known = new Map<string, boolean>();
+  /** The parameters given something silent, in the function that is read. */
+  let handed: ReadonlySet<string> = new Set();
   let depth = 0;
   let left = 2_000_000;
   /** Whether so many characters more may be read: the same ones count each time, for a name declared a thousand times over the rest of the file. */
@@ -226,10 +228,13 @@ function silencedCalls(code: Code): number {
     if (verdict !== undefined || depth > 50) return verdict ?? true;
     known.set(key, false);
     depth++;
+    const outside = handed;
+    handed = new Set();
     const found = (declared.get(name) ?? []).some((start) => {
       const end = expressionEnd(code, start);
       return !mayRead(end - start) || isSo([start, end]);
     });
+    handed = outside;
     depth--;
     known.set(key, found);
     return found;
@@ -277,6 +282,7 @@ function silencedCalls(code: Code): number {
       if (name === undefined) at = closings.get(at) ?? at;
       else {
         at += name.length - 1;
+        if (handed.has(name) && !/[.[(]/.test(text[at + 1] ?? '')) return true;
         if (declared.has(name) && silentName(name, text[at + 1] === '(', rows, /[.[]/.test(text[at + 1] ?? ''))) return true;
       }
     }
@@ -299,8 +305,8 @@ function silencedCalls(code: Code): number {
   /** Whether an expression is itself what skips a test, `ci ? { skip } : {}` or `cases.db`, and not a title made with it: `page.name`, `title(page)`. */
   const silentValue = ([start, end]: Span, rows: boolean): boolean => {
     if (!mayRead(end - start)) return true;
-    // One for each value the expression may take, `ci ? this : that`: what decides between them is none.
-    let value = { isSum: false, parts: [] as (() => boolean)[] };
+    // One for each value the expression may take, `ci ? this : that`: what decides between them, `ci || local`, is none.
+    let value = { isFirst: true, isSum: false, parts: [] as (() => boolean)[] };
     const values = [value];
     const word = /(?<![\w$.])[A-Za-z_$][\w$]*/y;
     const between = /\|\||\?\?|&&|\?(?!\.)|:/y;
@@ -308,8 +314,9 @@ function silencedCalls(code: Code): number {
       between.lastIndex = word.lastIndex = at;
       const operator = between.exec(text)?.[0];
       if (operator) {
-        if (operator === '?' || operator === '&&') values.pop();
-        values.push(value = { isSum: false, parts: [] });
+        if (operator === '?') values.splice(values.findLastIndex(({ isFirst }) => isFirst));
+        if (operator === '&&') values.pop();
+        values.push(value = { isFirst: /^[?:]$/.test(operator) || (operator === '&&' && value.isFirst), isSum: false, parts: [] });
         at += operator.length - 1;
         continue;
       }
@@ -324,7 +331,7 @@ function silencedCalls(code: Code): number {
       }
       const { path, end: after } = membersAt(at + name.length);
       if (text[after] !== '(') {
-        value.parts.push(() => path.length ? holds(name, ['member', rows, ...path].join(' '), (held) => silentMember(held, path, rows)) : silentName(name, false, rows));
+        value.parts.push(() => path.length ? holds(name, ['member', rows, ...path].join(' '), (held) => silentMember(held, path, rows)) : handed.has(name) || silentName(name, false, rows));
         at = after - 1;
         continue;
       }
@@ -339,12 +346,20 @@ function silencedCalls(code: Code): number {
   /** The same for what a call returns. */
   const silentCall = (name: string, given: Span[], rows: boolean): boolean => {
     if (/^(?:Object\.(?:freeze|seal|assign)|structuredClone)$/.test(name)) return given.some((part) => silentValue(part, rows));
-    if (declared.has(name)) return holds(name, 'returned value ' + rows, (held) => {
-      const run = functionAt(code, held[0]);
-      return run !== undefined && returns(run, held[1], (returned) => silentValue(returned, rows));
-    });
-    // A function of another file: `withDb({ skip })` hands the options over, `url('/books', { skip })` and `JSON.stringify({ skip })` make a text.
-    return !/^(?:JSON\.stringify|String)$/.test(name) && text[given[0]![0]] === '{' && silentValue(given[0]!, rows);
+    if (declared.has(name)) {
+      const places = given.flatMap((part, place) => silentValue(part, rows) ? [place] : []);
+      return holds(name, ['returned value', rows, ...places].join(' '), (held) => {
+        const run = functionAt(code, held[0]);
+        if (!run) return false;
+        handed = new Set(run.parameters.flatMap((parameter, place) => {
+          const [, rest, whole, others] = /^(?:(\.\.\.)?([\w$]+)|\{.*\.\.\.([\w$]+))/s.exec(parameter) ?? [];
+          return places.some((given) => given === place || (rest && given > place)) ? [whole ?? others ?? ''] : [];
+        }));
+        return returns(run, held[1], (returned) => silentValue(returned, rows));
+      });
+    }
+    // A function of another file: `withDb(db, { skip })` hands the options over, `url('/books', { skip })` and `JSON.stringify({ skip })` make a text.
+    return !/^(?:JSON\.stringify|String)$/.test(name) && !/['"`]/.test(text[given[0]![0]] ?? '') && given.some((part) => text[part[0]] === '{' && silentValue(part, rows));
   };
 
   /** The same for what an object or a list holds there, anything it holds for an empty place. */

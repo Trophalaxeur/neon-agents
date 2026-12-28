@@ -167,6 +167,10 @@ test('every way to skip a test is seen, and the words of an application are not 
     "const slow = { skip: noDb }\ntest(major + 1 > 22 ? slow : {}, () => {})", "let slow\nif (noDb) slow = { skip: noDb }\ntest('sorts', slow, () => {})",
     "let slow\nslow = { skip: noDb }\ntest('sorts', slow, () => {})", "let slow = {}\nif (noDb) {\n  slow = { skip: noDb }\n}\ntest('sorts', slow, () => {})", "const slow: Record<\n  string,\n  unknown\n> = { skip: noDb }\ntest('sorts', slow, () => {})",
     "const slow: { db: { url: string }, skip: boolean } = { db, skip: noDb }\ntest('sorts', slow, () => {})", "const slow:\n  | (() => void)\n  | TestOptions = { skip: noDb }\ntest('sorts', slow, () => {})",
+    "const withDb = (options) => ({ timeout: 5000, ...options })\ntest(withDb({ name: 'reads', skip: noDb }), () => {})", "const withDb = (db, options = {}) => db ? options : {}\ntest(withDb(db, { skip: noDb }), () => {})",
+    "function withDb(...all) {\n  return Object.assign({}, all)\n}\ntest(withDb(db, { skip: noDb }), () => {})", "const withDb = ({ url, ...rest }) => rest\ntest(withDb({ url, skip: noDb }), () => {})",
+    "const same = (it) => it\nconst withDb = (options) => same(options)\nconst slow = { skip: noDb }\ntest(withDb(slow), () => {})", "import { withDb } from './db.js'\ntest(withDb(db, { name: 'reads', skip: noDb }), () => {})",
+    "test(_.merge(defaults, { skip: noDb }), () => {})", "let slow\nif (db) slow = {}\nelse slow = { skip: noDb }\ntest('sorts', slow, () => {})", "const slow = { skip: noDb }\ntest(noDb || ci ? slow : {}, () => {})",
   ]) assert.ok(silenced(line), line)
   for (const line of ["pytest.skip('later')", "pytest.importorskip('numpy')", "    self.skipTest('later')", "@unittest.skipUnless(False, 'later')", "@unittest.expectedFailure", 'sys.exit(0)', 'os._exit(0)']) {
     assert.ok(silenced(line, 'tests/test_shelf.py'), line)
@@ -189,6 +193,8 @@ test('every way to skip a test is seen, and the words of an application are not 
     "const page = { name: 'Home', skip: 10 }\ntest(page.skip ? 'skips' : 'reads', () => {})", "const pages = [{ name: 'Home', skip: 10 }]\ntest(pages[0].name, () => {})", "const page = { name: 'Home', skip: 10 }\nconst title = (page) => page.name + page.skip\ntest(title(page), () => {})", "const kinds = [{}, { skip: noDb }]\ntest(kinds[0], () => {})",
     "const titleOf = (query) => `reads ${query.take} from ${query.skip}`\ntest(titleOf({ take: 5, skip: 10 }), () => {})", "const titleOf = (board) => board.todo.length + ' to do'\ntest(titleOf({ todo: ['milk'] }), () => {})",
     "test(JSON.stringify({ skip: 10 }), () => {})", "it(url('/books', { skip: 10 }), () => {})", "const page = { take: 5, skip: 10 }\ntest(page ? 'with a page' : 'without', () => {})",
+    "const page = { skip: 10 }\ntest(page || other ? 'a' : 'b', () => {})", "const page = { skip: 10 }\ntest(ci ? 'a' : page ?? other ? 'b' : 'c', () => {})", "const titleOf = (page) => page ? 'with a page' : 'without'\ntest(titleOf({ skip: 10 }), () => {})",
+    "const titleOf = (page, name) => name\ntest(titleOf({ skip: 10 }, 'reads'), () => {})", "const titleOf = (page) => 'reads ' + JSON.stringify(page)\ntest(titleOf({ skip: 10 }), () => {})",
     "let app: App\nbeforeEach(() => {\n  app = start({ skip: 10 })\n})\ntest('starts', () => { app.run() })",
   ]) assert.ok(!silenced(line), line)
 })
@@ -273,6 +279,7 @@ test('a test that is lost or skipped is refused unless the story names its file'
   assert.deepEqual(lostTests([{ name: 'sorts' }], [], nested, 'Sort books.').lost, [{ name: 'sorts' }])
 
   assert.deepEqual(checkFiles([{ name: 'test', run: 'node --test', blocking: true, report: '--test-reporter=./test/junit.mjs --test-reporter-destination="$NEON_REPORT"' }]), ['test/junit.mjs'])
+  assert.deepEqual(checkFiles([{ name: 'test', run: 'npm test', blocking: true, report: 'NODE_OPTIONS="--test-reporter=./test/junit.mjs --test-reporter-destination=$NEON_REPORT"' }]), ['test/junit.mjs'])
   assert.equal(commandOf({ run: 'make test', report: '--junit' }), 'make test --junit')
   assert.equal(commandOf({ run: 'npm run build && npm test', report: 'NODE_OPTIONS="--test-reporter=junit"' }), 'export NODE_OPTIONS="--test-reporter=junit"; npm run build && npm test')
 })
