@@ -300,23 +300,32 @@ starts with `run`. In a `package.json`, each entry counts by itself and is named
 `package.json#scripts.test` or `package.json#devDependencies.mocha`: a story that adds a package says nothing about the scripts. A new script
 and a new package are free. These rules read the change, not what the tests do: a test emptied in another way is left to Bernard.
 
-**The tests that ran.** A check that passes says that nothing failed, not that a test ran. With `report`, Neon also learns which ones did: these
-options go at the end of `run`, in Neon's own checks only, and make the test runner write its JUnit report in the file `$NEON_REPORT`.
+**The tests that ran.** A check that passes says that nothing failed, not that a test ran. With `report`, Neon also learns which ones did: it
+makes the test runner write its JUnit report in the file `$NEON_REPORT`, in Neon's own checks only. These are options for the end of `run`, or a
+variable, `NAME=value`, for the whole of it.
 
 | Test runner | `report` |
 |---|---|
-| Node.js | `--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$NEON_REPORT"` |
+| Node.js, `node --test` alone | `--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$NEON_REPORT"` |
+| Node.js, for any other command | `NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$NEON_REPORT"` |
 | Vitest | `--reporter=default --reporter=junit --outputFile.junit="$NEON_REPORT"` |
 | pytest | `--junit-xml="$NEON_REPORT"` |
 | Playwright | `--reporter=line,junit`, with `PLAYWRIGHT_JUNIT_OUTPUT_FILE="$NEON_REPORT"` at the start of `run` |
 
-Behind `npm test`, they come after `--`. Jest needs a package for it. Neon gives this line to the projects it creates.
+Node.js reads no option after the first file it is given, hence the variable: `node --test test/*.test.js`, or `npm test`. The other options come
+after `--` behind `npm test`. Jest needs a package for it. Neon gives this line to the projects it creates.
+
+Such a check runs the tests once. A second run, as in `npm run test:unit && npm run test:e2e`, writes its report over the first one, and Neon would
+not see a test lost there: give each run a check of its own.
 
 The names are compared, not the number, since a story brings tests of its own: those that passed on the base have to pass on the candidate,
 and no new one may be skipped. In an autonomous project, a blocking check that passes without that goes back to dev (rule `lost-tests`), and so
-does one that stops writing its report. As above, a story or an answer that names the file of these tests allows it. A date, a number or an
-identifier in a name does not count, and neither does the order. In a supervised project nothing is refused: the result comment and the journal say
-how many tests ran, and name those that do not any more. A report of more than 5,000 tests is not read.
+does one that stops writing its report. As above, a story or an answer that names the file of these tests allows it. A date, a number, a
+hexadecimal identifier or a temporary path in a name does not count, and neither does the order. In a supervised project nothing is refused: the result
+comment and the journal say how many tests ran, and name those that do not any more.
+
+Nothing is compared when the base has no report either: the comment and the mail that end the lot or the request then ask to correct the contract.
+Nor is it above 5,000 tests, on either side, which the result comment says.
 
 **Checking Ginette.** `evals/user.yaml` holds the cases agreed with the maintainer: what she decides, and what she must leave (see "Recorded
 cases"). A critical one is played three times by default, and one miss there keeps a project out of the autonomous mode.

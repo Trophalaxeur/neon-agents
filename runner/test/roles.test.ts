@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { followsIssue, parseControlConfig, projectSchema, repoContractV2Schema, steeringLot } from '../src/config.js'
 import { parseOutput } from '../src/outputs.js'
 import { changedRuns } from '../src/packages.js'
-import { changedSettings, checkFiles, intersectPaths, isHumanStop, lostTests, mayWrite, reviewRules, rewrittenTests, rightsFor, silencedTests } from '../src/policy.js'
+import { changedSettings, checkFiles, commandOf, intersectPaths, isHumanStop, lostTests, mayWrite, reviewRules, rewrittenTests, rightsFor, silencedTests } from '../src/policy.js'
 import { buildPrompt, loadRoles, parseRole, resolveRole } from '../src/roles.js'
 import { selectRoute } from '../src/routing.js'
 
@@ -164,8 +164,13 @@ test('every way to skip a test is seen, and the words of an application are not 
     "test(noDb ? { skip: noDb } : {}, () => {})", "test(noDb && { skip: noDb }, () => {})", "test((noDb ? {} : { skip: 'x' }), () => {})", "test(Object.freeze({ skip: noDb }), () => {})", "test(withDb({ skip: noDb }), () => {})", "const slow = { skip: noDb }\ntest(noDb ? slow : {}, () => {})",
     "const needs = (db) => ({ skip: !db })\ntest(needs(db), () => {})", "function needs(db) {\n  if (db) return {}\n  return { skip: 'no db' }\n}\ntest(needs(db), () => {})", "const slow = { skip: noDb }\ntest(Object.assign({}, slow), () => {})",
     "const kinds = { db: { skip: noDb }, web: {} }\ntest(kinds.db, () => {})", "const kinds = { db: { skip: noDb }, web: {} }\ntest(kinds[kind], () => {})", "const slow = { skip: noDb }\nconst kinds = { on: { slow } }\ntest(kinds.on.slow, () => {})", "const kinds = [{}, { skip: noDb }]\ntest(kinds[1], () => {})",
+    "const slow = { skip: noDb }\ntest(major + 1 > 22 ? slow : {}, () => {})", "let slow\nif (noDb) slow = { skip: noDb }\ntest('sorts', slow, () => {})",
     "let slow\nslow = { skip: noDb }\ntest('sorts', slow, () => {})", "let slow = {}\nif (noDb) {\n  slow = { skip: noDb }\n}\ntest('sorts', slow, () => {})", "const slow: Record<\n  string,\n  unknown\n> = { skip: noDb }\ntest('sorts', slow, () => {})",
     "const slow: { db: { url: string }, skip: boolean } = { db, skip: noDb }\ntest('sorts', slow, () => {})", "const slow:\n  | (() => void)\n  | TestOptions = { skip: noDb }\ntest('sorts', slow, () => {})",
+    "const withDb = (options) => ({ timeout: 5000, ...options })\ntest(withDb({ name: 'reads', skip: noDb }), () => {})", "const withDb = (db, options = {}) => db ? options : {}\ntest(withDb(db, { skip: noDb }), () => {})",
+    "function withDb(...all) {\n  return Object.assign({}, all)\n}\ntest(withDb(db, { skip: noDb }), () => {})", "const withDb = ({ url, ...rest }) => rest\ntest(withDb({ url, skip: noDb }), () => {})",
+    "const same = (it) => it\nconst withDb = (options) => same(options)\nconst slow = { skip: noDb }\ntest(withDb(slow), () => {})", "import { withDb } from './db.js'\ntest(withDb(db, { name: 'reads', skip: noDb }), () => {})",
+    "test(_.merge(defaults, { skip: noDb }), () => {})", "let slow\nif (db) slow = {}\nelse slow = { skip: noDb }\ntest('sorts', slow, () => {})", "const slow = { skip: noDb }\ntest(noDb || ci ? slow : {}, () => {})",
   ]) assert.ok(silenced(line), line)
   for (const line of ["pytest.skip('later')", "pytest.importorskip('numpy')", "    self.skipTest('later')", "@unittest.skipUnless(False, 'later')", "@unittest.expectedFailure", 'sys.exit(0)', 'os._exit(0)']) {
     assert.ok(silenced(line, 'tests/test_shelf.py'), line)
@@ -186,6 +191,10 @@ test('every way to skip a test is seen, and the words of an application are not 
     "for (const size of sizes) {\n  test('pages of ' + size, () => {\n    const query = { take: size, skip: 10 }\n    list(query)\n  })\n}", "for (const name in names) test(name, () => { const board = { todo: [name] }; show(board) })", "let app\nbeforeEach(() => { app = start({ only: 'books' }) })\ntest('starts ' + app, () => {})", "let app: App\nconst board = { todo: names }\ntest('starts ' + app, () => {})",
     "const page = { skip: 10 }\ntest('skips ' + page.skip, () => {})", "const board = { todo: [], done: [] }\ntest(Object.keys(board).length + ' columns', () => {})", "const page = { title: 'x', skip: 10 }\ndescribe(page.title, () => {})", "const page = { skip: 10 }\ntest(nameOf(page), () => {})",
     "const page = { name: 'Home', skip: 10 }\ntest(page.skip ? 'skips' : 'reads', () => {})", "const pages = [{ name: 'Home', skip: 10 }]\ntest(pages[0].name, () => {})", "const page = { name: 'Home', skip: 10 }\nconst title = (page) => page.name + page.skip\ntest(title(page), () => {})", "const kinds = [{}, { skip: noDb }]\ntest(kinds[0], () => {})",
+    "const titleOf = (query) => `reads ${query.take} from ${query.skip}`\ntest(titleOf({ take: 5, skip: 10 }), () => {})", "const titleOf = (board) => board.todo.length + ' to do'\ntest(titleOf({ todo: ['milk'] }), () => {})",
+    "test(JSON.stringify({ skip: 10 }), () => {})", "it(url('/books', { skip: 10 }), () => {})", "const page = { take: 5, skip: 10 }\ntest(page ? 'with a page' : 'without', () => {})",
+    "const page = { skip: 10 }\ntest(page || other ? 'a' : 'b', () => {})", "const page = { skip: 10 }\ntest(ci ? 'a' : page ?? other ? 'b' : 'c', () => {})", "const titleOf = (page) => page ? 'with a page' : 'without'\ntest(titleOf({ skip: 10 }), () => {})",
+    "const titleOf = (page, name) => name\ntest(titleOf({ skip: 10 }, 'reads'), () => {})", "const titleOf = (page) => 'reads ' + JSON.stringify(page)\ntest(titleOf({ skip: 10 }), () => {})",
     "let app: App\nbeforeEach(() => {\n  app = start({ skip: 10 })\n})\ntest('starts', () => { app.run() })",
   ]) assert.ok(!silenced(line), line)
 })
@@ -240,11 +249,11 @@ test('what the checks run or read must be announced too, new files included', ()
   const refusedPath = (path: string): boolean => changedSettings([{ path, lines: 1, removed: 0 }], '', () => [starting(path), starting(path)], checks).length > 0;
   assert.deepEqual(['apps/checkout/src/server.js', 'packages/latest/src/main.js', 'src/scripts/main.js', 'src/runtime.js', 'app/inspector.js', 'src/checkout.js',
     'src/checklist.js', 'src/checkers.js', 'src/checkin.js', 'src/latest.js', 'src/contest.js', 'src/testimonials.js', 'src/special.js', 'src/health.js',
-    'src/checker.js', 'src/checkbox.js', 'src/checksums.js', 'src/lintel.js', 'src/openspec.js', 'apps/backtest/src/main.js', 'packages/eslint-plugin/src/index.js'].filter(refusedPath), []);
+    'src/checker.js', 'src/checkbox.js', 'src/checksums.js', 'src/checking.js', 'src/checkedItems.js', 'src/checkerboard.js', 'src/checkoutform.js', 'src/lintel.js', 'src/openspec.js', 'apps/backtest/src/main.js', 'packages/eslint-plugin/src/index.js'].filter(refusedPath), []);
   const runners = ['src/lint-all.mjs', 'src/runAll.js', 'lib/runner.mjs', 'tools/lib/all.mjs', 'e2e/lib/start.mjs', 'app/spec/start.js', 'src/check_all.py',
     'src/runtests.js', 'lib/testrunner.js', 'src/unittest.js', 'src/checkall.sh', 'src/APITests.js', 'src/test1.js', 'src/testsuite/index.js',
     'src/runspecs.js', 'src/unittests/index.js', 'src/testHarness.js', 'src/testmain.js', 'src/loadtest.js', 'src/typecheck.js', 'src/checks.js', 'src/eslint/run.js',
-    'src/checktypes.js', 'src/checkstyle.js', 'src/checkeverything.js', 'src/lintfiles.js', 'src/lintrunner.js'];
+    'src/checktypes.js', 'src/checkstyle.js', 'src/checkeverything.js', 'src/checkmarkdown.js', 'src/checkoutdated.js', 'src/checkupdates.js', 'src/lintfiles.js', 'src/lintrunner.js'];
   assert.deepEqual(runners.filter(refusedPath), runners);
 
   // A script whose name goes on is another script.
@@ -270,6 +279,9 @@ test('a test that is lost or skipped is refused unless the story names its file'
   assert.deepEqual(lostTests([{ name: 'sorts' }], [], nested, 'Sort books.').lost, [{ name: 'sorts' }])
 
   assert.deepEqual(checkFiles([{ name: 'test', run: 'node --test', blocking: true, report: '--test-reporter=./test/junit.mjs --test-reporter-destination="$NEON_REPORT"' }]), ['test/junit.mjs'])
+  assert.deepEqual(checkFiles([{ name: 'test', run: 'npm test', blocking: true, report: 'NODE_OPTIONS="--test-reporter=./test/junit.mjs --test-reporter-destination=$NEON_REPORT"' }]), ['test/junit.mjs'])
+  assert.equal(commandOf({ run: 'make test', report: '--junit' }), 'make test --junit')
+  assert.equal(commandOf({ run: 'npm run build && npm test', report: 'NODE_OPTIONS="--test-reporter=junit"' }), 'export NODE_OPTIONS="--test-reporter=junit"; npm run build && npm test')
 })
 
 test('any issue steers its own lot, except beside POC issues where only the named ones do', () => {

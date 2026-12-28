@@ -37,9 +37,10 @@ export function intersectPaths(left: string[], right: string[]): string[] {
   return [...result].filter((entry) => ![...result].some((other) => other !== entry && covers(other, entry))).sort();
 }
 
-/** The whole command of a check, with what writes the report of its tests. */
+/** The whole command of a check, with what writes the report of its tests: options at its end, or variables for all of it, `NODE_OPTIONS=…`. */
 export function commandOf({ run, report }: Pick<Check, 'run' | 'report'>): string {
-  return report ? run + ' ' + report : run;
+  if (!report) return run;
+  return /^\w+=/.test(report) ? 'export ' + report + '; ' + run : run + ' ' + report;
 }
 
 /**
@@ -57,8 +58,8 @@ export function checkFiles(checks: Check[]): string[] {
         before = '';
         continue;
       }
-      // The value of an option or of a variable is a file too: `--import=./test/setup.mjs`.
-      const token = raw.replace(/^(?:[\w-]+=)+/, '').replace(/^['"]|['"]$/g, '').replace(/^\.\//, '');
+      // The value of an option or of a variable is a file too: `--import=./test/setup.mjs`, `NODE_OPTIONS="--import=./test/setup.mjs"`.
+      const token = raw.replace(/^(?:['"]?[\w-]+=)+/, '').replace(/^['"]|['"]$/g, '').replace(/^\.\//, '');
       if (!token || token.startsWith('-')) continue;
       const entered = before === 'cd';
       const file = /\.[A-Za-z0-9]+$/.test(token) ? token.includes('/') || /\.(?:sh|mjs|cjs|js|ts|py)$/.test(token)
@@ -156,7 +157,7 @@ const settingsFile = new RegExp('(?:^|/)(?:' + [
 ].join('|') + ')$');
 
 /** The words of a path that is about tests or checks: `runtests`, `test1`, `testHarness`, `typecheck`, but not `latest`, `testimonials`, `checkout` or `checklist`. */
-const ofTests = /^(?:tests?(?!imon|ament|if)\w*|\w*(?<!^(?:la|con|pro|at|de|fas|grea|shor|back))tests?\d*|\w*(?<!^open)specs?|(?:run|pre|all|self|type)?check(?!s?(?:out|list|ins?$|ers?$|box|point|sum|mate|mark|up|book))\w*|(?:run|pre|all|es|style)?lint(?!el)\w*|verify\w*|e2e)$/i;
+const ofTests = /^(?:tests?(?!imon|ament|if)\w*|\w*(?<!^(?:la|con|pro|at|de|fas|grea|shor|back))tests?\d*|\w*(?<!^open)specs?|(?:run|pre|all|self|type)?check(?!s?(?:outs?(?!dated|put)|ups?(?!date|grade)|marks?(?!down)|list|ing?s?$|ed$|ers?$|erboard|box|point|sum|mate|book|room))\w*|(?:run|pre|all|es|style)?lint(?!el)\w*|verify\w*|e2e)$/i;
 
 /** The application itself, which a script may build or start: every story changes it. What runs the tests is not part of it, wherever it is kept. */
 function isApplication(path: string): boolean {

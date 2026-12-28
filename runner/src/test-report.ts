@@ -9,14 +9,19 @@ const maxSize = 512 * 1024;
 const maxDepth = 50;
 export const maxReportFile = 16 * 1024 * 1024;
 
-/** The tests that passed and those that were skipped; the check is red for the others. */
-export const reportedTests = z.array(z.strictObject({
+const reportedTest = z.strictObject({
   name: z.string().max(maxText),
   /** Relative to the repository, as the test runner tells it; not all of them do. */
   file: z.string().max(maxText).optional(),
   skipped: z.literal(true).optional(),
-})).max(maxTests);
-export type ReportedTest = z.infer<typeof reportedTests>[number];
+});
+export type ReportedTest = z.infer<typeof reportedTest>;
+/** The tests that passed and those that were skipped; the check is red for the others. */
+export const testReport = z.union([z.array(reportedTest).max(maxTests), z.literal('too long')]);
+export type TestReport = z.infer<typeof testReport>;
+
+/** What a result says of a check that was asked for a report and wrote none. */
+export const noReport = 'no report of its tests';
 
 const tag = /<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y;
 /** What holds no tag: comments, raw text, declarations. */
@@ -43,8 +48,8 @@ function fileOf({ file, classname }: Record<string, string>, suites: string[], r
   return module !== undefined && /^(?:\w+\.)*(?:test_\w+|\w+_test)$/.test(module) ? module.replaceAll('.', '/') + '.py' : undefined;
 }
 
-/** The tests of a JUnit report written by a check that ran in `root`. Nothing for a report without any, that cannot be read, or that is too long. */
-export function readReport(xml: string, root: string): ReportedTest[] | undefined {
+/** The tests of a JUnit report written by a check that ran in `root`. Nothing for a report without any, or that cannot be read. */
+export function readReport(xml: string, root: string): TestReport | undefined {
   const tests: ReportedTest[] = [];
   const suites: string[] = [];
   let open: { test: ReportedTest; failed: boolean } | undefined;
@@ -78,7 +83,7 @@ export function readReport(xml: string, root: string): ReportedTest[] | undefine
         const path = [...suites.filter((suite) => suite && suite !== file), attributes.name ?? ''].join(' > ').slice(0, maxText);
         open = { test: { name: path, ...(file === undefined ? {} : { file }) }, failed: false };
         size += Buffer.byteLength(JSON.stringify(open.test)) + 1;
-        if (size > maxSize || tests.length >= maxTests) return undefined;
+        if (size > maxSize || tests.length >= maxTests) return 'too long';
       }
       if (closing || alone) close();
     } else if (open && !closing && name === 'skipped') open.test.skipped = true;
@@ -97,9 +102,9 @@ function exactName({ file, name }: ReportedTest): string {
   return (file ?? '') + '\0' + name;
 }
 
-/** The same test in two reports: a date, a duration or an identifier in its name changes each time. */
+/** The same test in two reports: a date, a duration, an identifier or a temporary path in its name changes each time. */
 function steadyName({ file, name }: ReportedTest): string {
-  return (file ?? '') + '\0' + name.replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b(?=[a-z]*\d)[\da-f]{7,}\b/gi, '#').replace(/\d+/g, '#');
+  return (file ?? '') + '\0' + name.replace(/\/(?:tmp|var\/folders)\/[^\s'"]+/g, '#').replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b(?=[a-z]*\d)[\da-f]{7,}\b/gi, '#').replace(/\d+/g, '#');
 }
 
 /** What is left on both sides once the tests that go by the same name are paired, each one once. */
@@ -118,6 +123,8 @@ function without(tests: ReportedTest[], others: ReportedTest[]): ReportedTest[] 
 /** What a change did to the tests: those that passed and do not any more, and the new ones that are skipped. */
 export function comparedTests(before: ReportedTest[], after: ReportedTest[]): { lost: ReportedTest[]; skipped: ReportedTest[] } {
   const [ran, runs] = [before, after].map((tests) => tests.filter((test) => !test.skipped)) as [ReportedTest[], ReportedTest[]];
-  const lost = without(ran, runs);
+  // In a report of Node.js, a test that is given its first tests becomes a suite.
+  const isSuite = (tests: ReportedTest[], { file, name }: ReportedTest): boolean => tests.some((test) => test.file === file && test.name.startsWith(name + ' > '));
+  const lost = without(ran, runs).filter((test) => isSuite(before, test) || !isSuite(runs, test));
   return { lost, skipped: without(without(after.filter((test) => test.skipped), before.filter((test) => test.skipped)), lost) };
 }

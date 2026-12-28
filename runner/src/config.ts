@@ -169,8 +169,9 @@ const checkSchema = z.strictObject({
   run: commandLine,
   blocking: z.boolean().default(true),
   /**
-   * What makes this command write the JUnit report of its tests in the file `$NEON_REPORT`: it goes at the end of `run`, in
-   * the checks of Neon only. The tests that ran on the base and on the candidate are then compared by name.
+   * What makes this command write the JUnit report of its tests in the file `$NEON_REPORT`, in the checks of Neon only: options
+   * for the end of `run`, or `NAME=value` for the whole of it. The tests that ran on the base and on the candidate are then
+   * compared by name. The command runs them once: a second report is written over the first.
    */
   report: commandLine.optional(),
 });

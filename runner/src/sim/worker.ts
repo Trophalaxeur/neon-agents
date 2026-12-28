@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { PlayReport, Visit } from '../look.js';
 import { keyOf, lockFile, manifestFile } from '../packages.js';
-import { readReport, type ReportedTest } from '../test-report.js';
+import { readReport, type TestReport } from '../test-report.js';
 import type { WorkerRequest, WorkerResponse } from '../worker/index.js';
 import { maxCheckLog, type Change } from '../worker/protocol.js';
 import { scriptedRole, scriptedSearch, scriptedTurn } from './script.js';
@@ -122,7 +122,7 @@ export class InProcessWorker {
   }
 
   /** Runs bash with these arguments in the exported candidate. */
-  private examine(runId: string, sha: string, script: string[], packages?: string): { passed: boolean; exitCode: number; output: string; tests?: ReportedTest[] } {
+  private examine(runId: string, sha: string, script: string[], packages?: string): { passed: boolean; exitCode: number; output: string; tests?: TestReport | undefined } {
     const dir = mkdtempSync(join(tmpdir(), 'neon-sim-verify-'));
     const report = dir + '.xml';
     try {

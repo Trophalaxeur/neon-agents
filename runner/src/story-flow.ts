@@ -19,14 +19,15 @@ import type { LookOutput, ProportionalityOutput, QaOutput, VisitOutput } from '.
 import { directPackages, lockFile, manifestFile, newAliases } from './packages.js';
 import { changedSettings, commandOf, lostTests, mayWrite, reviewRules, rewrittenTests, rightsFor, silencedTests, type Rights } from './policy.js';
 import type { PrepareFlow } from './prepare-flow.js';
+import { redact } from './redact.js';
 import { hasFindings } from './research.js';
 import type { Attempt, Effect, EventInput, InboxItem, Lot, LotStory, Run } from './state.js';
 import {
-  changeReply, checksLeft, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, leftToCheck, logEnd, lotDoneBody, lotDoneMail, lotLabel, mergedEarlyBody,
+  changeReply, checksLeft, contractLeft, decisionBody, decisionOptions, failedChecks, journalEntry, journalPath, leftToCheck, leftToCorrect, logEnd, lotDoneBody, lotDoneMail, lotLabel, mergedEarlyBody,
   lookDecision, notOnline, onlineLines, promotedBody, qualityDecision, repoUrl, requestDoneBody, resultBody, reviewDecision, storyBranch, storyMerge, storyPull,
   type Delivery, type Deployment, type PromotedStory, type StoryRecord, type StoryReport,
 } from './story.js';
-import { namedTests, type ReportedTest } from './test-report.js';
+import { comparedTests, namedTests, noReport, type TestReport } from './test-report.js';
 
 export const storyProfile = 'story';
 /** Refusals by GitHub of a merge every gate allowed (405, 409) before the run is blocked. */
@@ -64,7 +65,7 @@ interface CheckedCommit {
   sha: string;
   passed: boolean;
   log: string;
-  tests?: ReportedTest[];
+  tests?: TestReport;
 }
 
 /** The verified change, merged with a newer integration head: only the checks run again, and nothing is corrected. */
@@ -313,14 +314,17 @@ export class StoryFlow extends GraphFlow {
     const merged = versions.flatMap((version) => this.runsOf(version)).filter((run) => run.journalSha);
     return [...stories.values()].map((story) => {
       const run = merged.find((run) => run.story!.key === story.key);
-      return { story, run, manual: run ? leftToCheck(this.candidates(run)) : [] };
+      const candidates = run ? this.candidates(run) : [];
+      return { story, run, manual: leftToCheck(candidates), contract: leftToCorrect(candidates) };
     });
   }
 
   /** What nobody in the team can check in what these lots delivered, by story. */
   leftOf(lots: Lot[]): { story: string; items: string[] }[] {
     const last = new Map(lots.map((lot) => [lot.lot, lot]));
-    return [...last.values()].flatMap((lot) => this.deliveries(lot)).flatMap(({ story, manual }) => manual.length ? [{ story: story.key + ' (' + story.title + ')', items: manual }] : []);
+    const deliveries = [...last.values()].flatMap((lot) => this.deliveries(lot));
+    return [...deliveries.map(({ story, manual }) => ({ story: story.key + ' (' + story.title + ')', items: manual })), { story: 'the whole project', items: contractLeft(deliveries) }]
+      .filter(({ items }) => items.length);
   }
 
   /** The outcomes of a story that ended with a candidate, oldest first; the last one is about the merged SHA. */
@@ -834,27 +838,32 @@ export class StoryFlow extends GraphFlow {
     return this.ctx.state.listRuns(['closed']).some((item) => item.repoId === run.repoId && item.integrationProven && item.journalSha === run.baseSha);
   }
 
-  /** The tests a check ran on a commit: this run did it, or the story whose merge made that commit. */
-  private testsOn(run: Run, sha: string, check: CheckSpec): ReportedTest[] | undefined {
+  /** What a check said of a commit: this run asked, or the story whose merge made that commit. */
+  private resultOn(run: Run, sha: string, check: CheckSpec): CheckedCommit | undefined {
     const { state } = this.ctx;
     const merged = state.listRuns(['closed']).find((item) => item.repoId === run.repoId && item.integrationProven && item.journalSha === sha);
     const results = [{ runId: run.runId, sha }, ...(merged ? [{ runId: merged.runId, sha: merged.verifiedSha }] : [])]
       .flatMap((place) => state.listArtifacts(place.runId).filter(({ schema }) => schema === 'check@1').map(({ content }) => content as CheckedCommit).filter((result) => result.sha === place.sha));
-    // The maintainer may have changed the command since: its tests then have other names.
-    return results.findLast((result) => result.name === check.name && result.command === commandOf(check) && result.tests)?.tests;
+    // The maintainer may have changed the command since: its tests then have other names. It was redacted when it was stored.
+    return results.findLast((result) => result.name === check.name && result.command === redact(commandOf(check)));
   }
 
   /** The verdict of a check on its commit. For a project nobody reads, a check that passes while tests are lost does not pass. */
   private examined(run: Run, { attemptId }: Attempt, check: CheckSpec, cycle: number, { sha, passed, log, tests }: CheckedCommit): Pick<CheckResult, 'passed' | 'log' | 'note'> {
     if (!check.report) return { passed, log };
+    if (tests === 'too long') return { passed, log, note: 'too many tests to compare them' };
     const ran = tests?.filter(({ skipped }) => !skipped).length ?? 0;
-    const note = tests ? ran + (ran === 1 ? ' test' : ' tests') : 'no report of its tests';
+    const note = tests ? ran + (ran === 1 ? ' test' : ' tests') : noReport;
     const base = rechecks(run) ? run.checkedAgainst! : run.baseSha!;
-    const before = cycle ? this.testsOn(run, base, check) : undefined;
-    if (!passed || !before) return { passed, log, note };
-    const { lost, skipped } = tests ? lostTests(before, tests, this.ctx.work.stats(run.runId, base, sha), this.announced(run)) : { lost: [], skipped: [] };
+    const before = cycle ? this.resultOn(run, base, check)?.tests : undefined;
+    if (tests && before === 'too long') return { passed, log, note: note + ', too many before this story to compare them' };
+    if (!passed || !before || before === 'too long') return { passed, log, note };
+    const refuses = this.alone(run) && check.blocking;
+    // The maintainer is told about every test, also those of a file the story names.
+    const { lost, skipped } = !tests ? { lost: [], skipped: [] }
+      : refuses ? lostTests(before, tests, this.ctx.work.stats(run.runId, base, sha), this.announced(run)) : comparedTests(before, tests);
     if (tests && !lost.length && !skipped.length) return { passed, log, note };
-    if (!this.alone(run) || !check.blocking) {
+    if (!refuses) {
       return { passed, log, note: note + (lost.length ? ', these passed before and do not any more: ' + namedTests(lost) : '') + (skipped.length ? ', these new ones are skipped: ' + namedTests(skipped) : '') };
     }
     const reason = [
@@ -903,7 +912,7 @@ export class StoryFlow extends GraphFlow {
     if (rechecks(run)) return { ...shared, qa: false, fixCycles: 0, candidate: run.candidateSha! };
     return {
       ...shared, qa: contract.qa, look: contract.app !== undefined, fixCycles: project.budgets.fixCycles,
-      baseline: !this.proven(run) || contract.checks.some((check) => check.report && !this.testsOn(run, run.baseSha!, check)),
+      baseline: !this.proven(run) || contract.checks.some((check) => check.report && !this.resultOn(run, run.baseSha!, check)),
       ...(run.feedback ? { feedback: [run.feedback] } : {}),
     };
   }
