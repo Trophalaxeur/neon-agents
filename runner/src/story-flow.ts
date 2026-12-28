@@ -856,8 +856,8 @@ export class StoryFlow extends GraphFlow {
     const note = tests ? ran + (ran === 1 ? ' test' : ' tests') : noReport;
     const base = rechecks(run) ? run.checkedAgainst! : run.baseSha!;
     const before = cycle ? this.resultOn(run, base, check)?.tests : undefined;
-    if (before === 'too long') return { passed, log, note: note + ', too many before this story to compare them' };
-    if (!passed || !before) return { passed, log, note };
+    if (tests && before === 'too long') return { passed, log, note: note + ', too many before this story to compare them' };
+    if (!passed || !before || before === 'too long') return { passed, log, note };
     const refuses = this.alone(run) && check.blocking;
     // The maintainer is told about every test, also those of a file the story names.
     const { lost, skipped } = !tests ? { lost: [], skipped: [] }
