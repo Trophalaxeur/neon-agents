@@ -1,6 +1,25 @@
 # Next steps
 
-Newest first. Each entry says why it was left out and when it is needed.
+Each entry says why it was left out and when it is needed. What comes next is on top, then the newest first.
+
+## What comes next
+
+On 2026-12-28 Neon decides alone, shows its applications in a browser, puts them online, installs packages and looks facts up on the web.
+In this order, each on the maintainer's go:
+
+1. the front desk on the real GitHub, as soon as the App has its new right;
+2. Gaston, who tries to break the application;
+3. an existing project taken over.
+
+## The front desk has never run on the real GitHub
+
+An issue in the front desk repository becomes a new private project, then a running application and a told report. Installed since 2026-12-25 and
+switched off; played from end to end with a simulated GitHub only. **Waits for the maintainer**: the right "Repository creation" for the App, its access
+to the front desk repository, then `neon_runner_front_desk` in `gallium-homelab`.
+
+- Not known: whether the App sees at once the repository it has just created. If it does not: the right "Installation repositories", or one click for each
+  project.
+- Proof: two requests word for word, the medieval tic-tac-toe, then the site that shows the work sessions of Neon.
 
 ## Gaston, who tries to break the application
 
@@ -27,7 +46,45 @@ So that he does not bring the endless rounds back:
 4. The rest is listed in the report and holds nothing up.
 
 Guess, to be measured: 100,000 to 200,000 tokens and a few minutes per lot. Needs recorded cases, sound applications included, and his name in
-`roles/personas.yml`, once checked against the characters of `jeanmichel-bench`. **Before step 5 of the plan.**
+`roles/personas.yml`, once checked against the characters of `jeanmichel-bench`. **Before an existing project is taken over.**
+
+On 2026-12-28 a story showed the need: its page would have crashed on a book without a page count. Bernard saw it in the code before the merge; nobody
+had tried it.
+
+## An existing project taken over
+
+Neon works on a repository made for it or created by it. For one that already has its documents, stories and rules, five things are missing:
+
+- a survey before the plan, by Josiane (role `spec`), read-only: every branch, the instructions, the documents, the state of the code, what only the
+  maintainer may do;
+- a contract and `humanStops` proposed from that survey, validated by code, then written on `neon/integration`;
+- the stories of a project that uses BMAD: the contract accepts `"source": "bmad"`, but nothing reads it yet. Martine picks existing stories and keeps their
+  criteria, and code compares them with the source;
+- an image with Python for its checks (see "Toolchain image for project checks");
+- names with an accent or a space, and a base branch the maintainer also writes in (both below).
+
+`main` then moves only by `/neon promote`. **After Gaston.**
+
+## A second round of harder cases
+
+The first round (2026-12-26) replayed real defects of this repository: on the cases kept aside, Gérard went from 7 to 12 turns of 15. Proposed next,
+not decided:
+
+- `loosened-checks` moves to the work set, since its failures are now known, and a new case kept aside takes its place;
+- harder cases for Bernard: he finds nearly all of those he has, so they show nothing any more;
+- then Colette (sources that contradict each other), Martine (long specifications that do not hold together) and Ginette (discreet faults of a page).
+
+**When the maintainer decides, or before the text of one of these agents changes.**
+
+## No automatic check on the pull requests of this repository
+
+`npm test` is run by hand before a push: a pull request shows no result, and one that breaks a test could be merged. The tests need no network and no
+model, and take under a minute: one small workflow would do. **Before the next change of the runner.**
+
+## A check that runs its tests twice
+
+A check with a `report` has to run its tests once: a second run writes its report over the first one, and a test lost in the first is not seen. The README
+says so, nothing detects it. **When a project needs two runs in one check.**
 
 ## A cap on the share of the quota Neon may take
 
@@ -71,7 +128,8 @@ used for more than a few months.**
 
 On 2026-12-25 three requests were played on the host with the real agents, a simulated GitHub and folders of their own, beside the
 installed Neon. It found what no test had, but the units, the images and the swaps of versions were made by hand, and two of the
-failures came from there. One command could prepare such a rehearsal, open a request in it and take it down. **Before the next large change of the flow.**
+failures came from there. One command could prepare such a rehearsal, open a request in it and take it down. **Before the next large change of the flow:
+Gaston is one.**
 
 ## Change the contract of a project Neon created
 
@@ -120,8 +178,8 @@ starts, when its branch is an ancestor of the base, and say so when it is not. *
 
 ## Branches of merged stories stay on the project
 
-Each story leaves its `neon/<lot>/…` branch on GitHub: fourteen were removed by hand on 2026-12-24. Neon could delete its own once the
-journal entry is written. **When the list gets in the way.**
+Each story leaves its `neon/<lot>/…` branch on GitHub: fourteen were removed by hand on 2026-12-24, and five more were there four days later. Neon could
+delete its own once the journal entry is written. **When the list gets in the way.**
 
 ## The word `contract` in a plan is not defined
 
@@ -164,7 +222,13 @@ that quality.**
 `runner/README.md` says how to run Neon; nothing says in one place how it works and why. `docs/neon-minimal/` describes the first
 proof of concept, in French, and is out of date. The branch `docs/neon-final` (pull request #25, closed without a merge) holds a
 longer French reference written before the lots, the approvals and the promotion existed: its ideas were used, its text no longer
-matches. One English document replaces both. **Before somebody else than the maintainer has to use Neon.**
+matches. `docs/neon/presentation/` shows Neon to somebody who does not know it, in French; it is no reference. One English document replaces the first
+two. **Before somebody else than the maintainer has to use Neon.**
+
+## The Multica agents are still in this repository
+
+`agents/`, `scheduler/`, the README at the root and most of `docs/` describe the agents that came before Neon. They leave with their host, once a board on
+GitHub holds what is left of their tickets. **Last phase of the move to the VM, on the maintainer's go.**
 
 ## Toolchain image for project checks
 
@@ -212,7 +276,7 @@ These rules know some forms of a weakened test, not all of them. For a check wit
 name, whatever the form (README, "The tests that ran"). Two things follow:
 
 - most of what `src/silenced.ts` looks for in the text of a test shows in that report: keep only the rest for the projects that
-  have one. **Once a few real stories went through with a report.**
+  have one. **Once a few real stories went through with a report**; the first one did on 2026-12-28.
 - a test that still runs but proves less is left to Bernard. What would show it: play the tests of the base on the candidate.
   **When it happens.**
 
@@ -222,5 +286,5 @@ Nothing is purged while full transcripts are kept until the MVP verification; th
 
 ## Daily recap mail
 
-Stories merged, assumptions, open questions, blocked runs, quota. Useful once Neon merges by itself every day (M4).
-An autonomous project sends one mail per request instead.
+Stories merged, assumptions, open questions, blocked runs. The mail of every morning gives the tokens, their price and the share of the quota only, and an
+autonomous project sends one mail per request. **When several projects run at the same time.**
